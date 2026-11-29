@@ -131,7 +131,7 @@ Returned by `contract.get()`. Provides contract introspection.
 | with_actor | (actor: Actor) | Contract | Returns new wrapper with security actor |
 | with_scope | (scope: Scope) | Contract | Returns new wrapper with security scope |
 
-#### contract:methods() → table[]
+#### contract:methods([options]) → table[]
 
 Returns array of method definitions.
 
@@ -144,14 +144,16 @@ Returns array of method definitions.
 | input_schemas | table[] | Optional, array of schema definitions |
 | output_schemas | table[] | Optional, array of schema definitions |
 
+Both inspection methods accept `{decode_schemas = true}` to decode registry schema documents. For JSON media types, nested nulls are preserved as `json.null`. Omitting the option keeps the original representation, including byte arrays for registry JSON.
+
 **Schema definition structure:**
 
 | Field | Type | Notes |
 |-------|------|-------|
 | format | string | Schema format (e.g., "json-schema") |
-| definition | any | Schema definition (format-specific) |
+| definition | any | Schema definition (format-specific). |
 
-#### contract:method(name: string) → table, error
+#### contract:method(name: string [, options]) → table, error
 
 Returns single method definition or error if not found.
 

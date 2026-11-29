@@ -26,10 +26,12 @@ func init() {
 		OptField("output_schemas", typ.NewArray(schemaDefinitionType)).
 		Build()
 
+	inspectionOptions := typ.NewRecord().OptField("decode_schemas", typ.Boolean).Build()
+
 	contractType = typ.NewInterface("contract.Contract", []typ.Method{
 		{Name: "id", Type: typ.Func().Param("self", typ.Self).Returns(typ.String).Build()},
-		{Name: "methods", Type: typ.Func().Param("self", typ.Self).Returns(typ.NewArray(methodDefinitionType)).Build()},
-		{Name: "method", Type: typ.Func().Param("self", typ.Self).Param("name", typ.String).Returns(methodDefinitionType, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "methods", Type: typ.Func().Param("self", typ.Self).OptParam("options", inspectionOptions).Returns(typ.NewArray(methodDefinitionType)).Build()},
+		{Name: "method", Type: typ.Func().Param("self", typ.Self).Param("name", typ.String).OptParam("options", inspectionOptions).Returns(methodDefinitionType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "implementations", Type: typ.Func().Param("self", typ.Self).Returns(typ.NewArray(typ.String), typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "open", Type: typ.Func().Param("self", typ.Self).OptParam("name", typ.String).OptParam("scope", typ.Any).Returns(typ.Any, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "with_context", Type: typ.Func().Param("self", typ.Self).Param("ctx", typ.Any).Returns(typ.Self).Build()},

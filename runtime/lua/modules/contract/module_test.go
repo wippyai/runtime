@@ -4,6 +4,7 @@ package contract
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +18,7 @@ import (
 	"github.com/wippyai/runtime/api/runtime"
 	secapi "github.com/wippyai/runtime/api/security"
 	"github.com/wippyai/runtime/runtime/lua/engine"
+	"github.com/wippyai/runtime/runtime/lua/engine/value"
 	"github.com/wippyai/runtime/runtime/lua/modules/future"
 )
 
@@ -481,5 +483,21 @@ func TestPoolConcurrency(_ *testing.T) {
 
 	for i := 0; i < goroutines; i++ {
 		<-done
+	}
+}
+
+func TestSchemaDefinitionPreservesNull(t *testing.T) {
+	const document = `{"const":null,"enum":[null,"next"]}`
+	quoted, err := json.Marshal(document)
+	require.NoError(t, err)
+	for _, input := range []any{json.RawMessage(document), json.RawMessage(quoted), document,
+		map[string]any{"const": nil, "enum": []any{nil, "next"}}} {
+		v, err := schemaDefinitionValue(contract.SchemaDefinition{Format: "application/schema+json", Definition: input})
+		require.NoError(t, err)
+		def := v.(*lua.LTable)
+		require.Same(t, value.JSONNull, def.RawGetString("const"))
+		enum := def.RawGetString("enum").(*lua.LTable)
+		require.Same(t, value.JSONNull, enum.RawGetInt(1))
+		require.Equal(t, lua.LString("next"), enum.RawGetInt(2))
 	}
 }
