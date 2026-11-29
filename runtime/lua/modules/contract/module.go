@@ -814,26 +814,44 @@ func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition) *lua
 	for i, schema := range schemas {
 		schemaTable := l.CreateTable(0, 2)
 		schemaTable.RawSetString("format", lua.LString(schema.Format))
-		definition := lua.LNil
-		var err error
-		switch d := schema.Definition.(type) {
-		case nil:
-		case json.RawMessage:
-			definition, err = jsonmod.Decode(d)
-		default:
-			definition, err = luaconv.GoToLua(d)
-		}
-		// A JSON media type declares definition text as the JSON document itself.
-		if text, ok := definition.(lua.LString); ok && err == nil {
-			if mediaType, _, perr := mime.ParseMediaType(schema.Format); perr == nil &&
-				(mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")) {
-				definition, err = jsonmod.Decode([]byte(text))
-			}
-		}
+		definition, err := schemaDefinitionValue(schema)
 		if err == nil && definition != lua.LNil {
 			schemaTable.RawSetString("definition", definition)
 		}
 		result.RawSetInt(i+1, schemaTable)
 	}
 	return result
+}
+
+func schemaDefinitionValue(schema contract.SchemaDefinition) (lua.LValue, error) {
+	mediaType, _, err := mime.ParseMediaType(schema.Format)
+	isJSON := err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
+	switch d := schema.Definition.(type) {
+	case json.RawMessage:
+		if !isJSON {
+			return jsonmod.Decode(d)
+		}
+		v, err := jsonmod.DecodeWithNulls(d)
+		if err != nil || v == value.JSONNull {
+			return lua.LNil, err
+		}
+		// Registry file references store the document text as a JSON string.
+		if text, ok := v.(lua.LString); ok {
+			return jsonmod.DecodeWithNulls([]byte(text))
+		}
+		return v, nil
+	case string:
+		if isJSON {
+			return jsonmod.DecodeWithNulls([]byte(d))
+		}
+	case map[string]any, []any:
+		if isJSON {
+			data, err := json.Marshal(d)
+			if err != nil {
+				return lua.LNil, err
+			}
+			return jsonmod.DecodeWithNulls(data)
+		}
+	}
+	return luaconv.GoToLua(schema.Definition)
 }

@@ -149,7 +149,7 @@ Returns array of method definitions.
 | Field | Type | Notes |
 |-------|------|-------|
 | format | string | Schema format (e.g., "json-schema") |
-| definition | any | Schema definition (format-specific) |
+| definition | any | Schema definition (format-specific). JSON media types expose the decoded document and preserve nested null values as `json.null`. |
 
 #### contract:method(name: string) → table, error
 
