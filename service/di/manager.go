@@ -375,25 +375,26 @@ func jsonDefinitionTextError(schema contract.SchemaDefinition) error {
 		return nil
 	}
 
-	var document jsontext.Value
+	var raw []byte
 	switch d := schema.Definition.(type) {
 	case json.RawMessage:
 		if len(d) == 0 {
 			return nil
 		}
-		document = jsontext.Value(d)
-		if document.Kind() == '"' {
+		raw = d
+		if jsontext.Value(raw).Kind() == '"' {
 			var text string
 			if err := json.Unmarshal(d, &text); err != nil {
 				return err
 			}
-			document = jsontext.Value(text)
+			raw = []byte(text)
 		}
 	case string:
-		document = jsontext.Value(d)
+		raw = []byte(d)
 	default:
 		return nil
 	}
+	document := jsontext.Value(raw)
 	if document.IsValid() {
 		return nil
 	}
