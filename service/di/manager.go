@@ -3,7 +3,6 @@
 package di
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"mime"
@@ -368,30 +367,39 @@ func (m *Manager) validateDefinitionStructure(def *contract.Definition, defID re
 	return nil
 }
 
-// jsonDefinitionTextError returns the parse error of a schema whose format is a
-// JSON media type and whose definition is text: that media type declares the
-// text as the JSON document itself.
+// jsonDefinitionTextError checks the same document whether it is stored inline
+// or as file contents wrapped in a JSON string.
 func jsonDefinitionTextError(schema contract.SchemaDefinition) error {
-	var text string
-	switch d := schema.Definition.(type) {
-	case json.RawMessage:
-		if !bytes.HasPrefix(bytes.TrimLeft(d, " \t\r\n"), []byte(`"`)) {
-			return nil
-		}
-		if err := json.Unmarshal(d, &text); err != nil {
-			return err
-		}
-	case string:
-		text = d
-	default:
-		return nil
-	}
 	mediaType, _, err := mime.ParseMediaType(schema.Format)
 	if err != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
 		return nil
 	}
-	document := jsontext.Value(text)
-	return document.Format()
+
+	var document jsontext.Value
+	switch d := schema.Definition.(type) {
+	case json.RawMessage:
+		if len(d) == 0 {
+			return nil
+		}
+		document = jsontext.Value(d)
+		if document.Kind() == '"' {
+			var text string
+			if err := json.Unmarshal(d, &text); err != nil {
+				return err
+			}
+			document = jsontext.Value(text)
+		}
+	case string:
+		document = jsontext.Value(d)
+	default:
+		return nil
+	}
+	if document.IsValid() {
+		return nil
+	}
+	// Format supplies the parser diagnostic. Never rewrite registry-owned bytes.
+	invalid := document.Clone()
+	return invalid.Format()
 }
 
 // validateBindingAgainstDefinitions checks if a binding is valid with the current set of definitions.

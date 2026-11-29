@@ -345,6 +345,11 @@ func TestManager_DefinitionAddJSONSchemaText(t *testing.T) {
 			position: 0,
 		},
 		{
+			name:    "inline_duplicate_member_names",
+			inputs:  []apidi.SchemaConfig{{Format: "application/schema+json", Definition: json.RawMessage(`{"type":"object","type":"string"}`)}},
+			message: "input schema definition is not valid JSON",
+		},
+		{
 			name:     "output_duplicate_member_names",
 			outputs:  []apidi.SchemaConfig{objectSchema, {Format: "application/json", Definition: json.RawMessage(`"{\"type\":\"object\",\"type\":\"string\"}"`)}},
 			message:  "output schema definition is not valid JSON",
