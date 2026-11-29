@@ -20,6 +20,7 @@ import (
 	"github.com/wippyai/go-lua/types/diag"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/runtime/api/boot"
+	"github.com/wippyai/runtime/api/payload"
 	regapi "github.com/wippyai/runtime/api/registry"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
 	bootpkg "github.com/wippyai/runtime/boot"
@@ -45,8 +46,8 @@ import (
 
 var lintCmd = &cobra.Command{
 	Use:   "lint",
-	Short: "Check Lua code for errors and warnings",
-	Long: `Lint validates all Lua code entries without running the application.
+	Short: "Check Lua code and contract schemas",
+	Long: `Lint checks Lua code and warns about malformed JSON in contract method schemas without running the application.
 
 Performs parse checking and type checking on all Lua entries:
   - function.lua.*
@@ -262,11 +263,12 @@ func runLint(cmd *cobra.Command, _ []string) error {
 		defer func() { _ = loader.Shutdown(ctx) }()
 	}
 
-	luaEntries, reportSet, err := loadLuaEntries(cmd, runtimeCfg, opts.lockFile, opts.nsFilters)
+	entries, decoder, err := loadLintEntries(cmd, runtimeCfg, opts.lockFile)
 	if err != nil {
 		return err
 	}
 
+	luaEntries, reportSet := expandLuaEntriesByImports(filterLuaEntries(entries, nil), filterLuaEntries(entries, opts.nsFilters))
 	linter, lcache := createLinter(ctx, opts.enableRules)
 	if opts.cacheReset {
 		if err := resetLintCache(lcache); err != nil {
@@ -288,6 +290,7 @@ func runLint(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	lintContractSchemas(result, decoder, entries, opts.nsFilters, opts.minSeverity)
 	result = applyFilters(result, opts.codeFilters, opts.limit)
 	if pruner, ok := lcache.store.(cache.Pruner); ok && lintCacheAllowsWrite(lcache) {
 		if err := pruner.Prune(); err != nil {
@@ -393,7 +396,7 @@ func bootstrapLintContext(cfg boot.Config) (ctx context.Context, loader *bootpkg
 	return bctx, loader, nil
 }
 
-func loadLuaEntries(cmd *cobra.Command, runtimeCfg boot.Config, lockFile string, nsFilters []string) ([]regapi.Entry, map[regapi.ID]bool, error) {
+func loadLintEntries(cmd *cobra.Command, runtimeCfg boot.Config, lockFile string) ([]regapi.Entry, payload.Transcoder, error) {
 	logger := zap.NewNop()
 
 	app, err := appinit.Init(cmd.Context(), verbose, veryVerbose, console, silentLogs, appStartTime)
@@ -407,16 +410,8 @@ func loadLuaEntries(cmd *cobra.Command, runtimeCfg boot.Config, lockFile string,
 		return nil, nil, err
 	}
 
-	allEntries, err := ensureModulesAndLoadEntries(app.Ctx, lockPath, lockObj, logger, false)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	allLua := filterLuaEntries(allEntries, nil)
-	selected := filterLuaEntries(allEntries, nsFilters)
-	expanded, reportSet := expandLuaEntriesByImports(allLua, selected)
-
-	return expanded, reportSet, nil
+	entries, err := ensureModulesAndLoadEntries(app.Ctx, lockPath, lockObj, logger, false)
+	return entries, app.Transcoder, err
 }
 
 func createLinter(ctx context.Context, enableRules bool) (*lint.Linter, lintCache) {

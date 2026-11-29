@@ -5,13 +5,9 @@ package di
 import (
 	"context"
 	"encoding/json"
-	"mime"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/go-json-experiment/json/jsontext"
 
 	"github.com/wippyai/runtime/api/contract"
 	"github.com/wippyai/runtime/api/event"
@@ -338,9 +334,6 @@ func (m *Manager) validateDefinitionStructure(def *contract.Definition, defID re
 			if hasInputDef && inputSchema.Format == "" {
 				return NewInputSchemaMissingFormatError(i, method.Name, defID)
 			}
-			if err := jsonDefinitionTextError(inputSchema); err != nil {
-				return NewInputSchemaInvalidJSONError(i, method.Name, defID, err)
-			}
 		}
 
 		// Validate OutputSchemas: if definition exists, format must exist.
@@ -359,48 +352,9 @@ func (m *Manager) validateDefinitionStructure(def *contract.Definition, defID re
 			if hasOutputDef && outputSchema.Format == "" {
 				return NewOutputSchemaMissingFormatError(i, method.Name, defID)
 			}
-			if err := jsonDefinitionTextError(outputSchema); err != nil {
-				return NewOutputSchemaInvalidJSONError(i, method.Name, defID, err)
-			}
 		}
 	}
 	return nil
-}
-
-// jsonDefinitionTextError checks the same document whether it is stored inline
-// or as file contents wrapped in a JSON string.
-func jsonDefinitionTextError(schema contract.SchemaDefinition) error {
-	mediaType, _, err := mime.ParseMediaType(schema.Format)
-	if err != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
-		return nil
-	}
-
-	var raw []byte
-	switch d := schema.Definition.(type) {
-	case json.RawMessage:
-		if len(d) == 0 {
-			return nil
-		}
-		raw = d
-		if jsontext.Value(raw).Kind() == '"' {
-			var text string
-			if err := json.Unmarshal(d, &text); err != nil {
-				return err
-			}
-			raw = []byte(text)
-		}
-	case string:
-		raw = []byte(d)
-	default:
-		return nil
-	}
-	document := jsontext.Value(raw)
-	if document.IsValid() {
-		return nil
-	}
-	// Format supplies the parser diagnostic. Never rewrite registry-owned bytes.
-	invalid := document.Clone()
-	return invalid.Format()
 }
 
 // validateBindingAgainstDefinitions checks if a binding is valid with the current set of definitions.
