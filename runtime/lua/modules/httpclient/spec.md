@@ -53,7 +53,7 @@ HTTP GET request.
 **Errors (strings):**
 - `"no context"` - missing execution context
 - `"not allowed: {url}"` - security policy denied (PERMISSION_DENIED, not retryable, `details.url`), including denied redirect hops
-- Network/timeout errors from HTTP layer
+- Network errors from HTTP layer: UNAVAILABLE when the target cannot be reached or the connection fails (DNS, refused, reset, TLS handshake), TIMEOUT when the request times out; both retryable
 
 ### post(url: string, options?: table) → Response, error
 
@@ -219,7 +219,7 @@ Common error strings:
 - `"not allowed: {url}"` - security policy denied (PERMISSION_DENIED, not retryable, `details.url`), including denied redirect hops request
 - `"not allowed: unix socket {path}"` - security policy denied unix socket
 - `"not allowed: private IP {ip}"` - SSRF protection blocked private IP
-- Network errors (DNS, connection, timeout, etc.)
+- Network errors: UNAVAILABLE (DNS, connection refused or reset, TLS handshake) or TIMEOUT, both retryable
 - HTTP protocol errors
 
 ## Example

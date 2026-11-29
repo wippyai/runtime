@@ -41,7 +41,8 @@ func (y *RequestYield) ToCommand() dispatcher.Command { return y.RequestCmd }
 func (y *RequestYield) Release()                      { ReleaseRequestYield(y) }
 
 // responseError maps a failed response to a Lua error. Policy denials are
-// PERMISSION_DENIED and not retryable; everything else is a retryable transport error.
+// PERMISSION_DENIED and not retryable; every other failure is retryable and
+// carries the transport kind the response declares, or INTERNAL without one.
 func responseError(l *lua.LState, resp httpapi.Response) *lua.Error {
 	if resp.Denied {
 		return lua.NewLuaError(l, resp.Error).
@@ -49,7 +50,11 @@ func responseError(l *lua.LState, resp httpapi.Response) *lua.Error {
 			WithRetryable(false).
 			WithDetails(map[string]any{"url": resp.DeniedTarget})
 	}
-	return lua.NewLuaError(l, resp.Error).WithKind(lua.Internal).WithRetryable(true)
+	kind := lua.Internal
+	if resp.Kind != "" {
+		kind = lua.Kind(resp.Kind)
+	}
+	return lua.NewLuaError(l, resp.Error).WithKind(kind).WithRetryable(true)
 }
 
 // HandleResult converts HTTP response to Lua values.

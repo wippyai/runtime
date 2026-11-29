@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wippyai/runtime/api/dispatcher"
+	apierror "github.com/wippyai/runtime/api/error"
 )
 
 func init() {
@@ -106,6 +107,10 @@ type Response struct {
 	Body         []byte
 	StatusCode   int
 	StreamID     uint64
+	// Kind classifies a transport failure: Unavailable when the target cannot
+	// be reached or the connection fails, Timeout when the request times out.
+	// It is empty for every other failure.
+	Kind apierror.Kind
 	// Denied reports that Error is a security policy denial, not a transport failure.
 	Denied bool
 }
