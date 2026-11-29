@@ -364,6 +364,7 @@ func contractID(l *lua.LState) int {
 
 func contractMethods(l *lua.LState) int {
 	wrapper := l.CheckUserData(1).Value.(*Wrapper)
+	decodeSchemas := wantsDecodedSchemas(l.Get(2))
 	methods := wrapper.definition.Methods()
 	result := l.CreateTable(len(methods), 0)
 
@@ -372,10 +373,10 @@ func contractMethods(l *lua.LState) int {
 		methodTable.RawSetString("name", lua.LString(method.Name))
 		methodTable.RawSetString("description", lua.LString(method.Description))
 		if len(method.InputSchemas) > 0 {
-			methodTable.RawSetString("input_schemas", createSchemasTable(l, method.InputSchemas))
+			methodTable.RawSetString("input_schemas", createSchemasTable(l, method.InputSchemas, decodeSchemas))
 		}
 		if len(method.OutputSchemas) > 0 {
-			methodTable.RawSetString("output_schemas", createSchemasTable(l, method.OutputSchemas))
+			methodTable.RawSetString("output_schemas", createSchemasTable(l, method.OutputSchemas, decodeSchemas))
 		}
 		result.RawSetInt(i+1, methodTable)
 	}
@@ -387,6 +388,7 @@ func contractMethods(l *lua.LState) int {
 func contractMethod(l *lua.LState) int {
 	wrapper := l.CheckUserData(1).Value.(*Wrapper)
 	methodName := l.CheckString(2)
+	decodeSchemas := wantsDecodedSchemas(l.Get(3))
 
 	method, err := wrapper.definition.Method(methodName)
 	if err != nil {
@@ -399,10 +401,10 @@ func contractMethod(l *lua.LState) int {
 	methodTable.RawSetString("name", lua.LString(method.Name))
 	methodTable.RawSetString("description", lua.LString(method.Description))
 	if len(method.InputSchemas) > 0 {
-		methodTable.RawSetString("input_schemas", createSchemasTable(l, method.InputSchemas))
+		methodTable.RawSetString("input_schemas", createSchemasTable(l, method.InputSchemas, decodeSchemas))
 	}
 	if len(method.OutputSchemas) > 0 {
-		methodTable.RawSetString("output_schemas", createSchemasTable(l, method.OutputSchemas))
+		methodTable.RawSetString("output_schemas", createSchemasTable(l, method.OutputSchemas, decodeSchemas))
 	}
 
 	l.Push(methodTable)
@@ -809,12 +811,23 @@ func futureCancelImpl(l *lua.LState) int {
 
 // Schema helpers
 
-func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition) *lua.LTable {
+func wantsDecodedSchemas(options lua.LValue) bool {
+	table, ok := options.(*lua.LTable)
+	return ok && table.RawGetString("decode_schemas") == lua.LTrue
+}
+
+func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition, decodeSchemas bool) *lua.LTable {
 	result := l.CreateTable(len(schemas), 0)
 	for i, schema := range schemas {
 		schemaTable := l.CreateTable(0, 2)
 		schemaTable.RawSetString("format", lua.LString(schema.Format))
-		definition, err := schemaDefinitionValue(schema)
+		var definition lua.LValue
+		var err error
+		if decodeSchemas {
+			definition, err = schemaDefinitionValue(schema)
+		} else {
+			definition, err = luaconv.GoToLua(schema.Definition)
+		}
 		if err == nil && definition != lua.LNil {
 			schemaTable.RawSetString("definition", definition)
 		}

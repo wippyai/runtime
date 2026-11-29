@@ -1626,11 +1626,18 @@ func TestIntegration_MethodSchemaDefinitionsDecode(t *testing.T) {
 		if err then
 			return nil, tostring(err)
 		end
-		local method, merr = c:method("lookup")
+		local legacy = assert(c:method("lookup"))
+		local listedLegacy = c:methods()[1]
+		for _, raw in ipairs({legacy, listedLegacy}) do
+			assert(string.char(table.unpack(raw.input_schemas[1].definition)):sub(1,1) == "{")
+			assert(string.char(table.unpack(raw.output_schemas[1].definition)):sub(1,1) == '"')
+		end
+		local options = {decode_schemas = true}
+		local method, merr = c:method("lookup", options)
 		if merr then
 			return nil, tostring(merr)
 		end
-		local listed = c:methods()[1]
+		local listed = c:methods(options)[1]
 
 		local function check(schemas, label, want)
 			local schema = schemas[1]
