@@ -33,12 +33,12 @@ func TestRequestYieldDeniedResponseIsPermissionDenied(t *testing.T) {
 func TestRequestYieldTransportFailureKinds(t *testing.T) {
 	cases := []struct {
 		name string
-		resp httpapi.Response
 		kind lua.Kind
+		resp httpapi.Response
 	}{
-		{"unreachable", httpapi.Response{Error: "dial tcp 127.0.0.1:1: connect: connection refused", Kind: apierror.Unavailable}, lua.Unavailable},
-		{"timeout", httpapi.Response{Error: "Client.Timeout exceeded while awaiting headers", Kind: apierror.Timeout}, lua.Timeout},
-		{"unclassified", httpapi.Response{Error: "file field name required"}, lua.Internal},
+		{"unreachable", lua.Unavailable, httpapi.Response{Error: "dial tcp 127.0.0.1:1: connect: connection refused", Kind: apierror.Unavailable}},
+		{"timeout", lua.Timeout, httpapi.Response{Error: "Client.Timeout exceeded while awaiting headers", Kind: apierror.Timeout}},
+		{"unclassified", lua.Internal, httpapi.Response{Error: "file field name required"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
