@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 
 	contextapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/dispatcher"
+	apierror "github.com/wippyai/runtime/api/error"
 	netapi "github.com/wippyai/runtime/api/net"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/runtime/resource"
@@ -299,13 +301,33 @@ func authorizeHTTPPeer(ctx context.Context, address net.Addr) error {
 }
 
 // errorResponse converts a request failure into a Response, keeping security
-// policy denials structured so callers can tell them from transport errors.
+// policy denials and transport failures structured so callers can tell them apart.
 func errorResponse(err error) httpapi.Response {
 	var denied *deniedError
 	if errors.As(err, &denied) {
 		return httpapi.Response{Error: err.Error(), Denied: true, DeniedTarget: denied.target}
 	}
-	return httpapi.Response{Error: err.Error()}
+	return httpapi.Response{Error: err.Error(), Kind: transportKind(err)}
+}
+
+// transportKind classifies a failure to reach the target or to complete the
+// exchange with it. It returns an empty kind for failures of any other origin.
+func transportKind(err error) apierror.Kind {
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return apierror.Timeout
+	}
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	var recordErr tls.RecordHeaderError
+	var verifyErr *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &opErr), errors.As(err, &dnsErr),
+		errors.As(err, &recordErr), errors.As(err, &verifyErr),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return apierror.Unavailable
+	}
+	return ""
 }
 
 func executeRequest(ctx context.Context, pool *Pool, networkReg netapi.NetworkRegistry, req *httpapi.RequestCmd, allowStream bool) httpapi.Response {
@@ -493,7 +515,7 @@ func executeRequest(ctx context.Context, pool *Pool, networkReg netapi.NetworkRe
 	limitedReader := io.LimitReader(resp.Body, maxBody+1)
 	respBody, err := io.ReadAll(limitedReader)
 	if err != nil {
-		return httpapi.Response{Error: err.Error()}
+		return errorResponse(err)
 	}
 
 	if int64(len(respBody)) > maxBody {
