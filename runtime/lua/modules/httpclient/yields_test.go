@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	apierror "github.com/wippyai/runtime/api/error"
 	httpapi "github.com/wippyai/runtime/api/service/http"
 )
 
@@ -29,15 +30,45 @@ func TestRequestYieldDeniedResponseIsPermissionDenied(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:1/next", luaErr.Details()["url"])
 }
 
-func TestRequestYieldTransportErrorStaysRetryable(t *testing.T) {
+func TestRequestYieldTransportFailureKinds(t *testing.T) {
+	cases := []struct {
+		name string
+		kind lua.Kind
+		resp httpapi.Response
+	}{
+		{"unreachable", lua.Unavailable, httpapi.Response{Error: "dial tcp 127.0.0.1:1: connect: connection refused", Kind: apierror.Unavailable}},
+		{"timeout", lua.Timeout, httpapi.Response{Error: "Client.Timeout exceeded while awaiting headers", Kind: apierror.Timeout}},
+		{"unclassified", lua.Internal, httpapi.Response{Error: "file field name required"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := lua.NewState()
+			defer l.Close()
+
+			out := (&RequestYield{}).HandleResult(l, tc.resp, nil)
+
+			luaErr, ok := out[1].(*lua.Error)
+			require.True(t, ok)
+			require.Equal(t, tc.kind, luaErr.Kind())
+			require.Equal(t, lua.TernaryTrue, luaErr.Retryable())
+			require.Equal(t, tc.resp.Error, luaErr.Message)
+		})
+	}
+}
+
+func TestRequestBatchYieldTransportFailureIsUnavailable(t *testing.T) {
 	l := lua.NewState()
 	defer l.Close()
 
-	out := (&RequestYield{}).HandleResult(l, httpapi.Response{Error: "connection reset"}, nil)
+	out := (&RequestBatchYield{}).HandleResult(l, httpapi.BatchResponse{Responses: []httpapi.Response{
+		{Error: "dial tcp 127.0.0.1:1: connect: connection refused", Kind: apierror.Unavailable},
+	}}, nil)
 
-	luaErr, ok := out[1].(*lua.Error)
+	errs, ok := out[1].(*lua.LTable)
 	require.True(t, ok)
-	require.Equal(t, lua.Internal, luaErr.Kind())
+	luaErr, ok := errs.RawGetInt(1).(*lua.Error)
+	require.True(t, ok)
+	require.Equal(t, lua.Unavailable, luaErr.Kind())
 	require.Equal(t, lua.TernaryTrue, luaErr.Retryable())
 }
 
