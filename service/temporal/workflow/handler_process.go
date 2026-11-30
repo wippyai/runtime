@@ -307,6 +307,7 @@ func (d *Definition) executeProcessCancel(cmd *process.CancelCmd, tag uint64) er
 		"",
 		cmd.Target.UniqID,
 		"",
+		"", // No cancellation reason was supplied.
 		nil,
 		func(_ *commonpb.Payloads, err error) {
 			if err != nil {
