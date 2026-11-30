@@ -23,11 +23,13 @@ import (
 
 type terminationEnvironment struct {
 	*recordedEnvironment
+	cancelReason  string
 	cancellations int
 }
 
-func (e *terminationEnvironment) RequestCancelExternalWorkflow(_, _, _ string, _ []*sdkpb.EventGroupMarker, done bindings.ResultHandler) {
+func (e *terminationEnvironment) RequestCancelExternalWorkflow(_, _, _, reason string, _ []*sdkpb.EventGroupMarker, done bindings.ResultHandler) {
 	e.cancellations++
+	e.cancelReason = reason
 	done(nil, nil)
 }
 
@@ -65,6 +67,7 @@ func TestWorkflowCancelRetainsCancellation(t *testing.T) {
 	d.env = canceling
 	require.NoError(t, d.executeProcessCancel(&process.CancelCmd{Target: pid.PID{UniqID: "target"}}, 1))
 	require.Equal(t, 1, canceling.cancellations)
+	require.Empty(t, canceling.cancelReason)
 	require.Empty(t, env.activities)
 }
 
