@@ -23,8 +23,8 @@ import (
 
 type terminationEnvironment struct {
 	*recordedEnvironment
-	cancellations int
 	cancelReason  string
+	cancellations int
 }
 
 func (e *terminationEnvironment) RequestCancelExternalWorkflow(_, _, _, reason string, _ []*sdkpb.EventGroupMarker, done bindings.ResultHandler) {
