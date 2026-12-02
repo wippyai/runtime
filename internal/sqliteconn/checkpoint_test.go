@@ -409,6 +409,71 @@ func TestCheckpointWriteAcquisitionWithLargeWAL(t *testing.T) {
 	}
 }
 
+func TestCheckpointReleasesWriterBeforeDelayedTruncate(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "app.db")
+	c, err := NewConnector("file:"+file+"?_journal_mode=WAL", sqlapi.SQLiteCheckpointConfig{Interval: time.Hour, MaxWALPages: 256})
+	require.NoError(t, err)
+	db := sql.OpenDB(c)
+	db.SetMaxOpenConns(1)
+	c.Attach(db)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, "CREATE TABLE items (id INTEGER PRIMARY KEY, value BLOB)")
+	require.NoError(t, err)
+
+	// Backfill the oversized WAL while its physical tail is pinned. Once the
+	// reader releases, PASSIVE and NOOP have no frames left, so the next
+	// checkpoint takes only the TRUNCATE path.
+	releaseReader := pinReader(t, file)
+	insertRows(t, db, 8192)
+	require.Greater(t, sizeOf(t, file+"-wal"), int64(32<<20))
+	require.NoError(t, exec(ctx, c.checkpointer.own, "PASSIVE"))
+	releaseReader()
+
+	truncating := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	resumeTruncate := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(resumeTruncate)
+	var delayed atomic.Bool
+	require.NoError(t, c.checkpointer.own.Close())
+	maintenance := newDriver(0)
+	hook := maintenance.ConnectHook
+	maintenance.ConnectHook = func(conn *sqlite3.SQLiteConn) error {
+		if err := hook(conn); err != nil {
+			return err
+		}
+		conn.RegisterAuthorizer(func(op int, pragma, mode, _ string) int {
+			if op == sqlite3.SQLITE_PRAGMA && pragma == "wal_checkpoint" && mode == "TRUNCATE" && delayed.CompareAndSwap(false, true) {
+				truncating <- struct{}{}
+				<-resume
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}
+	c.checkpointer.own = sql.OpenDB(&Connector{driver: maintenance, dsn: c.dsn})
+	c.checkpointer.own.SetMaxOpenConns(1)
+
+	done := make(chan error, 1)
+	go func() { done <- c.checkpointer.checkpoint(ctx) }()
+	select {
+	case <-truncating:
+		time.AfterFunc(500*time.Millisecond, resumeTruncate)
+	case <-time.After(5 * time.Second):
+		t.Fatal("checkpoint did not reach TRUNCATE")
+	}
+
+	start := time.Now()
+	tx, err := db.BeginTx(ctx, nil)
+	acquisition := time.Since(start)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, <-done)
+	t.Logf("application BeginTx acquisition during delayed TRUNCATE: %s", acquisition)
+	require.Less(t, acquisition, 250*time.Millisecond, "TRUNCATE must not reserve the application writer connection")
+	require.Zero(t, sizeOf(t, file+"-wal"), "TRUNCATE must reclaim an already-backfilled WAL")
+}
+
 func TestAttachedCheckpointWriteAcquisitionWithLargeWAL(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

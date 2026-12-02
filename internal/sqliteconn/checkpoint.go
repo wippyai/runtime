@@ -162,10 +162,26 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 				// waited for this turn. NOOP checks without copying or syncing.
 				remaining, err := checkpointSchema(ctx, c.own, "main", "NOOP")
 				if err == nil && remaining == 0 {
+					// TRUNCATE can still spend significant time reclaiming an
+					// already-backfilled WAL. Return the application pool turn
+					// before that filesystem work; the maintenance connection owns
+					// the checkpoint and a later borrow is only for attachments.
+					if closeErr := conn.Close(); closeErr != nil {
+						return nil, closeErr
+					}
+					conn = nil
 					err = exec(ctx, c.own, "TRUNCATE")
+					if err == nil {
+						conn, err = c.writer.Conn(ctx)
+						if err != nil {
+							return nil, nil // The application pool owns connection/open errors.
+						}
+					}
 				}
 				if err != nil {
-					_ = conn.Close()
+					if conn != nil {
+						_ = conn.Close()
+					}
 					return nil, err
 				}
 			}
