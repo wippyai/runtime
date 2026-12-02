@@ -467,6 +467,13 @@ func TestCheckpointReleasesWriterBeforeDelayedTruncate(t *testing.T) {
 	tx, err := db.BeginTx(ctx, nil)
 	acquisition := time.Since(start)
 	require.NoError(t, err)
+	// The authorizer runs while SQLite prepares the checkpoint, before it has
+	// acquired the physical truncate lock. A deferred transaction remains free
+	// to upgrade in that interval. Keeping this write out of the eventual
+	// checkpoint also makes the following zero-WAL assertion about TRUNCATE
+	// rather than a later foreground commit.
+	_, err = tx.ExecContext(ctx, "INSERT INTO items(value) VALUES (zeroblob(1))")
+	require.NoError(t, err)
 	require.NoError(t, tx.Rollback())
 	require.NoError(t, <-done)
 	t.Logf("application BeginTx acquisition during delayed TRUNCATE: %s", acquisition)
