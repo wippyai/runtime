@@ -467,6 +467,13 @@ func TestCheckpointReleasesWriterBeforeDelayedTruncate(t *testing.T) {
 	tx, err := db.BeginTx(ctx, nil)
 	acquisition := time.Since(start)
 	require.NoError(t, err)
+	// The authorizer runs while SQLite prepares the checkpoint, before it has
+	// acquired the physical truncate lock. A deferred transaction remains free
+	// to upgrade in that interval. Keeping this write out of the eventual
+	// checkpoint also makes the following zero-WAL assertion about TRUNCATE
+	// rather than a later foreground commit.
+	_, err = tx.ExecContext(ctx, "INSERT INTO items(value) VALUES (zeroblob(1))")
+	require.NoError(t, err)
 	require.NoError(t, tx.Rollback())
 	require.NoError(t, <-done)
 	t.Logf("application BeginTx acquisition during delayed TRUNCATE: %s", acquisition)
@@ -533,4 +540,131 @@ func TestAttachedCheckpointWriteAcquisitionWithLargeWAL(t *testing.T) {
 	t.Logf("application BeginTx acquisition during attached backfill: %s", acquisition)
 	require.Less(t, acquisition, 250*time.Millisecond, "attached storage work must run outside the application writer turn")
 	require.Greater(t, sizeOf(t, file), int64(32<<20))
+}
+
+func TestReadThenWriteWhileCheckpointOwnsWALLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	file := filepath.Join(t.TempDir(), "app.sqlite")
+	dsn := "file:" + file + "?_journal_mode=WAL&_busy_timeout=3000"
+	c, err := NewConnector(dsn, sqlapi.SQLiteCheckpointConfig{Interval: time.Hour, MaxWALPages: 1})
+	require.NoError(t, err)
+	db := sql.OpenDB(c)
+	db.SetMaxOpenConns(1)
+	c.Attach(db)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, "CREATE TABLE items (id INTEGER PRIMARY KEY, value BLOB)")
+	require.NoError(t, err)
+	insertRows(t, db, 16)
+	require.NoError(t, exec(ctx, c.checkpointer.own, "PASSIVE"))
+	release := sync.OnceFunc(pinReader(t, file))
+	t.Cleanup(release)
+
+	// Commit a new frame after the zero-backlog check. The older reader
+	// then keeps TRUNCATE waiting inside SQLite while holding WAL_WRITE_LOCK.
+	require.NoError(t, c.checkpointer.own.Close())
+	entered := make(chan error, 1)
+	var injected atomic.Bool
+	maintenance := newDriver(0)
+	hook := maintenance.ConnectHook
+	maintenance.ConnectHook = func(conn *sqlite3.SQLiteConn) error {
+		if err := hook(conn); err != nil {
+			return err
+		}
+		conn.RegisterAuthorizer(func(op int, pragma, mode, _ string) int {
+			if op == sqlite3.SQLITE_PRAGMA && pragma == "wal_checkpoint" && mode == "TRUNCATE" && injected.CompareAndSwap(false, true) {
+				_, err := db.ExecContext(ctx, "INSERT INTO items(value) VALUES ('new frame')")
+				entered <- err
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}
+	c.checkpointer.own = sql.OpenDB(&Connector{driver: maintenance, dsn: "file:" + file + "?_busy_timeout=750"})
+	c.checkpointer.own.SetMaxOpenConns(1)
+	done := make(chan error, 1)
+	go func() { done <- c.checkpointer.checkpoint(ctx) }()
+	select {
+	case err := <-entered:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A zero-timeout probe establishes lock ownership independently of
+	// goroutine scheduling or the authorizer callback.
+	probe := sql.OpenDB(&Connector{driver: newDriver(0), dsn: "file:" + file + "?_txlock=immediate&_busy_timeout=0"})
+	defer probe.Close()
+	require.Eventually(t, func() bool {
+		tx, err := probe.BeginTx(ctx, nil)
+		if err != nil {
+			return checkpointBusy(err)
+		}
+		require.NoError(t, tx.Rollback())
+		return false
+	}, time.Second, time.Millisecond)
+	// A declared read-only transaction remains able to read through the lock.
+	read, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	var existing int
+	require.NoError(t, read.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&existing))
+	require.Positive(t, existing)
+	require.NoError(t, read.Rollback())
+	select {
+	case err := <-done:
+		t.Fatalf("read-only operation waited for checkpoint completion: %v", err)
+	default:
+	}
+	short, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	_, err = db.BeginTx(short, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	select {
+	case err := <-done:
+		t.Fatalf("canceled admission waited for checkpoint completion: %v", err)
+	default:
+	}
+	var busyTimeout int
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout))
+	require.Equal(t, 3000, busyTimeout)
+	_, err = db.ExecContext(ctx, "PRAGMA busy_timeout=0")
+	require.NoError(t, err)
+	_, err = db.BeginTx(ctx, nil)
+	require.True(t, checkpointBusy(err), "zero application busy timeout must be honored: %v", err)
+	_, err = db.ExecContext(ctx, "PRAGMA busy_timeout=3000")
+	require.NoError(t, err)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&count))
+	_, err = tx.ExecContext(ctx, "UPDATE items SET value='changed' WHERE id=1")
+	require.NoError(t, err, "a maintenance checkpoint must not invalidate a managed transaction's write upgrade")
+	require.NoError(t, tx.Commit())
+	release()
+	require.NoError(t, <-done)
+}
+
+func TestCheckpointWriteIntentRollsBackFailedCommit(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "app.db")
+	c, err := NewConnector("file:"+file+"?_foreign_keys=on", defaultCheckpoint())
+	require.NoError(t, err)
+	db := sql.OpenDB(c)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, "CREATE TABLE parent(x INTEGER PRIMARY KEY); CREATE TABLE child(x REFERENCES parent(x) DEFERRABLE INITIALLY DEFERRED)")
+	require.NoError(t, err)
+	c.checkpointer.truncating.Store(&truncateTurn{done: make(chan struct{})})
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "INSERT INTO child VALUES(1)")
+	require.NoError(t, err)
+	require.ErrorContains(t, tx.Commit(), "FOREIGN KEY")
+	c.checkpointer.truncating.Store(nil)
+	next, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, next.QueryRowContext(ctx, "SELECT COUNT(*) FROM child").Scan(&count))
+	require.Zero(t, count)
+	require.NoError(t, next.Rollback())
 }

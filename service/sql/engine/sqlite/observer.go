@@ -49,7 +49,7 @@ func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+	sqliteConn, ok := sqliteconn.PhysicalConn(raw)
 	if !ok {
 		_ = raw.Close()
 		return nil, fmt.Errorf("sqlite driver returned %T", raw)
