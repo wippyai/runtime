@@ -86,6 +86,7 @@ func (p operationPlanner) plan(current regapi.State, desired []regapi.Entry, opt
 		}
 	}
 
+	var live *liveDependencyIndex
 	for key, entry := range currentByID {
 		if key == originalKey {
 			continue
@@ -99,8 +100,13 @@ func (p operationPlanner) plan(current regapi.State, desired []regapi.Entry, opt
 					continue
 				}
 			}
-			if hasLiveDependent(entry.ID, currentByID, desiredByID, opts.controlledModules, p.resolver) {
-				continue
+			if p.resolver != nil {
+				if live == nil {
+					live = buildLiveDependencyIndex(currentByID, desiredByID, opts.controlledModules, p.resolver)
+				}
+				if live.hasDependent(entry) {
+					continue
+				}
 			}
 			ops = append(ops, regapi.Operation{Kind: regapi.EntryDelete, Entry: regapi.Entry{ID: entry.ID}})
 		}
@@ -191,29 +197,48 @@ func entryDependsOnSet(
 	return false
 }
 
-func hasLiveDependent(
-	target regapi.ID,
-	currentByID map[string]regapi.Entry,
-	desiredByID map[string]regapi.Entry,
-	controlledModules map[string]struct{},
-	resolver regapi.DependencyResolver,
-) bool {
-	if resolver == nil {
-		return false
+// liveDependencyIndex stores references from entries that survive this plan.
+// A deletion candidate is absent from desired and belongs to a controlled
+// module, so it cannot be one of these reference sources.
+type liveDependencyIndex struct {
+	direct     map[regapi.ID]struct{}
+	groups     map[string]struct{}
+	namespaces map[string]struct{}
+}
+
+func buildLiveDependencyIndex(current, desired map[string]regapi.Entry, controlled map[string]struct{}, resolver regapi.DependencyResolver) *liveDependencyIndex {
+	index := &liveDependencyIndex{direct: make(map[regapi.ID]struct{}), groups: make(map[string]struct{}), namespaces: make(map[string]struct{})}
+	for key, entry := range current {
+		if next, ok := desired[key]; ok {
+			entry = next
+		} else if missingDesiredEntryWillBeDeleted(entry, controlled) {
+			continue
+		}
+		dependencies := append([]string(nil), entry.Meta.GetSlice(regapi.TagDependsOn)...)
+		dependencies = append(dependencies, resolver.Extract(entry)...)
+		for _, dep := range dependencies {
+			switch kind, value := parseDependencyRef(dep); kind {
+			case "direct":
+				index.direct[resolveDependencyRef(entry.ID.NS, value)] = struct{}{}
+			case "group":
+				index.groups[value] = struct{}{}
+			case "namespace":
+				index.namespaces[value] = struct{}{}
+			}
+		}
 	}
-	universe := dependencyEntryUniverse(currentByID)
-	targetKey := idKey(target)
-	for key, current := range currentByID {
-		if key == targetKey {
-			continue
-		}
-		check := current
-		if desired, ok := desiredByID[key]; ok {
-			check = desired
-		} else if missingDesiredEntryWillBeDeleted(current, controlledModules) {
-			continue
-		}
-		if entryDependsOn(check, target, universe, resolver) {
+	return index
+}
+
+func (index *liveDependencyIndex) hasDependent(entry regapi.Entry) bool {
+	if _, ok := index.direct[entry.ID]; ok {
+		return true
+	}
+	if _, ok := index.namespaces[entry.ID.NS]; ok && entry.ID.NS != "" {
+		return true
+	}
+	for _, group := range entry.Meta.GetSlice(regapi.TagGroups) {
+		if _, ok := index.groups[group]; ok {
 			return true
 		}
 	}
@@ -253,32 +278,6 @@ func dependencyEntryUniverse(entrySets ...map[string]regapi.Entry) dependencyEnt
 		}
 	}
 	return universe
-}
-
-func entryDependsOn(entry regapi.Entry, target regapi.ID, universe dependencyEntryUniverseView, resolver regapi.DependencyResolver) bool {
-	dependencies := entry.Meta.GetSlice(regapi.TagDependsOn)
-	dependencies = append(dependencies, resolver.Extract(entry)...)
-	for _, dep := range dependencies {
-		switch depType, value := parseDependencyRef(dep); depType {
-		case "direct":
-			if resolveDependencyRef(entry.ID.NS, value) == target {
-				return true
-			}
-		case "group":
-			for _, id := range universe.groups[value] {
-				if id == target {
-					return true
-				}
-			}
-		case "namespace":
-			for _, id := range universe.ns[value] {
-				if id == target {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func parseDependencyRef(dep string) (depType string, value string) {
