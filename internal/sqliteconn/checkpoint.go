@@ -41,8 +41,8 @@ type checkpointer struct {
 	walPath    string
 	interval   time.Duration
 	maxPages   int
-	opened     atomic.Bool
 	truncating atomic.Pointer[truncateTurn]
+	opened     atomic.Bool
 	once       sync.Once
 	mu         sync.Mutex
 }
