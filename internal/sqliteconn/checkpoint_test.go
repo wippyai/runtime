@@ -626,6 +626,12 @@ func TestReadThenWriteWhileCheckpointOwnsWALLock(t *testing.T) {
 	var busyTimeout int
 	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout))
 	require.Equal(t, 3000, busyTimeout)
+	_, err = db.ExecContext(ctx, "PRAGMA busy_timeout=0")
+	require.NoError(t, err)
+	_, err = db.BeginTx(ctx, nil)
+	require.True(t, checkpointBusy(err), "zero application busy timeout must be honored: %v", err)
+	_, err = db.ExecContext(ctx, "PRAGMA busy_timeout=3000")
+	require.NoError(t, err)
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer tx.Rollback()
@@ -636,4 +642,29 @@ func TestReadThenWriteWhileCheckpointOwnsWALLock(t *testing.T) {
 	require.NoError(t, tx.Commit())
 	release()
 	require.NoError(t, <-done)
+}
+
+func TestCheckpointWriteIntentRollsBackFailedCommit(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "app.db")
+	c, err := NewConnector("file:"+file+"?_foreign_keys=on", defaultCheckpoint())
+	require.NoError(t, err)
+	db := sql.OpenDB(c)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, "CREATE TABLE parent(x INTEGER PRIMARY KEY); CREATE TABLE child(x REFERENCES parent(x) DEFERRABLE INITIALLY DEFERRED)")
+	require.NoError(t, err)
+	c.checkpointer.truncating.Store(&truncateTurn{done: make(chan struct{})})
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "INSERT INTO child VALUES(1)")
+	require.NoError(t, err)
+	require.ErrorContains(t, tx.Commit(), "FOREIGN KEY")
+	c.checkpointer.truncating.Store(nil)
+	next, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, next.QueryRowContext(ctx, "SELECT COUNT(*) FROM child").Scan(&count))
+	require.Zero(t, count)
+	require.NoError(t, next.Rollback())
 }

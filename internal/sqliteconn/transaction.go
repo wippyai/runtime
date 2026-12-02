@@ -45,6 +45,17 @@ func (c *checkpointConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dr
 	if opts.ReadOnly || turn == nil {
 		return c.SQLiteConn.BeginTx(ctx, opts)
 	}
+	tx, err := c.beginDuringTruncate(ctx, opts, turn)
+	if canceled := ctx.Err(); canceled != nil {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+		return nil, errors.Join(canceled, err)
+	}
+	return tx, err
+}
+
+func (c *checkpointConn) beginDuringTruncate(ctx context.Context, opts driver.TxOptions, turn *truncateTurn) (driver.Tx, error) {
 	// SQLite's native busy sleep may outlive a canceled context. Try to
 	// establish write intent without sleeping. On conflict, wait for this
 	// checkpoint or the application's busy timeout, whichever comes first.
@@ -61,12 +72,7 @@ func (c *checkpointConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dr
 		return nil, errors.Join(driver.ErrBadConn, err)
 	}
 	if beginErr == nil {
-		tx := writeIntentTx{c.SQLiteConn}
-		if err := ctx.Err(); err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		return tx, nil
+		return writeIntentTx{c.SQLiteConn}, nil
 	}
 	if !checkpointBusy(beginErr) || timeout <= 0 {
 		return nil, beginErr
