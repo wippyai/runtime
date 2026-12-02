@@ -25,6 +25,7 @@ type Connector struct {
 	driver       *sqlite3.SQLiteDriver
 	checkpointer *checkpointer
 	dsn          string
+	adaptiveTx   bool
 }
 
 const defaultAutoCheckpointPages = 1000
@@ -50,6 +51,9 @@ func NewConnector(dsn string, checkpoint sqlapi.SQLiteCheckpointConfig) (*Connec
 		return nil, err
 	}
 	c.checkpointer = cp
+	_, query, _ := strings.Cut(dsn, "?")
+	params, _ := url.ParseQuery(query) // writableFile already validated the query.
+	c.adaptiveTx = !params.Has("_txlock")
 	return c, nil
 }
 
@@ -80,6 +84,9 @@ func (c *Connector) Connect(context.Context) (driver.Conn, error) {
 	conn, err := c.driver.Open(c.dsn)
 	if err == nil && c.checkpointer != nil {
 		c.checkpointer.opened.Store(true)
+		if c.adaptiveTx {
+			return withCheckpointAdmission(conn, c.checkpointer), nil
+		}
 	}
 	return conn, err
 }

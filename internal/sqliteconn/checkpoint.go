@@ -32,18 +32,19 @@ import (
 // Reader lock waits use a short maintenance timeout; the configured threshold
 // is not a hard size limit.
 type checkpointer struct {
-	failure  error
-	closeErr error
-	own      *sql.DB
-	writer   *sql.DB
-	cancel   context.CancelFunc
-	done     chan struct{}
-	walPath  string
-	interval time.Duration
-	maxPages int
-	opened   atomic.Bool
-	once     sync.Once
-	mu       sync.Mutex
+	failure    error
+	closeErr   error
+	own        *sql.DB
+	writer     *sql.DB
+	cancel     context.CancelFunc
+	done       chan struct{}
+	walPath    string
+	interval   time.Duration
+	maxPages   int
+	opened     atomic.Bool
+	truncating atomic.Bool
+	once       sync.Once
+	mu         sync.Mutex
 }
 
 func newCheckpointer(conn *Connector, cfg sqlapi.SQLiteCheckpointConfig) (*checkpointer, error) {
@@ -166,11 +167,14 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 					// already-backfilled WAL. Return the application pool turn
 					// before that filesystem work; the maintenance connection owns
 					// the checkpoint and a later borrow is only for attachments.
+					c.truncating.Store(true)
 					if closeErr := conn.Close(); closeErr != nil {
+						c.truncating.Store(false)
 						return nil, closeErr
 					}
 					conn = nil
 					err = exec(ctx, c.own, "TRUNCATE")
+					c.truncating.Store(false)
 					if err == nil {
 						conn, err = c.writer.Conn(ctx)
 						if err != nil {
