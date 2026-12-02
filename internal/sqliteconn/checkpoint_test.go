@@ -614,6 +614,18 @@ func TestReadThenWriteWhileCheckpointOwnsWALLock(t *testing.T) {
 		t.Fatalf("read-only operation waited for checkpoint completion: %v", err)
 	default:
 	}
+	short, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	_, err = db.BeginTx(short, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	select {
+	case err := <-done:
+		t.Fatalf("canceled admission waited for checkpoint completion: %v", err)
+	default:
+	}
+	var busyTimeout int
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout))
+	require.Equal(t, 3000, busyTimeout)
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer tx.Rollback()

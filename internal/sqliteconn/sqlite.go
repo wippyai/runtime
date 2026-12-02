@@ -53,7 +53,7 @@ func NewConnector(dsn string, checkpoint sqlapi.SQLiteCheckpointConfig) (*Connec
 	c.checkpointer = cp
 	_, query, _ := strings.Cut(dsn, "?")
 	params, _ := url.ParseQuery(query) // writableFile already validated the query.
-	c.adaptiveTx = !params.Has("_txlock")
+	c.adaptiveTx = params.Get("_txlock") == ""
 	return c, nil
 }
 

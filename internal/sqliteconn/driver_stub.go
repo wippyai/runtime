@@ -6,6 +6,7 @@ package sqliteconn
 
 import (
 	"database/sql/driver"
+
 	"github.com/rqlite/go-sqlite3"
 )
 
