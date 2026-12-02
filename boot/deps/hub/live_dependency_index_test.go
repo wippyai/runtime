@@ -109,7 +109,10 @@ func TestLiveDependencyIndexMatchesOriginalScan(t *testing.T) {
 			}
 		}
 		index := buildLiveDependencyIndex(current, desired, controlled, resolver)
-		for _, entry := range current {
+		for key, entry := range current {
+			if _, ok := desired[key]; ok || !missingDesiredEntryWillBeDeleted(entry, controlled) {
+				continue
+			}
 			want := legacyLiveDependent(entry.ID, current, desired, controlled, resolver)
 			if want {
 				matched++
@@ -121,6 +124,18 @@ func TestLiveDependencyIndexMatchesOriginalScan(t *testing.T) {
 	}
 	require.Positive(t, matched)
 	require.Positive(t, unmatched)
+}
+
+func TestDeletePlanDoesNotRetainSelfReferentialCandidate(t *testing.T) {
+	entry := regapi.Entry{ID: regapi.NewID("acme.tool", "self"), Kind: "function.lua",
+		Registry: regapi.EntryMetadata{Owner: "acme/tool"},
+		Meta:     attrs.NewBagFrom(map[string]any{regapi.TagDependsOn: []string{"self", "group:own", "ns:acme.tool"}, regapi.TagGroups: []string{"own"}})}
+	ops, err := (operationPlanner{resolver: topology.NewResolver()}).plan(regapi.State{entry}, nil,
+		operationPlanOptions{controlledModules: map[string]struct{}{"acme/tool": {}}})
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	require.Equal(t, regapi.EntryDelete, ops[0].Kind)
+	require.Equal(t, entry.ID, ops[0].Entry.ID)
 }
 
 func TestDeletePlanKeepsOriginalOperationOrderAndDigest(t *testing.T) {

@@ -197,35 +197,17 @@ func entryDependsOnSet(
 	return false
 }
 
-// dependencySources records whether a reference has a source other than the
-// candidate itself. Repeated declarations by one source do not count twice.
-type dependencySources struct {
-	first    string
-	multiple bool
-}
-
-func (s *dependencySources) add(source string) {
-	if s.first == "" {
-		s.first = source
-	} else if s.first != source {
-		s.multiple = true
-	}
-}
-
-func (s dependencySources) hasOther(source string) bool {
-	return s.multiple || (s.first != "" && s.first != source)
-}
-
+// liveDependencyIndex stores references from entries that survive this plan.
+// A deletion candidate is absent from desired and belongs to a controlled
+// module, so it cannot be one of these reference sources.
 type liveDependencyIndex struct {
-	direct     map[regapi.ID]dependencySources
-	groups     map[string]dependencySources
-	namespaces map[string]dependencySources
+	direct     map[regapi.ID]struct{}
+	groups     map[string]struct{}
+	namespaces map[string]struct{}
 }
 
-// Build once from exactly the entries the old per-target scan considered
-// live: desired replacements when present, otherwise uncontrolled residents.
 func buildLiveDependencyIndex(current, desired map[string]regapi.Entry, controlled map[string]struct{}, resolver regapi.DependencyResolver) *liveDependencyIndex {
-	index := &liveDependencyIndex{direct: make(map[regapi.ID]dependencySources), groups: make(map[string]dependencySources), namespaces: make(map[string]dependencySources)}
+	index := &liveDependencyIndex{direct: make(map[regapi.ID]struct{}), groups: make(map[string]struct{}), namespaces: make(map[string]struct{})}
 	for key, entry := range current {
 		if next, ok := desired[key]; ok {
 			entry = next
@@ -237,18 +219,11 @@ func buildLiveDependencyIndex(current, desired map[string]regapi.Entry, controll
 		for _, dep := range dependencies {
 			switch kind, value := parseDependencyRef(dep); kind {
 			case "direct":
-				id := resolveDependencyRef(entry.ID.NS, value)
-				sources := index.direct[id]
-				sources.add(key)
-				index.direct[id] = sources
+				index.direct[resolveDependencyRef(entry.ID.NS, value)] = struct{}{}
 			case "group":
-				sources := index.groups[value]
-				sources.add(key)
-				index.groups[value] = sources
+				index.groups[value] = struct{}{}
 			case "namespace":
-				sources := index.namespaces[value]
-				sources.add(key)
-				index.namespaces[value] = sources
+				index.namespaces[value] = struct{}{}
 			}
 		}
 	}
@@ -256,12 +231,14 @@ func buildLiveDependencyIndex(current, desired map[string]regapi.Entry, controll
 }
 
 func (index *liveDependencyIndex) hasDependent(entry regapi.Entry) bool {
-	key := idKey(entry.ID)
-	if index.direct[entry.ID].hasOther(key) || (entry.ID.NS != "" && index.namespaces[entry.ID.NS].hasOther(key)) {
+	if _, ok := index.direct[entry.ID]; ok {
+		return true
+	}
+	if _, ok := index.namespaces[entry.ID.NS]; ok && entry.ID.NS != "" {
 		return true
 	}
 	for _, group := range entry.Meta.GetSlice(regapi.TagGroups) {
-		if index.groups[group].hasOther(key) {
+		if _, ok := index.groups[group]; ok {
 			return true
 		}
 	}
