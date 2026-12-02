@@ -38,10 +38,10 @@ type checkpointer struct {
 	writer     *sql.DB
 	cancel     context.CancelFunc
 	done       chan struct{}
+	truncating atomic.Pointer[truncateTurn]
 	walPath    string
 	interval   time.Duration
 	maxPages   int
-	truncating atomic.Pointer[truncateTurn]
 	opened     atomic.Bool
 	once       sync.Once
 	mu         sync.Mutex
