@@ -86,6 +86,7 @@ func (p operationPlanner) plan(current regapi.State, desired []regapi.Entry, opt
 		}
 	}
 
+	var live *liveDependencyIndex
 	for key, entry := range currentByID {
 		if key == originalKey {
 			continue
@@ -99,8 +100,13 @@ func (p operationPlanner) plan(current regapi.State, desired []regapi.Entry, opt
 					continue
 				}
 			}
-			if hasLiveDependent(entry.ID, currentByID, desiredByID, opts.controlledModules, p.resolver) {
-				continue
+			if p.resolver != nil {
+				if live == nil {
+					live = buildLiveDependencyIndex(currentByID, desiredByID, opts.controlledModules, p.resolver)
+				}
+				if live.hasDependent(entry) {
+					continue
+				}
 			}
 			ops = append(ops, regapi.Operation{Kind: regapi.EntryDelete, Entry: regapi.Entry{ID: entry.ID}})
 		}
@@ -191,29 +197,71 @@ func entryDependsOnSet(
 	return false
 }
 
-func hasLiveDependent(
-	target regapi.ID,
-	currentByID map[string]regapi.Entry,
-	desiredByID map[string]regapi.Entry,
-	controlledModules map[string]struct{},
-	resolver regapi.DependencyResolver,
-) bool {
-	if resolver == nil {
-		return false
+// dependencySources records whether a reference has a source other than the
+// candidate itself. Repeated declarations by one source do not count twice.
+type dependencySources struct {
+	first    string
+	multiple bool
+}
+
+func (s *dependencySources) add(source string) {
+	if s.first == "" {
+		s.first = source
+	} else if s.first != source {
+		s.multiple = true
 	}
-	universe := dependencyEntryUniverse(currentByID)
-	targetKey := idKey(target)
-	for key, current := range currentByID {
-		if key == targetKey {
+}
+
+func (s dependencySources) hasOther(source string) bool {
+	return s.multiple || (s.first != "" && s.first != source)
+}
+
+type liveDependencyIndex struct {
+	direct     map[regapi.ID]dependencySources
+	groups     map[string]dependencySources
+	namespaces map[string]dependencySources
+}
+
+// Build once from exactly the entries the old per-target scan considered
+// live: desired replacements when present, otherwise uncontrolled residents.
+func buildLiveDependencyIndex(current, desired map[string]regapi.Entry, controlled map[string]struct{}, resolver regapi.DependencyResolver) *liveDependencyIndex {
+	index := &liveDependencyIndex{direct: make(map[regapi.ID]dependencySources), groups: make(map[string]dependencySources), namespaces: make(map[string]dependencySources)}
+	for key, entry := range current {
+		if next, ok := desired[key]; ok {
+			entry = next
+		} else if missingDesiredEntryWillBeDeleted(entry, controlled) {
 			continue
 		}
-		check := current
-		if desired, ok := desiredByID[key]; ok {
-			check = desired
-		} else if missingDesiredEntryWillBeDeleted(current, controlledModules) {
-			continue
+		dependencies := append([]string(nil), entry.Meta.GetSlice(regapi.TagDependsOn)...)
+		dependencies = append(dependencies, resolver.Extract(entry)...)
+		for _, dep := range dependencies {
+			switch kind, value := parseDependencyRef(dep); kind {
+			case "direct":
+				id := resolveDependencyRef(entry.ID.NS, value)
+				sources := index.direct[id]
+				sources.add(key)
+				index.direct[id] = sources
+			case "group":
+				sources := index.groups[value]
+				sources.add(key)
+				index.groups[value] = sources
+			case "namespace":
+				sources := index.namespaces[value]
+				sources.add(key)
+				index.namespaces[value] = sources
+			}
 		}
-		if entryDependsOn(check, target, universe, resolver) {
+	}
+	return index
+}
+
+func (index *liveDependencyIndex) hasDependent(entry regapi.Entry) bool {
+	key := idKey(entry.ID)
+	if index.direct[entry.ID].hasOther(key) || (entry.ID.NS != "" && index.namespaces[entry.ID.NS].hasOther(key)) {
+		return true
+	}
+	for _, group := range entry.Meta.GetSlice(regapi.TagGroups) {
+		if index.groups[group].hasOther(key) {
 			return true
 		}
 	}
@@ -253,32 +301,6 @@ func dependencyEntryUniverse(entrySets ...map[string]regapi.Entry) dependencyEnt
 		}
 	}
 	return universe
-}
-
-func entryDependsOn(entry regapi.Entry, target regapi.ID, universe dependencyEntryUniverseView, resolver regapi.DependencyResolver) bool {
-	dependencies := entry.Meta.GetSlice(regapi.TagDependsOn)
-	dependencies = append(dependencies, resolver.Extract(entry)...)
-	for _, dep := range dependencies {
-		switch depType, value := parseDependencyRef(dep); depType {
-		case "direct":
-			if resolveDependencyRef(entry.ID.NS, value) == target {
-				return true
-			}
-		case "group":
-			for _, id := range universe.groups[value] {
-				if id == target {
-					return true
-				}
-			}
-		case "namespace":
-			for _, id := range universe.ns[value] {
-				if id == target {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func parseDependencyRef(dep string) (depType string, value string) {
