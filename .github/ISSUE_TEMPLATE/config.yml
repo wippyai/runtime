@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and discussions
+    url: https://github.com/wippyai/runtime/discussions
+    about: Ask usage questions or discuss an idea before filing an issue.
+  - name: Discord
+    url: "[DISCORD INVITE, pending]"
+    about: Chat with maintainers and other Wippy users.
+  - name: Documentation
+    url: https://wippy.ai/en/
+    about: Guides and reference for the runtime, Lua modules and the CLI.
+  - name: Report a vulnerability
+    url: https://github.com/wippyai/runtime/security/advisories/new
+    about: Report security problems privately. Do not open a public issue.
