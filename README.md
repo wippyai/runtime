@@ -447,7 +447,7 @@ workspace replacements should not be added to the portable lock.
 
 ## Requirements
 
-- Go 1.26+
+- Go 1.27.4+ (the `go` line in `go.mod`)
 
 ## Optional build features
 
