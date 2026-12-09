@@ -150,6 +150,11 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 	defer func() {
 		if t.Failed() {
 			t.Logf("committed batches: %d; writer active: %t; WAL bytes: %d; threshold: %d", commits.Load(), active.Load(), sizeOf(t, file+"-wal"), threshold)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			var busy, frames, backfilled int
+			err := c.checkpointer.own.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
+			t.Logf("checkpoint snapshot: busy=%d frames=%d backfilled=%d err=%v", busy, frames, backfilled, err)
 		}
 	}()
 	// The workload includes 128 durable commits as well as reclamation.
@@ -667,4 +672,74 @@ func TestCheckpointWriteIntentRollsBackFailedCommit(t *testing.T) {
 	require.NoError(t, next.QueryRowContext(ctx, "SELECT COUNT(*) FROM child").Scan(&count))
 	require.Zero(t, count)
 	require.NoError(t, next.Rollback())
+}
+
+func TestCheckpointCommitAfterPassiveSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		lateCommits int
+	}{
+		{"one_late_commit", 1},
+		{"each_pass_gets_a_late_commit", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			file := filepath.Join(t.TempDir(), "app.db")
+			c, err := NewConnector("file:"+file+"?_journal_mode=WAL", sqlapi.SQLiteCheckpointConfig{Interval: time.Hour, MaxWALPages: 1})
+			require.NoError(t, err)
+			db := sql.OpenDB(c)
+			db.SetMaxOpenConns(1)
+			c.Attach(db)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			_, err = db.ExecContext(ctx, "CREATE TABLE items (value BLOB)")
+			require.NoError(t, err)
+			insertRows(t, db, 16)
+
+			// Issue a real application write after SQLite backfills its snapshot,
+			// before PASSIVE returns its frame counts. The maintenance worker
+			// must yield the single application connection for this write.
+			require.NoError(t, c.checkpointer.own.Close())
+			d := newDriver(0)
+			hook := d.ConnectHook
+			var passes int
+			var writeErr error
+			d.ConnectHook = func(conn *sqlite3.SQLiteConn) error {
+				if err := hook(conn); err != nil {
+					return err
+				}
+				var passive uintptr
+				return conn.SetTrace(&sqlite3.TraceConfig{
+					EventMask: sqlite3.TraceStmt | sqlite3.TraceProfile,
+					Callback: func(info sqlite3.TraceInfo) int {
+						switch {
+						case info.EventCode == sqlite3.TraceStmt && info.StmtOrTrigger == `PRAGMA "main".wal_checkpoint(PASSIVE)`:
+							passive = info.StmtHandle
+						case info.EventCode == sqlite3.TraceProfile && info.StmtHandle == passive:
+							passive = 0
+							passes++
+							if passes <= tc.lateCommits && writeErr == nil {
+								_, writeErr = db.ExecContext(ctx, "INSERT INTO items VALUES ('late')")
+							}
+						}
+						return 0
+					},
+				})
+			}
+			c.checkpointer.own = sql.OpenDB(&Connector{driver: d, dsn: c.dsn})
+			c.checkpointer.own.SetMaxOpenConns(1)
+			require.NoError(t, c.checkpointer.checkpoint(ctx))
+			require.NoError(t, writeErr)
+			if tc.lateCommits == 2 {
+				require.Equal(t, 2, passes)
+				// Continuous arrivals must still return control to the periodic worker.
+				require.Positive(t, sizeOf(t, file+"-wal"))
+				require.NoError(t, c.checkpointer.checkpoint(ctx))
+			}
+			require.Zero(t, sizeOf(t, file+"-wal"))
+			var rows int
+			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&rows))
+			require.Equal(t, 16+tc.lateCommits, rows)
+		})
+	}
 }

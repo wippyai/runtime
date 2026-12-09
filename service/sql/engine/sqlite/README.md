@@ -22,7 +22,9 @@ checkpoint before closing:
   which never blocks readers or writers;
 - when the WAL file exceeds `checkpoint.max_wal_pages` pages
   (default 16384), the worker borrows the single application connection for
-  bounded backfill turns and checks the remaining frame count. It releases
+  bounded backfill turns and checks the remaining frame count. If a write
+  adds new frames after a completed pass, the worker makes one more PASSIVE
+  pass within the same schedule of writer turns. It releases
   the connection before running TRUNCATE on its maintenance connection. A
   writer can commit in that interval. TRUNCATE can then copy the new frames
   as well as reclaim the WAL file.

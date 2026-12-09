@@ -149,41 +149,47 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 		return nil, nil
 	}
 	done := make(chan result, 1)
-	go func() {
+	backfill := func() {
 		remaining, err := checkpointSchema(workCtx, c.own, "main", "PASSIVE")
 		done <- result{err: err, remaining: remaining}
-	}()
+	}
+	go backfill()
+	retried := false
+	timer := time.NewTimer(checkpointWriterSlice)
+	defer timer.Stop()
 	for {
-		timer := time.NewTimer(checkpointWriterSlice)
 		select {
 		case completed := <-done:
-			timer.Stop()
 			if completed.err != nil {
 				_ = conn.Close()
 				return nil, completed.err
 			}
-			if completed.remaining == 0 {
-				// A commit may have arrived after PASSIVE completed while we
-				// waited for this turn. NOOP checks without copying or syncing.
-				remaining, err := checkpointSchema(ctx, c.own, "main", "NOOP")
-				if err == nil && remaining == 0 {
-					// Release the application connection before the maintenance
-					// connection takes SQLite's write lock for TRUNCATE.
-					err = c.truncate(ctx, conn)
-					conn = nil
-					if err == nil {
-						conn, err = c.writer.Conn(ctx)
-						if err != nil {
-							return nil, nil // The application pool owns connection/open errors.
-						}
-					}
-				}
-				if err != nil {
-					if conn != nil {
-						_ = conn.Close()
-					}
-					return nil, err
-				}
+			if completed.remaining != 0 {
+				return conn, nil // Busy or a snapshot still pins frames.
+			}
+			// NOOP observes commits that arrived after the PASSIVE snapshot.
+			remaining, err := checkpointSchema(ctx, c.own, "main", "NOOP")
+			if err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			if remaining > 0 && !retried {
+				// Catch up once, keeping the current writer slice timer.
+				retried = true
+				go backfill()
+				continue
+			}
+			if remaining != 0 {
+				return conn, nil
+			}
+			// Release the application connection before SQLite takes its write
+			// lock for TRUNCATE, then borrow it again for attachment discovery.
+			if err := c.truncate(ctx, conn); err != nil {
+				return nil, err
+			}
+			conn, err = c.writer.Conn(ctx)
+			if err != nil {
+				return nil, nil // The application pool owns connection/open errors.
 			}
 			return conn, nil
 		case <-timer.C:
@@ -196,8 +202,8 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 				<-done
 				return nil, nil
 			}
+			timer.Reset(checkpointWriterSlice)
 		case <-ctx.Done():
-			timer.Stop()
 			_ = conn.Close()
 			cancel()
 			<-done
