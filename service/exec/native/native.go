@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/creack/pty"
 	execapi "github.com/wippyai/runtime/api/service/exec"
 
 	"go.uber.org/zap"
@@ -69,9 +68,9 @@ type confinementLaunch interface {
 	Wait(error) error
 }
 
-// confinementWaitOwner is implemented by a backend which creates the target
+// processWaitOwner is implemented by a backend which creates the target
 // without os/exec and therefore owns the native process handle and reap.
-type confinementWaitOwner interface {
+type processWaitOwner interface {
 	WaitProcess() error
 }
 
@@ -190,7 +189,7 @@ type ProcessExecutor struct {
 	stdoutw      *os.File
 	stdinReader  *os.File
 	envs         map[string]string
-	ptyMaster    *os.File
+	terminal     pseudoTerminal
 	pty          *execapi.PTYOptions
 	stderrw      *os.File
 	cmd          *exec.Cmd
@@ -255,7 +254,7 @@ func NewProcessExecutor(log *zap.Logger, opts ...Option) *ProcessExecutor {
 		command.Dir = e.wd
 	}
 
-	// A PTY child is started through pty.StartWithAttrs, which replaces
+	// A Unix PTY child is started through pty.StartWithAttrs, which replaces
 	// SysProcAttr with a session of its own; setsid already makes that child the
 	// leader of a fresh process group, and adding setpgid on top of it fails.
 	if e.processGroup && e.pty == nil {
@@ -309,18 +308,14 @@ func (e *ProcessExecutor) Start() error {
 		}
 	} else if e.pty != nil {
 		width, height, _ := e.pty.Dimensions()
-		master, err := pty.StartWithSize(e.cmd, &pty.Winsize{Cols: uint16(width), Rows: uint16(height)})
+		terminal, pid, err := startPseudoTerminal(e.cmd, width, height)
 		if err != nil {
 			e.releaseFailedStart()
 			e.stopped.Store(true)
-			if errors.Is(err, pty.ErrUnsupported) {
-				return execapi.ErrPTYUnavailable.WithCause(err)
-			}
 			return err
 		}
-		e.ptyMaster = master
-		e.stdinPipe, e.stdoutp = master, master
-		e.stderrp = io.NopCloser(strings.NewReader(""))
+		e.attachTerminal(terminal)
+		e.pid = pid
 	} else {
 		err := e.cmd.Start()
 		if err != nil {
@@ -347,6 +342,14 @@ func (e *ProcessExecutor) Start() error {
 	e.started = true
 	e.state = running
 	return nil
+}
+
+// attachTerminal makes the pseudo-terminal the child's input and output. A
+// terminal merges the child's error stream into its output.
+func (e *ProcessExecutor) attachTerminal(terminal pseudoTerminal) {
+	e.terminal = terminal
+	e.stdinPipe, e.stdoutp = terminal, terminal
+	e.stderrp = io.NopCloser(strings.NewReader(""))
 }
 
 // releaseInputReader closes the parent's copy after the child inherited its
@@ -412,12 +415,12 @@ func (p *ptyProcess) Resize(width, height int) error {
 		return err
 	}
 	p.mu.RLock()
-	master := p.ptyMaster
+	terminal := p.terminal
 	p.mu.RUnlock()
-	if master == nil {
+	if terminal == nil {
 		return execapi.ErrPTYUnavailable
 	}
-	return pty.Setsize(master, &pty.Winsize{Cols: uint16(width), Rows: uint16(height)})
+	return terminal.Resize(width, height)
 }
 
 // State returns the current state of the process
@@ -604,7 +607,7 @@ func (e *ProcessExecutor) Stop() {
 	// to prevent multiple calls to close()
 	e.pid = 0
 	e.state = terminated
-	if e.ptyMaster != nil {
+	if e.terminal != nil {
 		e.closePTY()
 	} else {
 		if e.stdoutp != nil {
@@ -650,7 +653,9 @@ func (e *ProcessExecutor) Wait() error {
 
 func (e *ProcessExecutor) waitStartedProcess() error {
 	var err error
-	if owner, ok := e.confinement.(confinementWaitOwner); ok {
+	if owner, ok := e.confinement.(processWaitOwner); ok {
+		err = owner.WaitProcess()
+	} else if owner, ok := e.terminal.(processWaitOwner); ok {
 		err = owner.WaitProcess()
 	} else {
 		err = e.cmd.Wait()
@@ -684,7 +689,7 @@ func (e *ProcessExecutor) waitStartedProcess() error {
 	// Wait releases the output nobody asked for. Once Stdout or Stderr hands a
 	// reader to a caller, that reader owns the final drain and close, so the
 	// child's last bytes outlive the reap instead of being thrown away with it.
-	if e.ptyMaster != nil {
+	if e.terminal != nil {
 		if !e.stdoutOwned {
 			e.closePTY()
 		}
@@ -711,8 +716,8 @@ func (e *ProcessExecutor) waitStartedProcess() error {
 
 func (e *ProcessExecutor) closePTY() {
 	e.ptyClose.Do(func() {
-		if e.ptyMaster != nil {
-			_ = e.ptyMaster.Close()
+		if e.terminal != nil {
+			_ = e.terminal.Close()
 		}
 	})
 }
