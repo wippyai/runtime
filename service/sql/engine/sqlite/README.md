@@ -24,7 +24,8 @@ checkpoint before closing:
   (default 16384), it reserves a connection from the writer pool and attempts
   TRUNCATE on its dedicated connection. The checkpoint waits at most 50ms for
   busy locks, allowing brief snapshots to finish; application queries keep
-  their configured busy timeout.
+  their configured busy timeout. Application transactions begin IMMEDIATE, so
+  they wait for that lock at BEGIN under the busy timeout.
   The worker retries on later intervals. The threshold is not a hard disk-space
   limit: a continuously pinned reader can still prevent truncation.
 

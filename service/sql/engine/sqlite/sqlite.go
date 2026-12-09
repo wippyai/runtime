@@ -84,10 +84,14 @@ func (engine) BuildDSN(ec config.EngineConfig) (string, error) {
 		return ":memory:", nil
 	}
 
+	// Application transactions take the write lock at BEGIN, where SQLite
+	// applies the busy timeout. A deferred transaction that has read is
+	// refused at once when it later writes while another connection, such as
+	// the checkpointer's TRUNCATE, holds the write lock.
 	if cfg.ForeignKeys {
-		return "file:" + cfg.File + "?mode=rwc&_foreign_keys=1", nil
+		return "file:" + cfg.File + "?mode=rwc&_foreign_keys=1&_txlock=immediate", nil
 	}
-	return "file:" + cfg.File + "?mode=rwc", nil
+	return "file:" + cfg.File + "?mode=rwc&_txlock=immediate", nil
 }
 
 func (engine) Prepare(ctx context.Context, db *sql.DB, _ config.EngineConfig) error {

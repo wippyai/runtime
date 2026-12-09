@@ -45,10 +45,10 @@ func TestBuildDSN(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "app.db")
 	file, err := e.BuildDSN(&config.SQLiteConfig{File: filePath})
 	require.NoError(t, err)
-	assert.Equal(t, "file:"+filePath+"?mode=rwc", file)
+	assert.Equal(t, "file:"+filePath+"?mode=rwc&_txlock=immediate", file)
 	file, err = e.BuildDSN(&config.SQLiteConfig{File: filePath, ForeignKeys: true})
 	require.NoError(t, err)
-	assert.Equal(t, "file:"+filePath+"?mode=rwc&_foreign_keys=1", file)
+	assert.Equal(t, "file:"+filePath+"?mode=rwc&_foreign_keys=1&_txlock=immediate", file)
 
 	_, err = e.BuildDSN(&config.DBConfig{})
 	require.Error(t, err)
