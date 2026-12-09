@@ -32,18 +32,23 @@ import (
 // Reader lock waits use a short maintenance timeout; the configured threshold
 // is not a hard size limit.
 type checkpointer struct {
-	failure  error
-	closeErr error
-	own      *sql.DB
-	writer   *sql.DB
-	cancel   context.CancelFunc
-	done     chan struct{}
-	walPath  string
-	interval time.Duration
-	maxPages int
-	opened   atomic.Bool
-	once     sync.Once
-	mu       sync.Mutex
+	failure    error
+	closeErr   error
+	own        *sql.DB
+	writer     *sql.DB
+	cancel     context.CancelFunc
+	done       chan struct{}
+	truncating atomic.Pointer[truncateTurn]
+	walPath    string
+	interval   time.Duration
+	maxPages   int
+	opened     atomic.Bool
+	once       sync.Once
+	mu         sync.Mutex
+}
+
+type truncateTurn struct {
+	done chan struct{}
 }
 
 func newCheckpointer(conn *Connector, cfg sqlapi.SQLiteCheckpointConfig) (*checkpointer, error) {
@@ -166,11 +171,8 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 					// already-backfilled WAL. Return the application pool turn
 					// before that filesystem work; the maintenance connection owns
 					// the checkpoint and a later borrow is only for attachments.
-					if closeErr := conn.Close(); closeErr != nil {
-						return nil, closeErr
-					}
+					err = c.truncate(ctx, conn)
 					conn = nil
-					err = exec(ctx, c.own, "TRUNCATE")
 					if err == nil {
 						conn, err = c.writer.Conn(ctx)
 						if err != nil {
@@ -204,6 +206,21 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// Publish the turn before releasing the one application connection, and
+// signal completion before borrowing that connection for attachment discovery.
+func (c *checkpointer) truncate(ctx context.Context, writer *sql.Conn) error {
+	turn := &truncateTurn{done: make(chan struct{})}
+	c.truncating.Store(turn)
+	defer func() {
+		c.truncating.Store(nil)
+		close(turn.done)
+	}()
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	return exec(ctx, c.own, "TRUNCATE")
 }
 
 // checkpointAttachments discovers writable WAL attachments on their physical
