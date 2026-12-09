@@ -25,6 +25,6 @@ func terminalSize(_ *os.File) (int, int, error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("open console screen buffer: %w", err)
 	}
-	defer windows.CloseHandle(buffer) //nolint:errcheck
+	defer func() { _ = windows.CloseHandle(buffer) }()
 	return xterm.GetSize(int(buffer))
 }
