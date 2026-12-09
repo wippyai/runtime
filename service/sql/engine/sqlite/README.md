@@ -21,10 +21,16 @@ checkpoint before closing:
 - every `checkpoint.interval` (default `1s`) it runs a PASSIVE checkpoint for main,
   which never blocks readers or writers;
 - when the WAL file exceeds `checkpoint.max_wal_pages` pages
-  (default 16384), it reserves a connection from the writer pool and attempts
-  TRUNCATE on its dedicated connection. The checkpoint waits at most 50ms for
-  busy locks, allowing brief snapshots to finish; application queries keep
-  their configured busy timeout.
+  (default 16384), the worker borrows the single application connection for
+  bounded backfill turns and checks the remaining frame count. It releases
+  the connection before running TRUNCATE on its maintenance connection.
+  While that truncate is in flight, a default read/write transaction admitted
+  by the same managed pool takes SQLite write intent before its first read.
+  If SQLite already holds the write lock, admission waits for checkpoint
+  completion subject to context cancellation and the connection's busy timeout.
+  Declared read-only transactions and explicit DSN transaction modes retain
+  their driver behavior. Other pools and raw SQL transaction-control commands
+  follow SQLite's ordinary locking rules.
   The worker retries on later intervals. The threshold is not a hard disk-space
   limit: a continuously pinned reader can still prevent truncation.
 
