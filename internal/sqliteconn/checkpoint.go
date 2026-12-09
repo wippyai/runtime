@@ -27,8 +27,8 @@ import (
 // connection, then maintains application-attached databases.
 // Over the bound it gives PASSIVE bounded writer turns to catch up, yielding
 // to application transactions between turns even while storage work continues.
-// It only attempts TRUNCATE after verifying that all frames are backfilled
-// with the writer reserved, so TRUNCATE never copies a new backlog.
+// It checks for zero remaining frames while holding the application connection,
+// then releases it. TRUNCATE can backfill frames committed after the check.
 // Reader lock waits use a short maintenance timeout; the configured threshold
 // is not a hard size limit.
 type checkpointer struct {
@@ -167,10 +167,8 @@ func (c *checkpointer) checkpointWithWriterTurns(ctx context.Context) (*sql.Conn
 				// waited for this turn. NOOP checks without copying or syncing.
 				remaining, err := checkpointSchema(ctx, c.own, "main", "NOOP")
 				if err == nil && remaining == 0 {
-					// TRUNCATE can still spend significant time reclaiming an
-					// already-backfilled WAL. Return the application pool turn
-					// before that filesystem work; the maintenance connection owns
-					// the checkpoint and a later borrow is only for attachments.
+					// Release the application connection before the maintenance
+					// connection takes SQLite's write lock for TRUNCATE.
 					err = c.truncate(ctx, conn)
 					conn = nil
 					if err == nil {

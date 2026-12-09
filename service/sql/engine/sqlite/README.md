@@ -23,7 +23,9 @@ checkpoint before closing:
 - when the WAL file exceeds `checkpoint.max_wal_pages` pages
   (default 16384), the worker borrows the single application connection for
   bounded backfill turns and checks the remaining frame count. It releases
-  the connection before running TRUNCATE on its maintenance connection.
+  the connection before running TRUNCATE on its maintenance connection. A
+  writer can commit in that interval. TRUNCATE can then copy the new frames
+  as well as reclaim the WAL file.
   While that truncate is in flight, a default read/write transaction admitted
   by the same managed pool takes SQLite write intent before its first read.
   If SQLite already holds the write lock, admission waits for checkpoint
@@ -42,12 +44,12 @@ checkpoint:
   max_wal_pages: 8192
 ```
 
-Each interval also borrows an application connection to inspect attached
-databases and PASSIVE-checkpoint them on that connection. Attachments are
-connection-local and retain PASSIVE behavior, including pinned-reader deferral.
-This adds one schema-list query per interval without adding connections for
-attachments. Busy/locked maintenance results defer to a later interval;
-read-only attachments are skipped. Other failures remain visible on close.
+Each interval also borrows the application connection to discover attached
+databases and identify writable WAL files. The worker releases that connection,
+then temporarily attaches each eligible file to its maintenance connection,
+runs PASSIVE and detaches it. Pinned readers can defer backfill. The worker
+skips read-only attachments and retries busy or locked checkpoints on a later
+interval. Other failures remain visible on close.
 
 In-memory and read-only main databases have no worker and retain the ordinary
 1000-page automatic policy, which also covers writable attached databases.
