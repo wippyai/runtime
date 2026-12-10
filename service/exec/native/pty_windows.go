@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -96,9 +97,43 @@ func startPseudoTerminal(cmd *exec.Cmd, width, height int) (pseudoTerminal, int,
 	return terminal, pid, nil
 }
 
+// consoleExecutable resolves a relative command from the child's working
+// directory before CreateProcess interprets the application in the parent.
+func consoleExecutable(path, dir string) (string, error) {
+	if path == "" {
+		return "", exec.ErrNotFound
+	}
+	if dir != "" && !filepath.IsAbs(path) {
+		base, err := filepath.Abs(dir)
+		if err != nil {
+			return "", err
+		}
+		volume := filepath.VolumeName(path)
+		switch {
+		case os.IsPathSeparator(path[0]):
+			path = filepath.VolumeName(base) + path
+		case volume == "":
+			path = filepath.Join(base, path)
+		case len(path) == len(volume):
+			return "", &os.PathError{Op: "resolve executable", Path: path, Err: os.ErrInvalid}
+		case strings.EqualFold(volume, filepath.VolumeName(base)):
+			path = filepath.Join(base, path[len(volume):])
+		}
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return exec.LookPath(absolute)
+}
+
 // createConsoleProcess starts cmd attached to console.
 func createConsoleProcess(cmd *exec.Cmd, console windows.Handle, environment []uint16) (windows.Handle, int, error) {
-	application, err := windows.UTF16PtrFromString(cmd.Path)
+	path, err := consoleExecutable(cmd.Path, cmd.Dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	application, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, 0, fmt.Errorf("encode executable path: %w", err)
 	}

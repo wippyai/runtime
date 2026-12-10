@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -194,4 +195,29 @@ func TestConPTYStopEndsOutput(t *testing.T) {
 func TestConPTYRejectsSizeBeyondConsoleCoordinates(t *testing.T) {
 	process := startConPTY(t, "cmd", 80, 24)
 	require.ErrorIs(t, process.Resize(40000, 1), exec.ErrInvalidPTYSize)
+}
+
+func TestConPTYResolvesExecutableInChildWorkDir(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "child-shell.exe")
+	systemShell := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	data, err := os.ReadFile(systemShell)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(exe, data, 0700))
+	for _, command := range []string{"./child-shell.exe", "./child-shell"} {
+		t.Run(command, func(t *testing.T) {
+			executor := NewNativeExecutor(zap.NewNop(), &exec.NativeExecutorConfig{})
+			handle, err := executor.NewProcess(command+" /d /c echo child-workdir", exec.ProcessOptions{
+				WorkDir: dir, PTY: &exec.PTYOptions{Width: 80, Height: 24},
+			})
+			require.NoError(t, err)
+			process := handle.(*ptyProcess)
+			require.NoError(t, process.Start())
+			t.Cleanup(process.Stop)
+			output := readConsole(process.Stdout())
+			require.NoError(t, waitProcess(t, process))
+			output.waitEnd(t)
+			require.Contains(t, output.text.String(), "child-workdir")
+		})
+	}
 }
