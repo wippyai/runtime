@@ -25,6 +25,7 @@ type Registry struct {
 	storages        sync.Map
 	variablesByID   sync.Map
 	variablesByName sync.Map
+	variablesMu     sync.RWMutex // Keeps variable definitions and shortcuts consistent during lookups and mutations.
 }
 
 const envEventPattern = "(storage|variable).*"
@@ -63,11 +64,15 @@ func (r *Registry) getEnvName(variable *env.Variable) string {
 	return variable.ID.String()
 }
 
-func (r *Registry) storeNameShortcut(envName string, id registry.ID, path event.Path) {
+func (r *Registry) storeNameShortcut(envName string, id registry.ID, path event.Path, newClaim bool) {
 	if existing, ok := r.loadNameShortcut(envName); ok && !existing.Equal(id) {
-		r.log.Warn("env variable name shortcut already claimed by another id; variable registered by id only",
-			zap.String("path", path), zap.String("base_name", envName),
-			zap.String("owner_id", existing.String()), zap.String("id", id.String()))
+		if newClaim {
+			r.log.Error("duplicate env variable names are invalid. "+
+				"Removing the owner will break plain-name lookups for the other declaration. "+
+				"This duplicate will be rejected once strict registration exists.",
+				zap.String("path", path), zap.String("base_name", envName),
+				zap.String("owner_id", existing.String()), zap.String("offending_id", id.String()))
+		}
 		return
 	}
 
@@ -167,22 +172,29 @@ func (r *Registry) storeVariable(variable env.Variable, path event.Path) error {
 
 	envName := r.getEnvName(&variable)
 
-	if storedVar, exists := r.variablesByID.Load(variable.ID); exists {
-		if oldVariable, ok := storedVar.(env.Variable); ok {
-			oldBaseName := r.getEnvName(&oldVariable)
-			if oldBaseName != envName {
-				r.deleteNameShortcut(oldBaseName, variable.ID)
-			}
+	r.variablesMu.Lock()
+	defer r.variablesMu.Unlock()
+
+	// A bus replay or an update with the same name repeats the existing claim.
+	newClaim := true
+	if oldVariable, ok := r.loadVariable(variable.ID); ok {
+		oldBaseName := r.getEnvName(oldVariable)
+		newClaim = oldBaseName != envName
+		if newClaim {
+			r.deleteNameShortcut(oldBaseName, variable.ID)
 		}
 	}
 
 	r.variablesByID.Store(variable.ID, variable)
-	r.storeNameShortcut(envName, variable.ID, path)
+	r.storeNameShortcut(envName, variable.ID, path, newClaim)
 	return nil
 }
 
 // unregisterVariable removes a variable by ID and releases its name shortcut.
 func (r *Registry) unregisterVariable(id registry.ID) {
+	r.variablesMu.Lock()
+	defer r.variablesMu.Unlock()
+
 	if variable, ok := r.loadVariable(id); ok {
 		r.deleteNameShortcut(r.getEnvName(variable), id)
 	}
@@ -237,11 +249,12 @@ func (r *Registry) findVariableByID(id registry.ID) (*env.Variable, error) {
 }
 
 func (r *Registry) findVariable(ctx context.Context, name string) (*env.Variable, error) {
+	r.variablesMu.RLock()
+	defer r.variablesMu.RUnlock()
+
 	// First try to find by exact name
-	if storedID, exists := r.variablesByName.Load(name); exists {
-		if varID, ok := storedID.(registry.ID); ok {
-			return r.findVariableByID(varID)
-		}
+	if varID, ok := r.loadNameShortcut(name); ok {
+		return r.findVariableByID(varID)
 	}
 
 	// Parse the name as an ID
