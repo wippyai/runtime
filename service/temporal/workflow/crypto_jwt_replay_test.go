@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"testing"
 	"time"
 
@@ -35,6 +36,17 @@ import (
 )
 
 func TestES256SigningReplaysRecordedToken(t *testing.T) {
+	recordedAt := time.Unix(1700000000, 0)
+	t.Run("required future expiration", func(t *testing.T) {
+		replaySignedToken(t, recordedAt, recordedAt.Add(time.Hour).Unix(), true)
+	})
+	t.Run("historical optional zero expiration", func(t *testing.T) {
+		replaySignedToken(t, recordedAt, 0, false)
+	})
+}
+
+func replaySignedToken(t *testing.T, recordedAt time.Time, expires int64, requireExpiration bool) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -43,8 +55,7 @@ func TestES256SigningReplaysRecordedToken(t *testing.T) {
 	publicDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	publicKey := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
-	recordedAt := time.Unix(1700000000, 0)
-	historicalToken, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{"sub": "historical", "exp": recordedAt.Add(time.Hour).Unix()}).SignedString(key)
+	historicalToken, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{"sub": "historical", "exp": expires}).SignedString(key)
 	require.NoError(t, err)
 	id := registry.NewID("test.workflow", "jwt_replay")
 	ctx := securityapi.SetStrictMode(ctxapi.NewRootContext(), false)
@@ -54,17 +65,17 @@ func TestES256SigningReplaysRecordedToken(t *testing.T) {
 	manager, err := code.NewCodeManager(zap.NewNop(), nil, code.Config{Modules: []*luaapi.ModuleDef{cryptomod.Module}})
 	require.NoError(t, err)
 	require.NoError(t, manager.AddNode(ctx, code.Node{
-		ID: id, Kind: luaapi.Workflow, Method: "main", Source: `
+		ID: id, Kind: luaapi.Workflow, Method: "main", Source: fmt.Sprintf(`
 local crypto = require("crypto")
 return function(private_key, public_key, historical_token)
     local token, err = crypto.jwt.encode({sub="workflow"}, private_key, "ES256")
     assert(token and not err, tostring(err))
     assert(token == "recorded-token", "replay generated a new signature")
-    local claims, verify_err = crypto.jwt.verify(historical_token, public_key, "ES256")
+    local claims, verify_err = crypto.jwt.verify(historical_token, public_key, "ES256", %t)
     assert(claims and not verify_err, tostring(verify_err))
     assert(claims.sub == "historical")
     return token
-end`,
+end`, requireExpiration),
 	}, []code.Import{{ID: registry.NewID("", "crypto"), Alias: "crypto"}}))
 	factory, err := engine.NewProcessFactory(manager).CreateFactory(id, engine.WithAllowedClasses(
 		luaapi.ClassDeterministic, luaapi.ClassWorkflow, luaapi.ClassSecurity, luaapi.ClassNondeterministic))
