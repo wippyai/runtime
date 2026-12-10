@@ -19,6 +19,7 @@ import (
 	"github.com/wippyai/runtime/system/eventbus"
 	"github.com/wippyai/runtime/system/relay"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // mockStorage implements env.Storage for testing with thread safety
@@ -1484,6 +1485,61 @@ func TestRegistry_RegisterVariableDirect_NameConflictKeepsOwner(t *testing.T) {
 
 	_, exists := reg.variablesByID.Load(intruder.ID)
 	assert.True(t, exists)
+}
+
+func TestRegistry_DuplicateVariableNameDiagnostic(t *testing.T) {
+	const baseName = "SHARED_KEY"
+	ownerID := registry.NewID("owner", "key")
+	otherID := registry.NewID("other", "key")
+	storageID := registry.NewID("app", "storage")
+
+	for _, tc := range []struct {
+		name          string
+		otherNames    []string
+		wantDuplicate bool
+	}{
+		{name: "SingleDeclaration"},
+		{name: "RegisterDuplicate", otherNames: []string{baseName}, wantDuplicate: true},
+		{name: "RenameIntoOwnedName", otherNames: []string{"ORIGINAL_KEY", baseName}, wantDuplicate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.WarnLevel)
+			bus := eventbus.NewBus()
+			t.Cleanup(bus.Stop)
+			reg := NewRegistry(bus, zap.New(core))
+			require.NoError(t, reg.Start(t.Context()))
+			t.Cleanup(func() { safeStop(t, reg) })
+			reg.RegisterStorage(storageID, newMockStorage(nil))
+			require.NoError(t, reg.RegisterVariable(env.Variable{ID: ownerID, Name: baseName, StorageID: storageID}))
+
+			kind := env.VariableRegister
+			for _, name := range tc.otherNames {
+				variable := env.Variable{ID: otherID, Name: name, StorageID: storageID}
+				require.NoError(t, reg.RegisterVariable(variable))
+				// The variable manager follows direct registration with a bus event.
+				reg.handleEvent(event.Event{System: env.System, Kind: kind, Path: otherID.String(), Data: variable})
+				kind = env.VariableUpdate
+			}
+
+			entries := logs.All()
+			if !tc.wantDuplicate {
+				require.Empty(t, entries)
+				return
+			}
+
+			require.NotEmpty(t, entries)
+			assert.Len(t, entries, 1, "the bus replay must not report the same claim again")
+			entry := entries[0]
+			require.Equal(t, zap.ErrorLevel.String(), entry.Level.String())
+			assert.Contains(t, entry.Message, "duplicate env variable names are invalid")
+			assert.Contains(t, entry.Message, "Removing the owner will break plain-name lookups for the other declaration")
+			assert.Contains(t, entry.Message, "will be rejected once strict registration exists")
+			fields := entry.ContextMap()
+			assert.Equal(t, baseName, fields["base_name"])
+			assert.Equal(t, ownerID.String(), fields["owner_id"])
+			assert.Equal(t, otherID.String(), fields["offending_id"])
+		})
+	}
 }
 
 func TestRegistry_RegisterVariableDirect_UpdateRenameCleansOldName(t *testing.T) {
