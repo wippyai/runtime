@@ -17,9 +17,13 @@ const ProcessService = "process.service"
 
 // ServiceConfig provides configuration for a process service with lifecycle management.
 type ServiceConfig struct {
-	Process   registry.ID                `json:"process" yaml:"process"`
-	HostID    pid.HostID                 `json:"host" yaml:"host"`
-	Input     []any                      `json:"input" yaml:"input"`
+	Process registry.ID `json:"process" yaml:"process"`
+	HostID  pid.HostID  `json:"host" yaml:"host"`
+	Input   []any       `json:"input" yaml:"input"`
+	// Register is a local process name claimed atomically when the process
+	// spawns, so the service is addressable by name before it counts as
+	// running. A start fails when the name is held by another process.
+	Register  string                     `json:"register" yaml:"register"`
 	Lifecycle supervisor.LifecycleConfig `json:"lifecycle" yaml:"lifecycle"`
 }
 
@@ -54,6 +58,7 @@ func (c *ServiceConfig) Validate() error {
 func (c ServiceConfig) Equal(o ServiceConfig) bool {
 	return c.Process.Equal(o.Process) &&
 		c.HostID == o.HostID &&
+		c.Register == o.Register &&
 		reflect.DeepEqual(c.Input, o.Input) &&
 		reflect.DeepEqual(c.Lifecycle, o.Lifecycle)
 }

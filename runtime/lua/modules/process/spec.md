@@ -600,12 +600,23 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 |--------|-----------|---------|-------|
 | with_context | (values: table) | Spawner | Add more context values (chainable) |
 | with_options | (options: table) | Spawner | Merge spawn options (chainable) |
+| with_name | (name: string) | Spawner | Register the spawned process under a local name (chainable) |
+| with_message | (topic: string, ...) | Spawner | Deliver a message after spawn (chainable) |
 | with_actor | (actor: Actor) | Spawner | Set security actor |
 | with_scope | (scope: Scope) | Spawner | Set security scope |
 | spawn | (id: string, host: string, ...) | string, error | Spawn with context |
 | spawn_monitored | (id: string, host: string, ...) | string, error | Spawn monitored with context |
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
+
+A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal). The spawn option `process.name_conflict_policy` selects this behavior: `use_existing` (default) or `fail`, which makes the spawn return a `name already registered` error instead:
+
+```lua
+local pid, err = process
+    .with_options({["process.name_conflict_policy"] = "fail"})
+    :with_name("orders:update")
+    :spawn("app.workers:update_handler", "app:processes")
+```
 
 ## Example
 
@@ -676,6 +687,7 @@ kind: process.service
 name: my_service
 process: my_process
 host: app:processes
+register: my_service       # Optional local process name, claimed at spawn
 lifecycle:
   auto_start: true         # Start automatically when runtime starts
   startup: complete       # Require startup and wait for the process to finish successfully
@@ -687,6 +699,12 @@ lifecycle:
     max_delay: 90s
     max_attempts: 3
 ```
+
+### Registered Name (`register`)
+
+`register` names the service process in the local process registry. The name is claimed atomically when the process spawns, before the service counts as running, so every service that lists it in `lifecycle.requires` can address it by name (`process.send("my_service", ...)`, `process.registry.lookup("my_service")`) from its own start. Registering the same name again from inside the process with `process.registry.register` is a no-op.
+
+If another process holds the name, the start fails with a `name already registered` error naming the holder; the service never adopts the other process. The name is released when the process exits, so a restarted incarnation claims it again. Names in other scopes (`EVENTUAL`, `STRONG`) are still registered from inside the process.
 
 ### Boot Readiness Gating (`startup: complete`)
 

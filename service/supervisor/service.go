@@ -121,6 +121,10 @@ func (svc *Service) Start(ctx context.Context) (<-chan any, error) {
 	opts := attrs.NewBag()
 	opts.Set(processapi.ProcessParentKey, svc.supervisorPID)
 	opts.Set(processapi.ProcessMonitorKey, true)
+	if svc.config.Register != "" {
+		opts.Set(processapi.ProcessNameKey, svc.config.Register)
+		opts.Set(processapi.ProcessNameConflictPolicyKey, processapi.NameConflictFail)
+	}
 
 	// Prepare input payloads
 	var payloads payload.Payloads
@@ -135,6 +139,7 @@ func (svc *Service) Start(ctx context.Context) (<-chan any, error) {
 
 	// Start the child process
 	// lifecycle.OnStart will atomically:
+	// - Claim the configured process name, failing the start if it is taken
 	// - Register child PID in topology
 	// - Call topology.Wait(supervisorPID, childPID)
 	childPID, err := manager.Start(ctx, &processapi.Start{

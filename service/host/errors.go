@@ -45,3 +45,9 @@ func NewResizeWorkersError(cause error) apierror.Error {
 		WithDetails(attrs.NewBagFrom(map[string]any{"cause": cause.Error()})).
 		WithCause(cause)
 }
+
+func NewInvalidNameConflictPolicyError(value any) apierror.Error {
+	return apierror.New(apierror.Invalid, "invalid process name conflict policy").
+		WithRetryable(apierror.False).
+		WithDetails(attrs.NewBagFrom(map[string]any{"value": value}))
+}

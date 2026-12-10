@@ -82,10 +82,18 @@ func (h *Host) Run(ctx context.Context, start *process.Start) (pid.PID, error) {
 	}
 
 	processName := processName(start)
+	useExisting, err := useExistingOnNameConflict(start)
+	if err != nil {
+		return pid.PID{}, err
+	}
 
 	// Shortcut: if name specified and already exists, route directly to existing process
 	if processName != "" && h.pidReg != nil {
 		if existingPID, ok := h.pidReg.Lookup(processName); ok {
+			if !useExisting {
+				taken := nameTakenError(processName, existingPID, topology.NameAlreadyRegisteredError(existingPID))
+				return pid.PID{}, errors.Join(taken, rollbackUnconsumedAttachments(start.Context))
+			}
 			if err := rollbackUnconsumedAttachments(start.Context); err != nil {
 				return existingPID, err
 			}
@@ -145,6 +153,9 @@ func (h *Host) Run(ctx context.Context, start *process.Start) (pid.PID, error) {
 		// Handle spawn-or-signal: if name taken, route messages to existing process
 		if errors.Is(err, topology.ErrNameAlreadyRegistered) {
 			if existingPID, ok := topology.GetExistingPID(err); ok {
+				if !useExisting {
+					return pid.PID{}, nameTakenError(processName, existingPID, err)
+				}
 				return h.handleNameTaken(existingPID, start)
 			}
 		}
@@ -191,6 +202,30 @@ func (h *Host) handleNameTaken(existingPID pid.PID, start *process.Start) (pid.P
 		zap.String("existing_pid", existingPID.String()))
 
 	return existingPID, nil
+}
+
+// useExistingOnNameConflict reports whether a named start whose name is taken
+// resolves to the process holding the name (spawn-or-signal) or fails.
+func useExistingOnNameConflict(start *process.Start) (bool, error) {
+	if start == nil || start.Options == nil {
+		return true, nil
+	}
+	raw, ok := start.Options.Get(process.ProcessNameConflictPolicyKey)
+	if !ok {
+		return true, nil
+	}
+	switch raw {
+	case process.NameConflictUseExisting:
+		return true, nil
+	case process.NameConflictFail:
+		return false, nil
+	default:
+		return false, NewInvalidNameConflictPolicyError(raw)
+	}
+}
+
+func nameTakenError(name string, existingPID pid.PID, err error) error {
+	return fmt.Errorf("process name %q is registered to %s: %w", name, existingPID, err)
 }
 
 func processName(start *process.Start) string {
