@@ -176,9 +176,9 @@ func TestServiceRegisterNameTakenFailsStart(t *testing.T) {
 
 // lookupService records whether a name resolves at the moment it starts.
 type lookupService struct {
+	resolved chan pid.PID
 	names    *systopology.PIDRegistry
 	name     string
-	resolved chan pid.PID
 }
 
 func (s *lookupService) Start(context.Context) (<-chan any, error) {
