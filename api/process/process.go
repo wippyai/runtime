@@ -34,16 +34,6 @@ const (
 	ProcessMonitorKey = "process.monitor"
 	ProcessLinkKey    = "process.link"
 	ProcessNameKey    = "process.name"
-	// ProcessNameConflictPolicyKey selects what a start does when its
-	// ProcessNameKey is already registered: NameConflictUseExisting (default)
-	// resolves to the registered process, NameConflictFail fails the start.
-	ProcessNameConflictPolicyKey = "process.name_conflict_policy"
-)
-
-// Name conflict policies for ProcessNameConflictPolicyKey.
-const (
-	NameConflictUseExisting = "use_existing"
-	NameConflictFail        = "fail"
 )
 
 type (

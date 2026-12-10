@@ -565,37 +565,7 @@ func TestHost_RunNameTakenWithoutPID(t *testing.T) {
 	assert.ErrorIs(t, err, topology.ErrNameAlreadyRegistered)
 }
 
-func exclusiveOptions(name string) attrs.Bag {
-	options := namedOptions(name)
-	options.Set(process.ProcessNameConflictPolicyKey, process.NameConflictFail)
-	return options
-}
-
-func TestHostRunFailPolicyRejectsRegisteredName(t *testing.T) {
-	existingPID := pid.PID{Node: "test", Host: "test:host", UniqID: "holder"}
-	th := newTestHost()
-	th.pidReg.pids["my-service"] = existingPID
-	th.start(t)
-	defer th.stop()
-	closed := 0
-
-	resultPID, err := th.host.Run(ctxWithAppContext(), &process.Start{
-		Source:  registry.NewID("test", "proc"),
-		Options: exclusiveOptions("my-service"),
-		Context: []ctxapi.Pair{{Key: "attachment", Value: &testHostAttachment{closed: &closed}}},
-	})
-
-	require.ErrorIs(t, err, topology.ErrNameAlreadyRegistered)
-	require.ErrorContains(t, err, `"my-service"`)
-	holder, ok := topology.GetExistingPID(err)
-	require.True(t, ok)
-	require.Equal(t, existingPID, holder)
-	require.Equal(t, pid.PID{}, resultPID)
-	require.Equal(t, int32(0), th.factory.called.Load())
-	require.Equal(t, 1, closed)
-}
-
-func TestHostRunFailPolicyRejectsNameTakenAtSpawn(t *testing.T) {
+func TestRegisteredServiceRejectsNameTakenAtSpawn(t *testing.T) {
 	existingPID := pid.PID{Node: "test", Host: "test:host", UniqID: "winner"}
 	th := newTestHost(func(th *testHost) {
 		th.lifecycle.onStartErr = topology.NameAlreadyRegisteredError(existingPID)
@@ -603,9 +573,9 @@ func TestHostRunFailPolicyRejectsNameTakenAtSpawn(t *testing.T) {
 	th.start(t)
 	defer th.stop()
 
-	resultPID, err := th.host.Run(ctxWithAppContext(), &process.Start{
+	resultPID, err := th.host.RunRegisteredService(ctxWithAppContext(), &process.Start{
 		Source:   registry.NewID("test", "proc"),
-		Options:  exclusiveOptions("contested-name"),
+		Options:  namedOptions("contested-name"),
 		Messages: []*relay.Message{{Topic: "not-routed"}},
 	})
 
@@ -615,23 +585,6 @@ func TestHostRunFailPolicyRejectsNameTakenAtSpawn(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, existingPID, holder)
 	require.Equal(t, pid.PID{}, resultPID)
-}
-
-func TestHostRunRejectsUnknownNameConflictPolicy(t *testing.T) {
-	th := newTestHost()
-	th.start(t)
-	defer th.stop()
-	options := namedOptions("my-service")
-	options.Set(process.ProcessNameConflictPolicyKey, "replace")
-
-	_, err := th.host.Run(ctxWithAppContext(), &process.Start{
-		Source:  registry.NewID("test", "proc"),
-		Options: options,
-	})
-
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "invalid process name conflict policy")
-	require.Equal(t, int32(0), th.factory.called.Load())
 }
 
 // --- HandleNameTaken Tests ---
@@ -1273,4 +1226,17 @@ func TestHost_RunRacingStartUsesStartedHost(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run never observed the started host")
 	}
+}
+
+func TestRegisteredServiceIgnoresHigherScopeShortcut(t *testing.T) {
+	th := newTestHost()
+	th.pidReg.pids["mailer"] = pid.PID{Node: "remote", Host: "host", UniqID: "other"}
+	th.start(t)
+	defer th.stop()
+	child, err := th.host.RunRegisteredService(ctxWithAppContext(), &process.Start{
+		Source: registry.NewID("test", "proc"), Options: namedOptions("mailer"),
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, th.pidReg.pids["mailer"], child)
+	require.Equal(t, int32(1), th.factory.called.Load())
 }

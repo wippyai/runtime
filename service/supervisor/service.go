@@ -21,6 +21,7 @@ import (
 	"github.com/wippyai/runtime/api/supervisor"
 	topologyapi "github.com/wippyai/runtime/api/topology"
 	bootpkg "github.com/wippyai/runtime/boot"
+	"github.com/wippyai/runtime/internal/supervisedstart"
 )
 
 // Service represents a running process service instance managed by supervisor.
@@ -121,9 +122,10 @@ func (svc *Service) Start(ctx context.Context) (<-chan any, error) {
 	opts := attrs.NewBag()
 	opts.Set(processapi.ProcessParentKey, svc.supervisorPID)
 	opts.Set(processapi.ProcessMonitorKey, true)
+	var startOptions attrs.Attributes = opts
 	if svc.config.Register != "" {
 		opts.Set(processapi.ProcessNameKey, svc.config.Register)
-		opts.Set(processapi.ProcessNameConflictPolicyKey, processapi.NameConflictFail)
+		startOptions = supervisedstart.LocalName{Bag: opts}
 	}
 
 	// Prepare input payloads
@@ -146,7 +148,7 @@ func (svc *Service) Start(ctx context.Context) (<-chan any, error) {
 		HostID:  svc.config.HostID,
 		Source:  svc.config.Process,
 		Input:   payloads,
-		Options: opts,
+		Options: startOptions,
 		Context: []ctxapi.Pair{{Key: processapi.OutdatedSupervisorKey, Value: svc.supervisorPID}},
 	})
 	if err != nil {

@@ -609,14 +609,7 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
 
-A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal). The spawn option `process.name_conflict_policy` selects this behavior: `use_existing` (default) or `fail`, which makes the spawn return a `name already registered` error instead:
-
-```lua
-local pid, err = process
-    .with_options({["process.name_conflict_policy"] = "fail"})
-    :with_name("orders:update")
-    :spawn("app.workers:update_handler", "app:processes")
-```
+A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 
 ## Example
 
@@ -702,9 +695,9 @@ lifecycle:
 
 ### Registered Name (`register`)
 
-`register` names the service process in the local process registry. The name is claimed atomically when the process spawns, before the service counts as running, so every service that lists it in `lifecycle.requires` can address it by name (`process.send("my_service", ...)`, `process.registry.lookup("my_service")`) from its own start. Registering the same name again from inside the process with `process.registry.register` is a no-op.
+On a local process host, `register: my_service` claims the name at `LOCAL` scope before the service reports running. A dependent can resolve that child with `process.registry.lookup("my_service", process.registry.LOCAL)`. Unscoped lookup gives higher scopes precedence. Another local owner causes startup to fail. The name is released on exit so a restart can claim it again.
 
-If another process holds the name, the start fails with a `name already registered` error naming the holder; the service never adopts the other process. The name is released when the process exits, so a restarted incarnation claims it again. Names in other scopes (`EVENTUAL`, `STRONG`) are still registered from inside the process.
+A host that cannot claim a local name at spawn rejects a service configured with `register`. For `EVENTUAL`, `CONSISTENT` or `STRONG`, use the scope argument to `process.registry.register` in the process.
 
 ### Boot Readiness Gating (`startup: complete`)
 
