@@ -387,10 +387,15 @@ func changesPlan(l *lua.LState) int {
 			WithRetryable(false))
 		return 2
 	}
-	if denied := authorizeDurableChanges(l, changes); denied != nil {
-		l.Push(lua.LNil)
-		l.Push(denied)
-		return 2
+	// A preview can expose entries produced by dependency expansion, so its
+	// independent permission covers the whole registry. Existing writers may
+	// still plan changes to entries they are authorized to apply.
+	if !security.IsAllowed(l.Context(), "registry.plan", "", nil) {
+		if denied := authorizeDurableChanges(l, changes); denied != nil {
+			l.Push(lua.LNil)
+			l.Push(denied)
+			return 2
+		}
 	}
 	planner, ok := changes.snapshot.reg.(regapi.Planner)
 	if !ok {
