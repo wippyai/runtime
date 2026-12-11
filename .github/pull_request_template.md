@@ -21,4 +21,4 @@ Name any check you could not run and why. -->
 - [ ] `make lint` passes for the changed packages
 - [ ] New files carry the `SPDX-License-Identifier: MPL-2.0` header
 - [ ] I reviewed every line of this change, including code written by an AI agent
-- [ ] I license this contribution under MPL-2.0 (no CLA is required today) [PENDING JD/JOHN: CLA decision]
+- [ ] Every commit is signed off (`git commit -s`) under the [DCO 1.1](https://github.com/wippyai/.github/blob/main/DCO.md), and I license this contribution under MPL-2.0

@@ -107,9 +107,13 @@ Other targets, used for specific areas: `make test-integration`,
   `.gitignore` ignores dotfiles (`.*`), so a new file under `.github/` needs
   `git add -f`.
 
-## License and CLA
+## License and DCO
 
 The runtime is licensed under the [Mozilla Public License 2.0](LICENSE).
-Contributions are accepted under the same license. There is no contributor
-license agreement for this repository today.
-[PENDING JD/JOHN: confirm whether wippyai repositories will require a CLA.]
+Contributions are accepted under the same license and the
+[Developer Certificate of Origin 1.1](https://github.com/wippyai/.github/blob/main/DCO.md). There is no CLA.
+
+- Every commit needs a `Signed-off-by` trailer (`git commit -s`) from the
+  person who certifies the DCO. The DCO check fails the pull request otherwise.
+- An agent must not add a `Signed-off-by` for a person. Leave the sign-off to
+  the person who reviewed the change and is submitting it.

@@ -21,7 +21,7 @@ Include:
 
 | Version | Security fixes |
 | --- | --- |
-| Latest release (`v0.3.x`, for example `v0.3.72a`) | Yes |
+| Latest release (`v0.3.x`, for example `v0.3.74a`) | Yes |
 | Older releases | No |
 | Nightly builds (`nightly-*`) | No |
 
