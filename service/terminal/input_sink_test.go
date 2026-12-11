@@ -262,7 +262,7 @@ func TestTerminalInputReleasesCompletedLargePasteBudget(t *testing.T) {
 		if event != nil && event.Type == "paste" {
 			got = append(got, event.Paste)
 		}
-	}, nil)
+	}, nil, nil)
 	require.ErrorIs(t, err, io.EOF)
 	require.Equal(t, []string{first, second}, got)
 }
@@ -280,7 +280,7 @@ func TestTerminalInputConsumesGraphicsReplyBeforeUserEvents(t *testing.T) {
 		replyID = id
 		replyPayload = string(payload)
 		return id == graphicsProbeID
-	})
+	}, nil)
 	require.ErrorIs(t, err, io.EOF)
 	require.Equal(t, graphicsProbeID, replyID)
 	require.Equal(t, "OK", replyPayload)

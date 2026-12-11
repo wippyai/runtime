@@ -5,7 +5,6 @@ package native
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/creack/pty"
 	execapi "github.com/wippyai/runtime/api/service/exec"
 	"github.com/wippyai/runtime/service/exec/native/internal/confinement"
 	confinelinux "github.com/wippyai/runtime/service/exec/native/internal/confinement/linux"
@@ -424,13 +422,11 @@ func startLinuxCommand(process *ProcessExecutor, launch *confinelinux.Launch) er
 		return launch.Command.Start()
 	}
 	width, height, _ := process.pty.Dimensions()
-	master, err := pty.StartWithSize(launch.Command, &pty.Winsize{Cols: uint16(width), Rows: uint16(height)})
+	terminal, _, err := startPseudoTerminal(launch.Command, width, height)
 	if err != nil {
 		return err
 	}
-	process.ptyMaster = master
-	process.stdinPipe, process.stdoutp = master, master
-	process.stderrp = io.NopCloser(strings.NewReader(""))
+	process.attachTerminal(terminal)
 	return nil
 }
 

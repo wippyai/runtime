@@ -16,7 +16,6 @@ import (
 	tty "github.com/wippyai/runtime/api/tty"
 	"github.com/wippyai/runtime/system/scheduler/actor"
 	"github.com/wippyai/tty/input"
-	xterm "golang.org/x/term"
 )
 
 // InputReader reads terminal input and delivers parsed events to a sink.
@@ -313,7 +312,7 @@ func (r *InputReader) screenSize() (int, int, error) {
 	if r.stdin == nil {
 		return 0, 0, errors.New("stdin is nil")
 	}
-	return xterm.GetSize(int(r.stdin.Fd()))
+	return terminalSize(r.stdin)
 }
 
 func (r *InputReader) readLoop(ctx context.Context, reader terminalInputReader, session <-chan struct{}) {
@@ -325,7 +324,7 @@ func (r *InputReader) readLoop(ctx context.Context, reader terminalInputReader, 
 		}
 	}()
 
-	readErr = streamTerminalInput(ctx, reader, r.sendEvent, r.graphicsReply)
+	readErr = streamTerminalInput(ctx, reader, r.sendEvent, r.graphicsReply, r.emitResize)
 }
 
 func (r *InputReader) emitResize() {
@@ -368,7 +367,11 @@ type consoleEventSource interface {
 // streamTerminalInput decodes the reader's input and delivers each event to
 // sink until the reader fails or ctx is done. Kitty graphics replies are
 // offered to graphics first and are not delivered when it consumes them.
-func streamTerminalInput(ctx context.Context, reader terminalInputReader, sink inputEventSink, graphics graphicsEventSink) error {
+//
+// A console size record carries the screen buffer size, which a console with
+// scrollback keeps taller than its window. It is therefore a notification, as
+// SIGWINCH is on Unix: resized reads the window size and reports it.
+func streamTerminalInput(ctx context.Context, reader terminalInputReader, sink inputEventSink, graphics graphicsEventSink, resized func()) error {
 	deliver := func(ev input.Event) {
 		if reply, ok := ev.(input.GraphicsEvent); ok && graphics != nil && graphics(reply.ID, reply.Payload) {
 			return
@@ -383,6 +386,10 @@ func streamTerminalInput(ctx context.Context, reader terminalInputReader, sink i
 				return nil
 			}
 			for _, ev := range events {
+				if _, ok := ev.(input.WindowSizeEvent); ok {
+					resized()
+					continue
+				}
 				deliver(ev)
 			}
 			if err != nil {
