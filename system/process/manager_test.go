@@ -16,6 +16,7 @@ import (
 	"github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/relay"
+	"github.com/wippyai/runtime/internal/supervisedstart"
 	"go.uber.org/zap"
 )
 
@@ -370,4 +371,17 @@ func TestManager_ConcurrentOperations(t *testing.T) {
 	assert.NotPanics(t, func() {
 		wg.Wait()
 	})
+}
+
+func TestRegisteredServiceRequiresLocalHostSupport(t *testing.T) {
+	node := newMockNode()
+	host := &mockHost{}
+	require.NoError(t, node.RegisterHost("durable", host))
+	options := attrs.NewBag()
+	options.Set(process.ProcessNameKey, "mailer")
+	_, err := NewManager(node, nil).Start(context.Background(), &process.Start{
+		HostID: "durable", Options: supervisedstart.LocalName{Bag: options},
+	})
+	require.ErrorContains(t, err, "local service name registration")
+	require.False(t, host.runCalled)
 }

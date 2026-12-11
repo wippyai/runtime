@@ -1,0 +1,70 @@
+version: "1.0"
+namespace: app
+entries:
+  - name: terminal
+    kind: terminal.host
+    lifecycle: {auto_start: true}
+  - name: workers
+    kind: process.host
+    host: {workers: 2}
+    lifecycle: {auto_start: true}
+  - name: send_policy
+    kind: security.policy
+    policy: {actions: process.send, resources: "*", effect: allow}
+  - name: receiver
+    kind: process.lua
+    method: main
+    modules: [process]
+    security:
+      actor: {id: app:receiver}
+      policies: [app:send_policy]
+    source: |
+      local process = require("process")
+      return {main = function()
+        local open = process.listen("open")
+        local sender = open:receive()
+        local request = process.inbox():receive()
+        local ok, err = process.send(sender, "receipt", {
+          topic = request:topic(), value = request:payload():data()
+        })
+        assert(ok, tostring(err))
+        process.events():receive()
+      end}
+  - name: mailer
+    kind: process.service
+    process: app:receiver
+    host: app:workers
+    register: mailer
+    lifecycle: {auto_start: true}
+  - name: sender
+    kind: process.lua
+    method: main
+    modules: [process]
+    security:
+      actor: {id: app:sender}
+      policies: [app:send_policy]
+    source: |
+      local process = require("process")
+      return {main = function()
+        local receipts = process.listen("receipt")
+        local ok, err = process.send("mailer", "request", "first message")
+        assert(ok, tostring(err))
+        ok, err = process.send("mailer", "open", process.pid())
+        assert(ok, tostring(err))
+        local receipt = receipts:receive()
+        assert(receipt.topic == "request" and receipt.value == "first message")
+        print("EARLY_INBOX_DELIVERY_CONFIRMED")
+      end}
+  - name: dependent
+    kind: process.service
+    process: app:sender
+    host: app:workers
+    lifecycle:
+      auto_start: true
+      startup: complete
+      requires: [app:mailer]
+  - name: command
+    kind: process.lua
+    method: main
+    source: |
+      return {main = function() return 0 end}

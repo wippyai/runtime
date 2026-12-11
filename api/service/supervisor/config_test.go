@@ -27,9 +27,10 @@ func TestServiceConfig_MarshalUnmarshal(t *testing.T) {
 		{
 			name: "complete config",
 			config: ServiceConfig{
-				Process: registry.NewID("proc", "worker"),
-				HostID:  "node:worker1",
-				Input:   []any{"arg1", "arg2"},
+				Process:  registry.NewID("proc", "worker"),
+				HostID:   "node:worker1",
+				Input:    []any{"arg1", "arg2"},
+				Register: "worker",
 			},
 			wantErr: false,
 		},
@@ -57,6 +58,7 @@ func TestServiceConfig_MarshalUnmarshal(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.config.Process, decoded.Process)
 			assert.Equal(t, tt.config.HostID, decoded.HostID)
+			assert.Equal(t, tt.config.Register, decoded.Register)
 		})
 	}
 }
@@ -189,6 +191,18 @@ func TestServiceConfig_Equal(t *testing.T) {
 			c:        base,
 			o:        base,
 			expected: true,
+		},
+		{
+			name: "different register",
+			c:    base,
+			o: ServiceConfig{
+				Process:   base.Process,
+				HostID:    base.HostID,
+				Input:     base.Input,
+				Register:  "worker",
+				Lifecycle: base.Lifecycle,
+			},
+			expected: false,
 		},
 		{
 			name: "different process",

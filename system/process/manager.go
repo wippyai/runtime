@@ -12,6 +12,7 @@ import (
 	api "github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/topology"
+	"github.com/wippyai/runtime/internal/supervisedstart"
 	"go.uber.org/zap"
 )
 
@@ -56,6 +57,17 @@ func (m *Manager) Start(ctx context.Context, start *api.Start) (pid.PID, error) 
 		return pid.PID{}, NewInvalidHostError(start.HostID)
 	}
 
+	run := host.Run
+	if _, registered := start.Options.(supervisedstart.LocalName); registered {
+		local, ok := host.(interface {
+			RunRegisteredService(context.Context, *api.Start) (pid.PID, error)
+		})
+		if !ok {
+			return pid.PID{}, errLocalNameUnsupported
+		}
+		run = local.RunRegisteredService
+	}
+
 	// Apply the registered frame-context resolvers (e.g. the network overlay)
 	// generically; the manager stays agnostic of any specific subsystem.
 	contextBase := len(start.Context)
@@ -79,7 +91,7 @@ func (m *Manager) Start(ctx context.Context, start *api.Start) (pid.PID, error) 
 		zap.Int("context_pairs", len(start.Context)))
 
 	// Delegate to host - it assigns PID internally
-	procPID, err := host.Run(ctx, start)
+	procPID, err := run(ctx, start)
 	if err != nil {
 		err = errors.Join(err, rollbackFrameAttachments(start.Context[contextBase:]))
 		start.Context = start.Context[:contextBase]

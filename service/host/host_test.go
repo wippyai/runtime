@@ -565,6 +565,28 @@ func TestHost_RunNameTakenWithoutPID(t *testing.T) {
 	assert.ErrorIs(t, err, topology.ErrNameAlreadyRegistered)
 }
 
+func TestRegisteredServiceRejectsNameTakenAtSpawn(t *testing.T) {
+	existingPID := pid.PID{Node: "test", Host: "test:host", UniqID: "winner"}
+	th := newTestHost(func(th *testHost) {
+		th.lifecycle.onStartErr = topology.NameAlreadyRegisteredError(existingPID)
+	})
+	th.start(t)
+	defer th.stop()
+
+	resultPID, err := th.host.RunRegisteredService(ctxWithAppContext(), &process.Start{
+		Source:   registry.NewID("test", "proc"),
+		Options:  namedOptions("contested-name"),
+		Messages: []*relay.Message{{Topic: "not-routed"}},
+	})
+
+	require.ErrorIs(t, err, topology.ErrNameAlreadyRegistered)
+	require.ErrorContains(t, err, `"contested-name"`)
+	holder, ok := topology.GetExistingPID(err)
+	require.True(t, ok)
+	require.Equal(t, existingPID, holder)
+	require.Equal(t, pid.PID{}, resultPID)
+}
+
 // --- HandleNameTaken Tests ---
 
 func TestHost_HandleNameTaken(t *testing.T) {
@@ -1204,4 +1226,17 @@ func TestHost_RunRacingStartUsesStartedHost(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run never observed the started host")
 	}
+}
+
+func TestRegisteredServiceIgnoresHigherScopeShortcut(t *testing.T) {
+	th := newTestHost()
+	th.pidReg.pids["mailer"] = pid.PID{Node: "remote", Host: "host", UniqID: "other"}
+	th.start(t)
+	defer th.stop()
+	child, err := th.host.RunRegisteredService(ctxWithAppContext(), &process.Start{
+		Source: registry.NewID("test", "proc"), Options: namedOptions("mailer"),
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, th.pidReg.pids["mailer"], child)
+	require.Equal(t, int32(1), th.factory.called.Load())
 }

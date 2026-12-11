@@ -600,12 +600,16 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 |--------|-----------|---------|-------|
 | with_context | (values: table) | Spawner | Add more context values (chainable) |
 | with_options | (options: table) | Spawner | Merge spawn options (chainable) |
+| with_name | (name: string) | Spawner | Register the spawned process under a local name (chainable) |
+| with_message | (topic: string, ...) | Spawner | Deliver a message after spawn (chainable) |
 | with_actor | (actor: Actor) | Spawner | Set security actor |
 | with_scope | (scope: Scope) | Spawner | Set security scope |
 | spawn | (id: string, host: string, ...) | string, error | Spawn with context |
 | spawn_monitored | (id: string, host: string, ...) | string, error | Spawn monitored with context |
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
+
+A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 
 ## Example
 
@@ -676,6 +680,7 @@ kind: process.service
 name: my_service
 process: my_process
 host: app:processes
+register: my_service       # Optional local process name, claimed at spawn
 lifecycle:
   auto_start: true         # Start automatically when runtime starts
   startup: complete       # Require startup and wait for the process to finish successfully
@@ -687,6 +692,12 @@ lifecycle:
     max_delay: 90s
     max_attempts: 3
 ```
+
+### Registered Name (`register`)
+
+On a local process host, `register: my_service` claims the name at `LOCAL` scope before the service reports running. A dependent can resolve that child with `process.registry.lookup("my_service", process.registry.LOCAL)`. Unscoped lookup gives higher scopes precedence. Another local owner causes startup to fail. The name is released on exit so a restart can claim it again.
+
+A host that cannot claim a local name at spawn rejects a service configured with `register`. For `EVENTUAL`, `CONSISTENT` or `STRONG`, use the scope argument to `process.registry.register` in the process.
 
 ### Boot Readiness Gating (`startup: complete`)
 
