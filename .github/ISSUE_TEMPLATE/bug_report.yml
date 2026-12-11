@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MPL-2.0
+
+name: Bug report
+description: Report a reproducible problem in the Wippy runtime or CLI.
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security vulnerabilities privately under the [security policy](https://github.com/wippyai/runtime/security/policy), not here.
+        Remove tokens, keys and personal data from configuration and logs.
+  - type: input
+    id: version
+    attributes:
+      label: Wippy version
+      description: Output of `wippy version`.
+      placeholder: v0.3.72a
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: macOS 15 arm64, Ubuntu 24.04 amd64, Windows 11 amd64
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: One or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: The smallest `.wippy.yaml`, `_index.yaml` entries or Lua code and the commands that show the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and discussions.
+          required: true
+        - label: I removed credentials and private data.
+          required: true
