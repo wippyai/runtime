@@ -5,6 +5,8 @@
 package treesitter
 
 import (
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 )
@@ -66,7 +68,8 @@ func init() {
 		{Name: "end_byte", Type: typ.Func().Param("self", typ.Self).Returns(typ.Number).Build()},
 		{Name: "start_point", Type: typ.Func().Param("self", typ.Self).Returns(pointType).Build()},
 		{Name: "end_point", Type: typ.Func().Param("self", typ.Self).Returns(pointType).Build()},
-		{Name: "text", Type: typ.Func().Param("self", typ.Self).OptParam("source", typ.String).Returns(typ.String, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "text", Type: typ.Func().Param("self", typ.Self).OptParam("source", typ.String).Returns(typ.NewOptional(typ.String), typ.NewOptional(typ.LuaError)).
+			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()},
 		{Name: "to_sexp", Type: typ.Func().Param("self", typ.Self).Returns(typ.String).Build()},
 	})
 

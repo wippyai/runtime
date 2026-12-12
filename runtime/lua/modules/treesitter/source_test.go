@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/io"
+	"github.com/wippyai/runtime/runtime/lua/code"
 )
 
 func TestNodeSourceIdentity(t *testing.T) {
@@ -96,5 +98,31 @@ func TestClosedHandlesReleaseSource(t *testing.T) {
 			cleanup()
 		}
 		l.Close()
+	}
+}
+
+func TestNodeTextErrorGuard(t *testing.T) {
+	config := code.DefaultTypeCheckConfig()
+	config.Enabled = true
+	config.SkipUntyped = false
+	checker := code.NewTypeChecker(config, nil)
+	const setup = `local ts = require("treesitter")
+local tree = assert(ts.parse("lua", "return 1"))
+local text, err = tree:root_node():text("")
+`
+	for _, tc := range []struct {
+		name           string
+		guard          string
+		wantDiagnostic bool
+	}{
+		{"unchecked", "", true},
+		{"guarded", "if err then return nil, err end", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := setup + tc.guard + "\nlocal result: string = text\nreturn result"
+			_, diagnostics, err := checker.Check(source, "node.lua", map[string]*io.Manifest{"treesitter": ModuleTypes()})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantDiagnostic, code.HasErrors(diagnostics), "%v", diagnostics)
+		})
 	}
 }
