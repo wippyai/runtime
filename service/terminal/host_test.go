@@ -363,8 +363,8 @@ func TestHost_Send_ShuttingDown(t *testing.T) {
 }
 
 type terminationProbe struct {
-	drainingProcess
 	closed chan struct{}
+	drainingProcess
 }
 
 func (p *terminationProbe) Close() { close(p.closed) }
