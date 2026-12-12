@@ -122,12 +122,15 @@ Execute multiple HTTP requests concurrently.
 
 **Returns:**
 - Success (all requests succeeded): `responses, nil` - array of Response tables
-- Partial failure: `responses, errors` - responses[i] is Response or nil, errors[i] is error string or nil
-- Parse error: `nil, error` - invalid request format
+- Partial failure: `responses, errors` - each position holds either a response or a structured error in the corresponding table
+- Parse error: `nil, error` - invalid request format. The batch is rejected before dispatch.
 
 **Errors (strings):**
 - `"no context"` - missing execution context
 - `"requests table cannot be empty"` - empty requests array
+- `"requests must be a dense array"` - sparse or mixed keys can break positional correlation
+- `"method required"` or `"URL required"` - empty string
+- `"options must be a table"` - invalid third tuple element
 - `"each request must be a table"` - invalid request format
 - `"method must be a string"` - missing/invalid method
 - `"URL must be a string"` - missing/invalid URL

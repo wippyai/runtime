@@ -515,8 +515,14 @@ func requestBatch(l *lua.LState) int {
 
 	var parseErr string
 	parseErrKind := lua.Invalid
-	requestsTable.ForEach(func(_ lua.LValue, value lua.LValue) {
+	requestsTable.ForEach(func(key, value lua.LValue) {
 		if parseErr != "" {
+			return
+		}
+		// ForEach skips nil entries. Appending across a hole would associate
+		// the next response with a different input position.
+		if key != lua.LNumber(len(yield.Requests)+1) {
+			parseErr = "requests must be a dense array"
 			return
 		}
 		if value.Type() != lua.LTTable {
@@ -531,6 +537,10 @@ func requestBatch(l *lua.LState) int {
 			return
 		}
 		method := strings.ToUpper(methodVal.String())
+		if method == "" {
+			parseErr = "method required"
+			return
+		}
 
 		urlVal := reqTable.RawGetInt(2)
 		if urlVal.Type() != lua.LTString {
@@ -538,6 +548,10 @@ func requestBatch(l *lua.LState) int {
 			return
 		}
 		urlStr := urlVal.String()
+		if urlStr == "" {
+			parseErr = "URL required"
+			return
+		}
 
 		// Check security
 		if !security.IsAllowed(ctx, "http_client.request", urlStr, nil) {
@@ -577,6 +591,9 @@ func requestBatch(l *lua.LState) int {
 				parseErr = "streaming not supported in batch requests"
 				return
 			}
+		} else if optsVal != lua.LNil {
+			parseErr = "options must be a table"
+			return
 		} else {
 			opts = &requestOptions{}
 		}
