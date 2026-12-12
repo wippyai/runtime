@@ -20,7 +20,7 @@ func TestStripRunBoundaries(t *testing.T) {
 		{"over limit", "<a>         <b/> </a>", "         ", 8},
 		{"source byte limit", "<a>\r\n\r\n\r\n<b/></a>", "\n\n\n", 4},
 		{"refill", "<a>" + strings.Repeat(" ", bufferBytes) + "x<b/> </a>", strings.Repeat(" ", bufferBytes) + "x", bufferBytes + 1},
-		{"cdata", "<a> <![CDATA[   ]]> <b/> </a>", "   ", 8},
+		{"cdata and adjacent spaces", "<a> <![CDATA[   ]]> <b/> </a>", "     ", 8},
 		{"reference", "<a> &#32; <b/> </a>", "   ", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -29,6 +29,13 @@ func TestStripRunBoundaries(t *testing.T) {
 			require.Equal(t, tc.want, Text(e))
 		})
 	}
+}
+
+func TestStripCDATAAcrossReads(t *testing.T) {
+	const src = "<a>  <![CDATA[xyz]]>  <b/> </a>"
+	opts := Options{Whitespace: "strip", MaxTokenBytes: 2}
+	want := decoderEvents(t, strings.NewReader(src), opts)
+	require.Equal(t, want, decoderEvents(t, &shortReader{r: strings.NewReader(src)}, opts))
 }
 
 func TestCopyIncrementalIndentAndDrain(t *testing.T) {
