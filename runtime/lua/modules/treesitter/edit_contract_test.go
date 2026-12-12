@@ -45,6 +45,43 @@ func TestEditCoordinateContract(t *testing.T) {
  `))
 }
 
+// Compare both directions of a multiline UTF-8 replacement to fresh parses.
+func TestIncrementalEditMatchesFreshParse(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(context.Background())
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	require.NoError(t, l.DoString(`
+		local parser = assert(treesitter.parser())
+		assert(parser:set_language("lua"))
+		local original = "return 1"
+		local updated = 'return "é"\n'
+		local tree = assert(parser:parse(original))
+
+		local function replace(source, old_byte, old_row, old_col, new_byte, new_row, new_col)
+			assert(tree:edit({
+				start_byte = 7, start_row = 0, start_column = 7,
+				old_end_byte = old_byte, old_end_row = old_row, old_end_column = old_col,
+				new_end_byte = new_byte, new_end_row = new_row, new_end_column = new_col,
+			}))
+			local next_tree = assert(parser:parse(source, tree))
+			local fresh = assert(treesitter.parse("lua", source))
+			local root = next_tree:root_node()
+			assert(root:to_sexp() == fresh:root_node():to_sexp())
+			assert(root:text() == source)
+			tree:close()
+			fresh:close()
+			tree = next_tree
+		end
+
+		replace(updated, #original, 0, #original, #updated, 1, 0)
+		replace(original, #updated, 1, 0, #original, 0, #original)
+		tree:close()
+		parser:close()
+	`))
+}
+
 func TestTreeAndCursorResults(t *testing.T) {
 	for _, tc := range []struct {
 		owner   typ.Type
