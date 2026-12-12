@@ -15,6 +15,7 @@ import (
 	"github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/runtime"
 	secapi "github.com/wippyai/runtime/api/security"
+	luaconv "github.com/wippyai/runtime/runtime/lua/engine/payload"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 	"github.com/wippyai/runtime/runtime/security"
 )
@@ -28,7 +29,7 @@ type Spawner struct {
 	values   ctxapi.Values
 	options  attrs.Bag
 	name     string
-	messages []*relay.Message
+	messages []startupMessage
 	hasActor bool
 	hasScope bool
 	hasOpts  bool
@@ -230,6 +231,29 @@ func spawnerWithName(l *lua.LState) int {
 	return 1
 }
 
+// The host transfers relay messages to the scheduler, which clears them on release.
+// Keep only templates on the reusable builder and export a fresh copy per launch.
+type startupMessage struct {
+	topic  string
+	values []lua.LValue
+}
+
+func (s *Spawner) launchMessages() []*relay.Message {
+	if len(s.messages) == 0 {
+		return nil
+	}
+	out := make([]*relay.Message, len(s.messages))
+	for i, template := range s.messages {
+		msg := relay.AcquireMessage()
+		msg.Topic = template.topic
+		for _, v := range template.values {
+			msg.Payloads = append(msg.Payloads, luaconv.ExportPayload(v))
+		}
+		out[i] = msg
+	}
+	return out
+}
+
 // spawnerWithMessage adds a message to be sent after spawn (or to existing process if name taken)
 func spawnerWithMessage(l *lua.LState) int {
 	ud := l.CheckUserData(1)
@@ -245,16 +269,11 @@ func spawnerWithMessage(l *lua.LState) int {
 		return 0
 	}
 
-	var payloads payload.Payloads
+	msg := startupMessage{topic: topic}
 	for i := 3; i <= l.GetTop(); i++ {
-		payloads = append(payloads, payload.NewPayload(l.Get(i), payload.Lua))
+		msg.values = append(msg.values, luaconv.ExportValue(l.Get(i)))
 	}
-
-	msg := relay.AcquireMessage()
-	msg.Topic = topic
-	msg.Payloads = payloads
-
-	newMessages := make([]*relay.Message, len(spawner.messages)+1)
+	newMessages := make([]startupMessage, len(spawner.messages)+1)
 	copy(newMessages, spawner.messages)
 	newMessages[len(spawner.messages)] = msg
 
@@ -304,9 +323,12 @@ func spawnerWithContext(l *lua.LState) int {
 	}
 
 	ctxTable.ForEach(func(k, v lua.LValue) {
-		if key, ok := k.(lua.LString); ok {
-			newValues.Set(string(key), value.ToGoAny(v))
+		key, ok := k.(lua.LString)
+		if !ok {
+			l.ArgError(2, "context keys must be strings")
+			return
 		}
+		newValues.Set(string(key), value.ToGoAny(v))
 	})
 
 	newSpawner := cloneSpawner(spawner)
@@ -517,7 +539,7 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 
 	var payloads payload.Payloads
 	for i := 4; i <= l.GetTop(); i++ {
-		payloads = append(payloads, payload.NewPayload(l.Get(i), payload.Lua))
+		payloads = append(payloads, luaconv.ExportPayload(l.Get(i)))
 	}
 
 	options := attrs.NewBag()
@@ -542,7 +564,7 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		Input:    payloads,
 		Context:  buildSpawnerContext(spawner),
 		Options:  options,
-		Messages: spawner.messages,
+		Messages: spawner.launchMessages(),
 	}
 
 	l.Push(yield)
@@ -598,7 +620,7 @@ func spawnerExec(l *lua.LState) int {
 
 	var payloads payload.Payloads
 	for i := 4; i <= l.GetTop(); i++ {
-		payloads = append(payloads, payload.NewPayload(l.Get(i), payload.Lua))
+		payloads = append(payloads, luaconv.ExportPayload(l.Get(i)))
 	}
 
 	yield := AcquireExecYield()
