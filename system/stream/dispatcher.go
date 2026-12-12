@@ -40,11 +40,11 @@ type Entry struct {
 	seeker    io.Seeker
 	flusher   Flusher
 	stater    Stater
+	closeErr  error
 	size      int64
 	caps      Capabilities
 	closed    atomic.Bool
 	closeOnce sync.Once
-	closeErr  error
 }
 
 // Drop implements resource.Dropper for automatic cleanup.

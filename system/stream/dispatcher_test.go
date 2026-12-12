@@ -855,8 +855,8 @@ func BenchmarkStreamWrite(b *testing.B) {
 }
 
 type finalizationFailure struct {
-	calls int
 	err   error
+	calls int
 }
 
 func (c *finalizationFailure) Close() error {
