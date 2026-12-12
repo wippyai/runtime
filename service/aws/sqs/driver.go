@@ -155,7 +155,12 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 			Id:          aws.String(strconv.Itoa(i)),
 			MessageBody: aws.String(string(body)),
 		}
-		applyHeaders(&entry, msg.Headers)
+		if err := applyHeaders(&entry, msg.Headers); err != nil {
+			return err
+		}
+		if fifo && entry.DelaySeconds > 0 {
+			return apierror.New(apierror.Invalid, "sqs fifo queues require a queue-level delay").WithRetryable(apierror.False)
+		}
 		entries = append(entries, entry)
 	}
 
@@ -201,16 +206,17 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 }
 
 // applyHeaders routes merged headers into the SendMessage / batch entry fields.
-// Neutral keys and sqs.*-prefixed keys populate typed fields; sqs.message_attributes.*
-// keys (and everything else) become string MessageAttributes.
-func applyHeaders(entry *types.SendMessageBatchRequestEntry, effective attrs.Bag) {
+// Only the three SQS control keys bypass typed MessageAttributes.
+func applyHeaders(entry *types.SendMessageBatchRequestEntry, effective attrs.Bag) error {
 	msgAttrs := map[string]types.MessageAttributeValue{}
 	for k, v := range effective {
 		switch k {
 		case publishDelaySeconds:
-			if n, ok := toInt32(v); ok {
-				entry.DelaySeconds = n
+			n, err := seconds(effective, k, 900)
+			if err != nil {
+				return err
 			}
+			entry.DelaySeconds = n
 		case publishMessageGroup:
 			entry.MessageGroupId = aws.String(toString(v))
 		case publishDedupID:
@@ -227,6 +233,7 @@ func applyHeaders(entry *types.SendMessageBatchRequestEntry, effective attrs.Bag
 	if len(msgAttrs) > 0 {
 		entry.MessageAttributes = msgAttrs
 	}
+	return nil
 }
 
 // typedAttr picks the SQS DataType that preserves the Go type across a
@@ -276,26 +283,25 @@ func toString(v any) string {
 }
 
 func toInt32(v any) (int32, bool) {
-	switch n := v.(type) {
-	case int:
-		if int64(n) < math.MinInt32 || int64(n) > math.MaxInt32 {
-			return 0, false
-		}
-		return int32(n), true
-	case int32:
-		return n, true
-	case int64:
-		if n < math.MinInt32 || n > math.MaxInt32 {
-			return 0, false
-		}
-		return int32(n), true
-	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) || n < math.MinInt32 || n > math.MaxInt32 {
-			return 0, false
-		}
-		return int32(n), true
+	n, ok := attrs.AsInt(v)
+	if !ok || n < math.MinInt32 || n > math.MaxInt32 {
+		return 0, false
 	}
-	return 0, false
+	return int32(n), true
+}
+
+// Zero retains the existing default semantics. Reject invalid explicit
+// settings before they can be mistaken for an omitted option.
+func seconds(b attrs.Bag, key string, limit int32) (int32, error) {
+	raw, present := b[key]
+	if !present {
+		return 0, nil
+	}
+	n, ok := toInt32(raw)
+	if !ok || n < 0 || n > limit {
+		return 0, apierror.New(apierror.Invalid, fmt.Sprintf("sqs %s requires integer seconds in 0..%d", key, limit)).WithRetryable(apierror.False)
+	}
+	return n, nil
 }
 
 // sqsMaxBatchSize is the hard cap AWS imposes on ReceiveMessage batch size.
@@ -450,31 +456,21 @@ func decodeAttr(v types.MessageAttributeValue) any {
 // Queue-level driver options are declare-time state and must not influence
 // receive behavior — different consumers on the same queue are free to pick
 // their own cadences.
-func resolveReceiveParams(opts *queueapi.ConsumerOptions) (maxMessages, waitTime, visTimeout int32) {
+func resolveReceiveParams(opts *queueapi.ConsumerOptions) (maxMessages, waitTime, visTimeout int32, err error) {
 	maxMessages = sqsMaxBatchSize
-	waitTime = 20
-	visTimeout = 0
-
-	if opts == nil {
-		return maxMessages, waitTime, visTimeout
+	if opts != nil && opts.Prefetch > 0 && opts.Prefetch < sqsMaxBatchSize {
+		maxMessages = int32(opts.Prefetch)
 	}
-
-	if opts.Prefetch > 0 {
-		n := int32(opts.Prefetch)
-		if n > sqsMaxBatchSize {
-			n = sqsMaxBatchSize
-		}
-		maxMessages = n
-	}
-
 	cb := opts.DriverBag("sqs")
-	if v := cb.GetInt(optionWaitTime, 0); v > 0 {
-		waitTime = int32(v)
+	waitTime, err = seconds(cb, optionWaitTime, 20)
+	if err != nil {
+		return 0, 0, 0, err
 	}
-	if v := cb.GetInt(optionVisibilityTimeout, 0); v > 0 {
-		visTimeout = int32(v)
+	if waitTime == 0 {
+		waitTime = 20
 	}
-	return maxMessages, waitTime, visTimeout
+	visTimeout, err = seconds(cb, optionVisibilityTimeout, 43200)
+	return maxMessages, waitTime, visTimeout, err
 }
 
 func (d *Driver) Attach(ctx context.Context, queueID registry.ID, opts *queueapi.ConsumerOptions, deliveries chan<- *queueapi.Delivery) (context.CancelFunc, error) {
@@ -496,9 +492,11 @@ func (d *Driver) Attach(ctx context.Context, queueID registry.ID, opts *queueapi
 		return nil, queuesvc.ErrDriverNotStarted
 	}
 
+	maxMessages, waitTime, visTimeout, err := resolveReceiveParams(opts)
+	if err != nil {
+		return nil, err
+	}
 	consumerCtx, cancel := context.WithCancel(ctx)
-
-	maxMessages, waitTime, visTimeout := resolveReceiveParams(opts)
 
 	// Snapshot of the queue's codec for this consumer: redeclares on the
 	// queue update future publishes and new attaches, but an in-flight
@@ -577,17 +575,17 @@ func (d *Driver) Attach(ctx context.Context, queueID registry.ID, opts *queueapi
 
 // buildQueueAttributes constructs SQS queue attributes from the driver config
 // and per-queue options. Returns nil when no attributes need to be set.
-func (d *Driver) buildQueueAttributes(name string, cfg *queueapi.Config) map[string]string {
+func (d *Driver) buildQueueAttributes(name string, cfg *queueapi.Config) (map[string]string, error) {
 	hasRetention := d.cfg.MessageRetentionPeriod > 0
 	hasDelay := d.cfg.DefaultDelaySeconds > 0
-	visTimeout := int32(0)
-	if cfg != nil {
-		visTimeout = int32(cfg.DriverBag("sqs").GetInt(optionQueueDefaultVisibilityTimeout, 0))
+	visTimeout, err := seconds(cfg.DriverBag("sqs"), optionQueueDefaultVisibilityTimeout, 43200)
+	if err != nil {
+		return nil, err
 	}
 	fifo := isFIFOName(name)
 
 	if !hasRetention && !hasDelay && visTimeout <= 0 && !fifo {
-		return nil
+		return nil, nil
 	}
 
 	out := make(map[string]string)
@@ -604,7 +602,7 @@ func (d *Driver) buildQueueAttributes(name string, cfg *queueapi.Config) map[str
 		out[string(types.QueueAttributeNameFifoQueue)] = "true"
 	}
 
-	return out
+	return out, nil
 }
 
 func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *queueapi.Config) error {
@@ -612,6 +610,11 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		return err
 	}
 
+	name := queueName(queueID, cfg)
+	queueAttrs, err := d.buildQueueAttributes(name, cfg)
+	if err != nil {
+		return err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -627,8 +630,6 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	if d.client == nil {
 		return queuesvc.ErrDriverNotStarted
 	}
-
-	name := queueName(queueID, cfg)
 
 	getResult, err := d.client.GetQueueUrl(ctx, &awssqs.GetQueueUrlInput{
 		QueueName: aws.String(name),
@@ -653,10 +654,8 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	}
 
 	createInput := &awssqs.CreateQueueInput{
-		QueueName: aws.String(name),
-	}
-	if queueAttrs := d.buildQueueAttributes(name, cfg); queueAttrs != nil {
-		createInput.Attributes = queueAttrs
+		QueueName:  aws.String(name),
+		Attributes: queueAttrs,
 	}
 
 	createResult, err := d.client.CreateQueue(ctx, createInput)

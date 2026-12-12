@@ -64,7 +64,8 @@ func TestValidateFIFOPublish_AcceptsGroupID(t *testing.T) {
 // doesn't reject the attributes as inconsistent with the queue name.
 func TestBuildQueueAttributes_FIFOSetsFifoQueueFlag(t *testing.T) {
 	d := &Driver{cfg: mustSQSCfg()}
-	attrs := d.buildQueueAttributes("orders.fifo", &queueapi.Config{})
+	attrs, err := d.buildQueueAttributes("orders.fifo", &queueapi.Config{})
+	assert.NoError(t, err)
 	if assert.NotNil(t, attrs, "FIFO queue must produce attrs") {
 		assert.Equal(t, "true", attrs["FifoQueue"])
 	}
@@ -72,7 +73,8 @@ func TestBuildQueueAttributes_FIFOSetsFifoQueueFlag(t *testing.T) {
 
 func TestBuildQueueAttributes_StandardQueueOmitsFifoFlag(t *testing.T) {
 	d := &Driver{cfg: mustSQSCfg()}
-	attrs := d.buildQueueAttributes("orders", &queueapi.Config{})
+	attrs, err := d.buildQueueAttributes("orders", &queueapi.Config{})
+	assert.NoError(t, err)
 	if attrs != nil {
 		_, present := attrs["FifoQueue"]
 		assert.False(t, present, "non-FIFO queue must not declare FifoQueue")
