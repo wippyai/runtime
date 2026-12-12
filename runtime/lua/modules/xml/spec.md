@@ -165,12 +165,11 @@ An element without a namespace inside a default-namespace scope emits `xmlns=""`
 
 Returns the concatenated text of the element and all its descendants, in document order.
 
-`text` and `find` walk descendants within a budget: `max_node_bytes` (default 8388608), the
-source a tree decoded under that limit could hold, where each element visited costs 4 and
-each text byte 1, and `max_depth` (default 256). Tables that share subtrees or form a cycle
-therefore end in a `limit` error naming the option. `text` raises that error, like a wrong
-argument type, so its result stays a string. `attr`, `child`, `children` and `resolve` read
-only the element and its direct children and take no budget.
+`text` and `find` count the root at depth one and spend four units per visited element.
+The defaults are `max_node_bytes = 8388608` and `max_depth = 256`. Each visit to a
+shared subtree counts again. `text` visits every descendant, spends one more unit
+per byte of text and raises a `limit` error on excess. A cycle therefore exhausts
+a limit during text extraction. `attr`, `child`, `children` and `resolve` take no budget.
 
 ### attr(element: Element, name: string, ns?: string) → string?
 
@@ -190,6 +189,12 @@ Returns the child elements, filtered like `child`. Text children are skipped.
 Returns the descendants matching a path, relative to `element`. `options.ns` binds the path
 prefixes. A malformed path, a prefix missing from `ns` or an exhausted budget returns `nil`
 and an error.
+
+Each child checked against a step counts, even if its name fails to match. Only
+matching prefixes lead to further descent. Text and descendants below a completed
+match cost nothing. A finite path can therefore succeed on a cyclic table.
+For `<r><a>XYZ</a></r>`, finding `a` costs eight units and extracting the root's
+text costs eleven.
 
 ### resolve(element: Element, qname: string) → string, string?, error
 
