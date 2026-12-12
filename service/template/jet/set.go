@@ -56,6 +56,14 @@ func NewSet(id registry.ID, config *templateapi.SetConfig, dtt payload.Transcode
 	}
 
 	// Create the Jet set with the loader and options
+	if d := engine.Delimiters; d.CommentLeft != "" && d.CommentRight != "" {
+		options = append(options, jet.WithCommentDelims(d.CommentLeft, d.CommentRight))
+	}
+	if len(engine.Extensions) > 0 {
+		// Preserve exact names, including references with an explicit suffix.
+		extensions := append([]string{""}, engine.Extensions...)
+		options = append(options, jet.WithTemplateNameExtensions(extensions))
+	}
 	jetSet := jet.NewSet(loader, options...)
 
 	// Add globals
