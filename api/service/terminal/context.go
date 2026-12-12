@@ -4,7 +4,6 @@
 package terminal
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -33,70 +32,15 @@ type PipeContext struct {
 	activeSurface ttyapi.Surface
 	Surface       func(ttyapi.SurfaceOptions) (ttyapi.Surface, error)
 	Args          []string
-	inputReader   terminalReader
 	surfaceMu     sync.Mutex
 	closed        bool
 }
 
 func (pc *PipeContext) InputController() ttyapi.InputController { return pc.Input }
 func (pc *PipeContext) RawController() ttyapi.RawController     { return pc.Raw }
-
-// Reader shares read-ahead across line and byte commands on this port.
-func (pc *PipeContext) Reader() io.Reader {
-	if pc.Stdin == nil {
-		return nil
-	}
-	r := &pc.inputReader
-	r.once.Do(func() { r.input = pc.Stdin })
-	return r
-}
-
-// Multiple dispatcher workers may read from the same port. Serialize one
-// command at a time and deliver bytes before a simultaneous terminal error.
-type terminalReader struct {
-	reader  *bufio.Reader
-	input   io.Reader
-	pending error
-	once    sync.Once
-	mu      sync.Mutex
-}
-
-func (r *terminalReader) Read(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pending != nil {
-		err := r.pending
-		r.pending = nil
-		return 0, err
-	}
-	source := r.input
-	if r.reader != nil {
-		source = r.reader
-	}
-	n, err := source.Read(p)
-	if n > 0 && err != nil {
-		r.pending = err
-		return n, nil
-	}
-	return n, err
-}
-
-func (r *terminalReader) ReadString(delim byte) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pending != nil {
-		err := r.pending
-		r.pending = nil
-		return "", err
-	}
-	if r.reader == nil {
-		r.reader = bufio.NewReader(r.input)
-	}
-	return r.reader.ReadString(delim)
-}
-
-func (pc *PipeContext) Output() io.Writer      { return pc.Stdout }
-func (pc *PipeContext) ErrorOutput() io.Writer { return pc.Stderr }
+func (pc *PipeContext) Reader() io.Reader                       { return pc.Stdin }
+func (pc *PipeContext) Output() io.Writer                       { return pc.Stdout }
+func (pc *PipeContext) ErrorOutput() io.Writer                  { return pc.Stderr }
 func (pc *PipeContext) OpenSurface(options ttyapi.SurfaceOptions) (ttyapi.Surface, error) {
 	if pc == nil || pc.Surface == nil {
 		return nil, ttyapi.ErrInvalidPort

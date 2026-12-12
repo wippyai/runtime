@@ -189,7 +189,7 @@ func (d *Dispatcher) execute(j job) {
 		}
 		buf := make([]byte, size)
 		n, err := streams.Reader().Read(buf)
-		if err != nil {
+		if err != nil && (n == 0 || !errors.Is(err, io.EOF)) {
 			j.receiver.CompleteYield(j.tag, nil, err)
 			return
 		}
