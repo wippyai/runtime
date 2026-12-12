@@ -5,7 +5,6 @@ package time
 import (
 	"context"
 	"fmt"
-	"math"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -1043,37 +1042,14 @@ func tickerResponseMethod(l *lua.LState) int {
 
 // Non-yielding Lua functions
 
-// Calendar components and Unix offsets may normalize across boundaries,
-// but each supplied component must be representable without truncation.
-func checkTimeInt64(l *lua.LState, idx int) int64 {
-	switch v := l.Get(idx).(type) {
-	case lua.LInteger:
-		return int64(v)
-	case lua.LNumber:
-		if v >= -0x1p63 && v < 0x1p63 && math.Trunc(float64(v)) == float64(v) {
-			return int64(v)
-		}
-	}
-	l.ArgError(idx, "integer expected")
-	return 0
-}
-
-func checkTimeInt(l *lua.LState, idx int) int {
-	v := checkTimeInt64(l, idx)
-	if int64(int(v)) != v {
-		l.ArgError(idx, "integer out of range")
-	}
-	return int(v)
-}
-
 func dateFunc(l *lua.LState) int {
-	year := checkTimeInt(l, 1)
-	month := stdtime.Month(checkTimeInt(l, 2))
-	day := checkTimeInt(l, 3)
-	hour := checkTimeInt(l, 4)
-	minute := checkTimeInt(l, 5)
-	sec := checkTimeInt(l, 6)
-	nsec := checkTimeInt(l, 7)
+	year := l.CheckInt(1)
+	month := stdtime.Month(l.CheckInt(2))
+	day := l.CheckInt(3)
+	hour := l.CheckInt(4)
+	minute := l.CheckInt(5)
+	sec := l.CheckInt(6)
+	nsec := l.CheckInt(7)
 
 	var loc *stdtime.Location
 	if l.GetTop() >= 8 {
@@ -1096,8 +1072,8 @@ func dateFunc(l *lua.LState) int {
 }
 
 func unixFunc(l *lua.LState) int {
-	sec := checkTimeInt64(l, 1)
-	nsec := checkTimeInt64(l, 2)
+	sec := l.CheckInt64(1)
+	nsec := l.CheckInt64(2)
 	t := stdtime.Unix(sec, nsec).UTC()
 	ud := l.NewUserData()
 	ud.Value = &Time{time: t}
@@ -1170,7 +1146,7 @@ func loadLocationFunc(l *lua.LState) int {
 
 func fixedZoneFunc(l *lua.LState) int {
 	name := l.CheckString(1)
-	offset := checkTimeInt(l, 2)
+	offset := l.CheckInt(2)
 	loc := stdtime.FixedZone(name, offset)
 
 	ud := l.NewUserData()
@@ -1324,9 +1300,9 @@ func timeAddDate(l *lua.LState) int {
 		return 0
 	}
 
-	years := checkTimeInt(l, 2)
-	months := checkTimeInt(l, 3)
-	days := checkTimeInt(l, 4)
+	years := l.CheckInt(2)
+	months := l.CheckInt(3)
+	days := l.CheckInt(4)
 
 	newTime := t.wall().AddDate(years, months, days)
 	ud := l.NewUserData()
