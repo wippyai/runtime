@@ -121,7 +121,9 @@ following hold:
 - no enclosing element sets `xml:space="preserve"` without a nearer `xml:space="default"`.
 
 The decision covers the whole run: whitespace next to other text is content and is
-never removed. Stripped runs produce no cursor event.
+never removed. CDATA belongs to the same run as the text on either side.
+For example, `<a> <![CDATA[x]]> </a>` retains both spaces, just like `<a> x </a>`.
+Stripped runs produce no cursor event.
 
 ## Indentation
 
