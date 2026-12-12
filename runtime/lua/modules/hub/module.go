@@ -20,6 +20,7 @@ import (
 	bootauth "github.com/wippyai/runtime/boot/deps/auth"
 	boothub "github.com/wippyai/runtime/boot/deps/hub"
 	"github.com/wippyai/runtime/runtime/security"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Options configure the hub module.
@@ -1784,7 +1785,7 @@ func stringSliceToTable(_ *lua.LState, values []string) *lua.LTable {
 	return items
 }
 
-func formatTime(ts interface{ AsTime() time.Time }) string {
+func formatTime(ts *timestamppb.Timestamp) string {
 	if ts == nil {
 		return ""
 	}
