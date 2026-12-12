@@ -316,8 +316,9 @@ Check for `nil, error` before receiving. Unknown options fail validation.
 | message | boolean | false | Wrap the decoded value in a Message when true |
 | type | Lua type value | absent | Filter out inputs that fail decoding or receiver validation |
 
-Repeated calls in one process with the same topic, message mode and equivalent
-type reuse one channel. Readers compete for deliveries. A conflicting request
+Repeated calls in one process with the same topic and delivery mode reuse one channel when their
+validation contracts match. Independently declared records can match. The
+runtime also checks validation constraints and module-local type bindings. Readers compete for deliveries. A conflicting request
 returns an error and leaves the existing listener intact. To change modes,
 coordinate the readers and unsubscribe first.
 

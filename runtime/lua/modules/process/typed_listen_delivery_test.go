@@ -34,6 +34,9 @@ func TestTypedListenFiltersAtProcessDelivery(t *testing.T) {
  if untyped or not missing then return nil, "removed validation" end
  local repeated, retryErr = process.listen("request", {message = true, type = Request})
  if retryErr or repeated ~= stream then return nil, "lost original channel" end
+ type Independent = {count: integer}
+ local shared, sharedErr = process.listen("request", {message = true, type = Independent})
+ if sharedErr or shared ~= stream then return nil, "equivalent declaration lost channel" end
  local self = process.pid()
  process.send(self, "request", {count = "invalid"})
  process.send(self, "request", {count = 17})

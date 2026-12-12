@@ -29,7 +29,7 @@ func TestTypedListenFiltersDecodedMapsAndRetainsSender(t *testing.T) {
 			options := l.NewTable()
 			options.RawSetString("message", lua.LBool(message))
 			options.RawSetString("type", lua.NewLType(typ.NewRecord().Field("count", typ.Integer).Build()))
-			handler, err := listenHandler(options, &engine.ListenerContract{})
+			handler, err := listenHandler(options, &engine.SubscribeRequest{})
 			require.NoError(t, err)
 			source := pid.PID{Node: "remote-node", Host: "supervisor", UniqID: "actor-17"}
 			for _, bad := range []payload.Payload{
@@ -58,7 +58,7 @@ func TestTypedListenDecodeFailureDoesNotBecomeOptionalNil(t *testing.T) {
 	defer l.Close()
 	options := l.NewTable()
 	options.RawSetString("type", lua.NewLType(typ.NewOptional(typ.String)))
-	handler, err := listenHandler(options, &engine.ListenerContract{})
+	handler, err := listenHandler(options, &engine.SubscribeRequest{})
 	require.NoError(t, err)
 	require.Nil(t, handler(context.Background(), l, pid.PID{}, "request",
 		[]payload.Payload{payload.NewPayload([]byte("{broken"), payload.JSON)}))
@@ -79,9 +79,9 @@ func TestListenRejectsInvalidOptions(t *testing.T) {
 	} {
 		options := l.NewTable()
 		options.RawSetString(test.key, test.value)
-		_, err := listenHandler(options, &engine.ListenerContract{})
+		_, err := listenHandler(options, &engine.SubscribeRequest{})
 		require.Error(t, err)
 	}
-	_, err := listenHandler(lua.LTrue, &engine.ListenerContract{})
+	_, err := listenHandler(lua.LTrue, &engine.SubscribeRequest{})
 	require.Error(t, err)
 }

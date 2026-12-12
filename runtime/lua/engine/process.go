@@ -1130,17 +1130,18 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 		if req, ok := lastYield.(*SubscribeRequest); ok {
 			hadSubscriptions = true
 			var sub *subscription
+			var created bool
 			var err error
 			if req.ExistingChannel != nil {
 				sub, err = subs.addExisting(req.Topic, req.ExistingChannel)
 			} else {
-				sub, err = subs.addWithContract(req.Topic, req.BufSize, req.Contract)
+				sub, created, err = subs.addWithContract(req.Topic, req.BufSize, &req.contract)
 			}
 			if err != nil {
 				task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
 			} else {
 				sub.retainOnUpgrade = sub.retainOnUpgrade || req.RetainOnUpgrade
-				if req.Handler != nil {
+				if req.Handler != nil && (created || !req.contract.declared) {
 					p.setTopicHandler(req.Topic, req.Handler, req.HandlerOnDelivery)
 				}
 

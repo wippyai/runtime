@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 
 	lua "github.com/wippyai/go-lua"
-	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
@@ -34,24 +33,17 @@ type subscribeContext struct {
 	mu        sync.RWMutex
 }
 
-// ListenerContract describes the values process.listen promises to its reader.
-// A channel may already contain values decoded under the original contract.
-type ListenerContract struct {
-	Type    *lua.LType
-	Message bool
+// A listener's validator includes its annotations and the local type bindings
+// of its compiled module. The same shape alone does not guarantee that two
+// validators accept the same payloads.
+type listenerContract struct {
+	expected *lua.LType
+	message  bool
+	declared bool
 }
 
-func (c *ListenerContract) matches(other *ListenerContract) bool {
-	if c == nil || other == nil {
-		return c == other
-	}
-	if c.Message != other.Message {
-		return false
-	}
-	if c.Type == nil || other.Type == nil {
-		return c.Type == other.Type
-	}
-	return typ.TypeEquals(c.Type.Inner(), other.Type.Inner())
+func (c listenerContract) matches(other listenerContract) bool {
+	return c.declared == other.declared && c.message == other.message && c.expected.SameValidation(other.expected)
 }
 
 // add creates or returns an existing subscription for a topic.
@@ -59,26 +51,29 @@ func (c *ListenerContract) matches(other *ListenerContract) bool {
 // The bufSize parameter is only used when creating a new subscription.
 // Subscription owns the channel - callers should not create channels.
 func (m *subscribeContext) add(topic string, bufSize int) (*subscription, error) {
-	return m.addWithContract(topic, bufSize, nil)
+	sub, _, err := m.addWithContract(topic, bufSize, nil)
+	return sub, err
 }
 
-func (m *subscribeContext) addWithContract(topic string, bufSize int, contract *ListenerContract) (*subscription, error) {
+func (m *subscribeContext) addWithContract(topic string, bufSize int, contract *listenerContract) (*subscription, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if existing, exists := m.byTopic[topic]; exists {
-		if !existing.contract.matches(contract) {
-			return nil, runtimelua.NewTopicAlreadySubscribedError(topic)
+		if contract != nil && !existing.contract.matches(*contract) {
+			return nil, false, runtimelua.NewTopicAlreadySubscribedError(topic)
 		}
-		return existing, nil
+		return existing, false, nil
 	}
 
 	ch := NewChannel(bufSize)
 	sub := m.newSubscriptionLocked(topic, ch)
-	sub.contract = contract
+	if contract != nil {
+		sub.contract = *contract
+	}
 	m.byTopic[topic] = sub
 	m.byChannel[ch] = topic
-	return sub, nil
+	return sub, true, nil
 }
 
 // addExisting registers an externally-owned channel for a topic.
@@ -192,7 +187,7 @@ func (m *subscribeContext) snapshotSubscriptions() []*subscription {
 
 // subscription links a topic to a channel.
 type subscription struct {
-	contract *ListenerContract
+	contract listenerContract
 	channel  *Channel
 	// Cleanup can be requested before the producer has finished registering
 	// its hook (for example when a bounded relay overflows during startup).
@@ -279,7 +274,7 @@ func subscriptionFrameFromPayloads(payloads payload.Payloads) (*SubscriptionFram
 // If ExistingChannel is nil, subscription creates the channel.
 // If ExistingChannel is set, it is used instead (for externally-owned channels).
 type SubscribeRequest struct {
-	Contract        *ListenerContract
+	contract        listenerContract
 	Handler         TopicHandler
 	ExistingChannel *Channel
 	Topic           string
@@ -292,6 +287,12 @@ type SubscribeRequest struct {
 	// ordinary messages while its open channel cannot accept a value.
 	// Filtering/consuming handlers must keep the default eager behavior.
 	HandlerOnDelivery bool
+}
+
+// SetListenerContract records the delivery mode and validation type that
+// process.listen promises to readers of this channel.
+func (r *SubscribeRequest) SetListenerContract(expected *lua.LType, message bool) {
+	r.contract = listenerContract{expected: expected, message: message, declared: true}
 }
 
 func (r *SubscribeRequest) String() string       { return "<subscribe_request>" }
