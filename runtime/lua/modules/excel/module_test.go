@@ -1112,7 +1112,11 @@ func TestRowsRejectsInvalidCountsWithoutAdvancing(t *testing.T) {
 		local wb = assert(excel.new())
 		assert(wb:set_cell_value("Sheet1", "A1", "first") == nil)
 		local cursor = assert(wb:rows("Sheet1"))
-		for _, n in ipairs({1.5, 10000.5, math.huge, -math.huge, 0/0, "2", true}) do
+		for _, n in ipairs({"2", true, {}}) do
+			local ok, err = pcall(cursor.read, cursor, n)
+			assert(not ok and tostring(err):find("number expected", 1, true))
+		end
+		for _, n in ipairs({0, -1, 1.5, 10000.5, math.huge, -math.huge, 0/0}) do
 			local batch, err = cursor:read(n)
 			assert(batch == nil and err and err:kind() == errors.INVALID, "bad count accepted: "..tostring(n))
 			assert(err:retryable() == false)

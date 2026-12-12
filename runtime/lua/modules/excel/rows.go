@@ -117,25 +117,15 @@ func rowsRead(l *lua.LState) int {
 		return 2
 	}
 
-	n := 1
-	if arg := l.Get(2); arg != lua.LNil {
-		switch v := arg.(type) {
-		case lua.LInteger:
-			n = int(min(max(v, 0), maxReadBatch))
-		case lua.LNumber:
-			f := float64(v)
-			if f > 0 && !math.IsInf(f, 0) && math.Trunc(f) == f {
-				n = int(min(f, maxReadBatch))
-			} else {
-				n = 0
-			}
-		default:
-			n = 0
-		}
-		if n == 0 {
-			return invalidError(l, "batch size must be a positive integer")
-		}
+	requested := float64(l.OptNumber(2, 1))
+	if requested <= 0 {
+		return invalidError(l, "batch size must be positive")
 	}
+	if math.IsInf(requested, 1) || requested != math.Trunc(requested) {
+		return invalidError(l, "batch size must be a finite integer")
+	}
+	// All counts up to the cap are exactly representable before conversion to int.
+	n := int(min(requested, maxReadBatch))
 
 	ctx := l.Context()
 	batch := lua.CreateTable(n, 0)
