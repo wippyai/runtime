@@ -1314,6 +1314,26 @@ func TestMultipartCreationRejectsUploadConditions(t *testing.T) {
 	}
 }
 
+func TestMultipartCreationAcceptsDisabledUploadConditions(t *testing.T) {
+	l, storage := newStorageCallState(t)
+	opts := l.CreateTable(0, 4)
+	opts.RawSetString("only_if_absent", lua.LFalse)
+	opts.RawSetString("if_match", lua.LString(""))
+	opts.RawSetString("if_none_match", lua.LString(""))
+	opts.RawSetString("content_type", lua.LString("text/plain"))
+	l.Push(storage)
+	l.Push(lua.LString("object"))
+	l.Push(opts)
+	if got := storageCreateMultipartUpload(l); got != -1 {
+		t.Fatalf("disabled conditions should allow dispatch, got %d return values", got)
+	}
+	y := l.Get(-1).(*CreateMultipartUploadYield)
+	defer ReleaseCreateMultipartUploadYield(y)
+	if y.Options == nil || y.Options.ContentType != "text/plain" {
+		t.Fatalf("multipart options not preserved: %+v", y.Options)
+	}
+}
+
 func TestBatchLengthUsesLiveIntegerKeys(t *testing.T) {
 	l, _ := newStorageCallState(t)
 	parts := l.CreateTable(0, 0)

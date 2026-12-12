@@ -631,55 +631,64 @@ func pushInvalid(l *lua.LState, message string) int {
 	return 2
 }
 
+// Empty ETags and an explicitly disabled only_if_absent request an unconditional upload.
+func hasUploadCondition(opts *lua.LTable) bool {
+	for _, key := range [...]string{"if_match", "if_none_match"} {
+		if v := opts.RawGetString(key); v != lua.LNil && v != lua.LString("") {
+			return true
+		}
+	}
+	v := opts.RawGetString("only_if_absent")
+	return v != lua.LNil && v != lua.LFalse
+}
+
 func storageCreateMultipartUpload(l *lua.LState) int {
 	wrapper, key, ok := checkStorageAndKey(l)
 	if !ok {
 		return 2
 	}
 
-	yield := AcquireCreateMultipartUploadYield()
-	yield.Storage = wrapper.storage
-	yield.Key = key
+	var options *csapi.CreateMultipartUploadOptions
 
 	if l.Get(3) != lua.LNil {
 		optsTable := l.CheckTable(3)
-		if optsTable.RawGetString("if_match") != lua.LNil || optsTable.RawGetString("if_none_match") != lua.LNil || optsTable.RawGetString("only_if_absent") != lua.LNil {
-			ReleaseCreateMultipartUploadYield(yield)
+		if hasUploadCondition(optsTable) {
 			return pushInvalid(l, "multipart creation does not support conditional writes")
 		}
-		mo := &csapi.CreateMultipartUploadOptions{}
+		options = &csapi.CreateMultipartUploadOptions{}
 
 		if v := optsTable.RawGetString("content_type"); v != lua.LNil {
-			mo.ContentType = v.String()
+			options.ContentType = v.String()
 		}
 		if v := optsTable.RawGetString("cache_control"); v != lua.LNil {
-			mo.CacheControl = v.String()
+			options.CacheControl = v.String()
 		}
 		if v := optsTable.RawGetString("content_disposition"); v != lua.LNil {
-			mo.ContentDisposition = v.String()
+			options.ContentDisposition = v.String()
 		}
 		if v := optsTable.RawGetString("content_encoding"); v != lua.LNil {
-			mo.ContentEncoding = v.String()
+			options.ContentEncoding = v.String()
 		}
 		if v := optsTable.RawGetString("metadata"); v != lua.LNil {
 			t, tok := v.(*lua.LTable)
 			if !tok {
-				ReleaseCreateMultipartUploadYield(yield)
 				return pushInvalid(l, "metadata must be a table")
 			}
-			mo.Metadata = stringMap(t)
+			options.Metadata = stringMap(t)
 		}
 		if v := optsTable.RawGetString("headers"); v != lua.LNil {
 			t, tok := v.(*lua.LTable)
 			if !tok {
-				ReleaseCreateMultipartUploadYield(yield)
 				return pushInvalid(l, "headers must be a table")
 			}
-			mo.Headers = stringMap(t)
+			options.Headers = stringMap(t)
 		}
-		yield.Options = mo
 	}
 
+	yield := AcquireCreateMultipartUploadYield()
+	yield.Storage = wrapper.storage
+	yield.Key = key
+	yield.Options = options
 	l.Push(yield)
 	return -1
 }
