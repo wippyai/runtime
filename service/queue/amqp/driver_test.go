@@ -120,8 +120,8 @@ func TestAMQPDriver_Conformance(t *testing.T) {
 			"durable":      true,
 			"auto_delete":  false,
 			"max_length":   100,
-			"message_ttl":  "15000",
-			"queue_expiry": "600000",
+			"message_ttl":  "15s",
+			"queue_expiry": "10m",
 		}),
 	).Run()
 }

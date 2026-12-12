@@ -236,51 +236,55 @@ func deliverOrRelease(
 // buildQueueArgs constructs the amqp091.Table arguments for QueueDeclare.
 // Per-queue AMQP options (in Config.DriverOptions["amqp"]) win; the driver's
 // DefaultQueueTTL / DefaultQueueExpiry serve as fallbacks.
-func (d *Driver) buildQueueArgs(cfg *queueapi.Config) amqp091.Table {
+func (d *Driver) buildQueueArgs(cfg *queueapi.Config) (amqp091.Table, error) {
+	bag := cfg.DriverBag("amqp")
 	args := amqp091.Table{}
-
-	ttlMs := d.cfg.DefaultQueueTTL.Milliseconds()
-	expiryMs := d.cfg.DefaultQueueExpiry.Milliseconds()
-	maxLen := 0
-
-	if cfg != nil {
-		bag := cfg.DriverBag("amqp")
-		if s := bag.GetString(optionMessageTTL, ""); s != "" {
-			if d, err := time.ParseDuration(s); err == nil {
-				ttlMs = d.Milliseconds()
+	for _, limit := range []struct {
+		key, arg string
+		fallback time.Duration
+	}{
+		{optionMessageTTL, amqp091.QueueMessageTTLArg, d.cfg.DefaultQueueTTL},
+		{optionQueueExpiry, amqp091.QueueTTLArg, d.cfg.DefaultQueueExpiry},
+	} {
+		duration := limit.fallback
+		if raw, ok := bag[limit.key]; ok {
+			value, ok := raw.(string)
+			parsed, err := time.ParseDuration(value)
+			if !ok || err != nil {
+				return nil, apierror.New(apierror.Invalid, "amqp "+limit.key+" requires a duration string")
 			}
+			duration = parsed
 		}
-		if s := bag.GetString(optionQueueExpiry, ""); s != "" {
-			if d, err := time.ParseDuration(s); err == nil {
-				expiryMs = d.Milliseconds()
-			}
+		if duration < 0 || duration%time.Millisecond != 0 {
+			return nil, apierror.New(apierror.Invalid, "amqp "+limit.key+" requires nonnegative whole milliseconds")
 		}
-		maxLen = bag.GetInt(optionMaxLength, 0)
+		// A zero override explicitly suppresses the driver default.
+		if duration > 0 {
+			args[limit.arg] = queueLimitValue(duration.Milliseconds())
+		}
 	}
-
-	if ttlMs > 0 {
-		args[amqp091.QueueMessageTTLArg] = clampMillisToInt32(ttlMs)
+	if raw, ok := bag[optionMaxLength]; ok {
+		n, ok := attrs.AsInt(raw)
+		if !ok || n < 0 {
+			return nil, apierror.New(apierror.Invalid, "amqp max_length requires a nonnegative integer")
+		}
+		if n > 0 {
+			args[amqp091.QueueMaxLenArg] = queueLimitValue(int64(n))
+		}
 	}
-	if expiryMs > 0 {
-		args[amqp091.QueueTTLArg] = clampMillisToInt32(expiryMs)
-	}
-	if maxLen > 0 {
-		args[amqp091.QueueMaxLenArg] = int32(maxLen)
-	}
-
 	if len(args) == 0 {
-		return nil
+		return nil, nil
 	}
-	return args
+	return args, nil
 }
 
-// clampMillisToInt32 clamps a millisecond value to the int32 range.
-// AMQP 0-9-1 expects TTL and expiry as signed 32-bit integers.
-func clampMillisToInt32(ms int64) int32 {
-	if ms > math.MaxInt32 {
-		return math.MaxInt32
+// Preserve the existing table field type for small limits and widen exactly
+// when the requested value exceeds the positive signed 32-bit range.
+func queueLimitValue(n int64) any {
+	if n <= math.MaxInt32 {
+		return int32(n)
 	}
-	return int32(ms)
+	return n
 }
 
 func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queueapi.Message) error {
@@ -780,6 +784,10 @@ func (d *Driver) DeclareQueue(_ context.Context, queueID registry.ID, cfg *queue
 		return err
 	}
 
+	args, err := d.buildQueueArgs(cfg)
+	if err != nil {
+		return err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -808,8 +816,6 @@ func (d *Driver) DeclareQueue(_ context.Context, queueID registry.ID, cfg *queue
 		return err
 	}
 	defer ch.Close()
-
-	args := d.buildQueueArgs(cfg)
 
 	_, err = ch.QueueDeclare(
 		name,       // name
@@ -1020,7 +1026,11 @@ func (d *Driver) redeclareQueuesLocked() {
 			autoDelete = bag.GetBool(optionAutoDelete, false)
 		}
 
-		args := d.buildQueueArgs(q.cfg)
+		args, err := d.buildQueueArgs(q.cfg)
+		if err != nil {
+			d.logger.Error("amqp redeclare: invalid queue limits", zap.String("queue", queueID.String()), zap.Error(err))
+			continue
+		}
 
 		ch, err := d.channelFromConn(d.conn)
 		if err != nil {
