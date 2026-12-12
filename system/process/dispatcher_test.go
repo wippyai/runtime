@@ -316,7 +316,7 @@ func TestDispatcher_HandleMonitor_NoTopology(t *testing.T) {
 	receiver := &mockResultReceiver{}
 	err := d.handleMonitor(context.Background(), cmd, 1, receiver)
 	assert.NoError(t, err)
-	assert.Nil(t, receiver.err)
+	assert.ErrorContains(t, receiver.err, "topology not available")
 }
 
 func TestDispatcher_HandleUnmonitor(t *testing.T) {
@@ -954,7 +954,7 @@ func TestDispatcher_HandleUnmonitor_NoTopology(t *testing.T) {
 	receiver := &mockResultReceiver{}
 	err := d.handleUnmonitor(context.Background(), cmd, 1, receiver)
 	assert.NoError(t, err)
-	assert.Nil(t, receiver.err)
+	assert.ErrorContains(t, receiver.err, "topology not available")
 }
 
 func TestDispatcher_HandleLink_NoTopology(t *testing.T) {
@@ -971,7 +971,7 @@ func TestDispatcher_HandleLink_NoTopology(t *testing.T) {
 	receiver := &mockResultReceiver{}
 	err := d.handleLink(context.Background(), cmd, 1, receiver)
 	assert.NoError(t, err)
-	assert.Nil(t, receiver.err)
+	assert.ErrorContains(t, receiver.err, "topology not available")
 }
 
 func TestDispatcher_HandleUnlink_NoTopology(t *testing.T) {
@@ -988,7 +988,7 @@ func TestDispatcher_HandleUnlink_NoTopology(t *testing.T) {
 	receiver := &mockResultReceiver{}
 	err := d.handleUnlink(context.Background(), cmd, 1, receiver)
 	assert.NoError(t, err)
-	assert.Nil(t, receiver.err)
+	assert.ErrorContains(t, receiver.err, "topology not available")
 }
 
 var _ process.Manager = (*mockProcessManager)(nil)
