@@ -338,3 +338,12 @@ func BenchmarkRoundTrip_Map(b *testing.B) {
 		}
 	}
 }
+
+func TestRejectTrailingMsgPackBytes(t *testing.T) {
+	decoder := &FromMsgPack{}
+	for _, data := range [][]byte{{0xc3, 0xc2}, {0x81, 0xa1, 'a', 1, 0xc1}} {
+		if _, err := decoder.Transcode(payload.NewPayload(data, payload.MsgPack)); err == nil {
+			t.Errorf("accepted trailing bytes in %x", data)
+		}
+	}
+}
