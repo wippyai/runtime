@@ -345,12 +345,16 @@ func info(l *lua.LState) int {
 		return internalError(l, err, "get queue info failed")
 	}
 
+	if stats == nil {
+		return internalError(l, fmt.Errorf("driver returned no statistics"), "get queue info failed")
+	}
+
 	bag, ok := stats.(attrs.Bag)
 	if !ok {
 		// Fallback for non-Bag Attributes implementations: surface the
 		// canonical key set by direct lookup.
 		bag = attrs.NewBag()
-		for _, key := range []string{queueapi.StatsMessageCount, queueapi.StatsConsumerCount, queueapi.StatsReady} {
+		for _, key := range []string{queueapi.StatsMessageCount, queueapi.StatsConsumerCount, queueapi.StatsReady, queueapi.StatsInFlight} {
 			if val, present := stats.Get(key); present {
 				bag.Set(key, val)
 			}

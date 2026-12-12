@@ -13,8 +13,8 @@ import (
 
 // Queue stats keys returned by Driver.GetQueueInfo.
 const (
-	// StatsMessageCount is the total number of messages currently attributed
-	// to the queue: both ready-to-deliver and in-flight (awaiting ack).
+	// StatsMessageCount is driver-specific. Memory and AMQP report ready
+	// messages. SQS sums approximate visible and in-flight counts.
 	StatsMessageCount = "message_count"
 	// StatsConsumerCount is the number of active consumer attachments.
 	StatsConsumerCount = "consumer_count"
@@ -85,8 +85,8 @@ type Driver interface {
 	DeclareQueue(ctx context.Context, queue registry.ID, cfg *Config) error
 
 	// GetQueueInfo returns operational stats (message count, consumer count,
-	// etc.) using the StatsMessageCount / StatsConsumerCount / StatsReady
-	// keys. Returns ErrQueueNotFound when the queue is unknown.
+	// etc.) using the StatsMessageCount / StatsConsumerCount / StatsReady / StatsInFlight
+	// keys where available. Returns ErrQueueNotFound when the queue is unknown.
 	GetQueueInfo(ctx context.Context, queue registry.ID) (attrs.Attributes, error)
 }
 
