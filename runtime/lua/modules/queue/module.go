@@ -146,22 +146,14 @@ func publish(l *lua.LState) int {
 			return invalidError(l, "message data cannot be empty")
 		}
 	}
-	p := luaconv.ExportPayload(data)
-	msg := queueapi.NewMessage(p)
-
-	// Process optional headers
-	if l.GetTop() >= 3 {
-		headersArg := l.Get(3)
-		if tbl, ok := headersArg.(*lua.LTable); ok {
-			tbl.ForEach(func(key, val lua.LValue) {
-				keyStr, ok := key.(lua.LString)
-				if !ok {
-					return
-				}
-				msg.Headers.Set(string(keyStr), toGoValue(val))
-			})
+	// Export may freeze the caller's Lua table. Validate all metadata first.
+	msg := queueapi.NewMessage(nil)
+	if l.GetTop() >= 3 && l.Get(3) != lua.LNil {
+		if reason := setPublishHeaders(msg, l.Get(3)); reason != "" {
+			return invalidError(l, reason)
 		}
 	}
+	msg.Body = luaconv.ExportPayload(data)
 
 	// Publish directly via manager
 	if err := queueMgr.Publish(ctx, queueID, msg); err != nil {
@@ -368,6 +360,36 @@ func info(l *lua.LState) int {
 	l.Push(tbl)
 	l.Push(lua.LNil)
 	return 2
+}
+
+func setPublishHeaders(msg *queueapi.Message, raw lua.LValue) string {
+	tbl, ok := raw.(*lua.LTable)
+	if !ok {
+		return "headers must be a table"
+	}
+	var reason string
+	tbl.ForEach(func(key, val lua.LValue) {
+		if reason != "" {
+			return
+		}
+		name, ok := key.(lua.LString)
+		if !ok {
+			reason = "header names must be strings"
+			return
+		}
+		switch string(name) {
+		case queueapi.HeaderAttempts, queueapi.HeaderOriginalQueue, queueapi.HeaderDeadLetterReason, queueapi.HeaderDeadLetterTime:
+			reason = "reserved queue header: " + string(name)
+			return
+		}
+		v := toGoValue(val)
+		if v == nil {
+			reason = "header values must be strings, numbers or booleans"
+			return
+		}
+		msg.Headers.Set(string(name), v)
+	})
+	return reason
 }
 
 func toGoValue(v lua.LValue) any {

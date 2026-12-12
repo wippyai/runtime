@@ -30,12 +30,14 @@ properties correctly. On the consumer side, `Message:header()` and
 `Message:headers()` normalize every value to a string; missing or nil values
 are exposed as nil.
 
-Two header namespaces are recognized:
+Use neutral metadata such as `correlation_id` for application tracing.
+Driver-prefixed keys such as `amqp.expiration` can control broker behavior.
+Check the selected driver before assuming a field will be returned to the consumer.
 
-- **Neutral keys** (driver-agnostic): `priority`, `correlation_id`, `reply_to`, `encoding`, `schema`, `source`, `traceparent`, `tracestate`, `content_type`, `message_type`. Drivers that have a native equivalent translate these onto typed fields (e.g. AMQP `CorrelationId`, SQS system attributes); otherwise they pass through unchanged.
-- **Driver-prefixed keys**: `amqp.*`, `sqs.*` (extensible to `kafka.*`, `jetstream.*`). The matching driver may consume some of them (e.g. AMQP consumes `amqp.mandatory` and `amqp.expiration`); any key the matching driver does not special-case, and every prefixed key on a non-matching driver, keeps its key through to the consumer. Publishers can therefore rely on every header they set being visible on the receive side, with its value normalized to string by the Lua consumer API.
-
-Keys prefixed with `x_` (e.g. `x_original_queue`, `x_dead_letter_reason`, `x_dead_letter_time`, `attempts`) are reserved for DLQ/redelivery bookkeeping written by the driver and MUST NOT be set by publishers.
+The keys `attempts`, `x_original_queue`, `x_dead_letter_reason` and
+`x_dead_letter_time` are reserved for delivery bookkeeping. Omit headers
+or supply nil when no metadata is needed. A malformed header or reserved
+key rejects the entire publication before payload export or manager dispatch.
 
 **Returns:**
 - Success: `true, nil`
@@ -52,6 +54,7 @@ Keys prefixed with `x_` (e.g. `x_original_queue`, `x_dead_letter_reason`, `x_dea
 | not allowed to publish to queue | errors.PERMISSION_DENIED | no | Queue-specific security check |
 | message data required | errors.INVALID | no | |
 | message data cannot be empty | errors.INVALID | no | |
+| invalid header container, key, value or reserved field | errors.INVALID | no | No message submitted |
 | publish operation fails | errors.INTERNAL | no | Queue manager error |
 
 **Example:**
