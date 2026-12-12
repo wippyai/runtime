@@ -289,6 +289,8 @@ func (s *Scheduler) WakeProcessor(q *process.EventQueue, gen uint64) {
 	proc.setWakeup(StateRunning)
 }
 
+// Submit transfers ownership of p to the scheduler only on success.
+// On any error the caller remains responsible for closing p.
 func (s *Scheduler) Submit(ctx context.Context, pid pid.PID, p process.Process, method string, input payload.Payloads) (*Processor, error) {
 	if s.isStopping() {
 		return nil, process.ErrSchedulerStopping
@@ -350,7 +352,6 @@ func (s *Scheduler) Submit(ctx context.Context, pid pid.PID, p process.Process, 
 			s.byQueue.Delete(proc.queue)
 			s.processorCount.Add(-1)
 			cancel()
-			p.Close()
 			releaseProcessor(proc)
 			return nil, err
 		}
