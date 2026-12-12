@@ -15,6 +15,11 @@ var pointType = typ.NewRecord().Field("row", typ.Number).Field("column", typ.Num
 // Range type
 var rangeType = typ.NewRecord().Field("start_byte", typ.Number).Field("end_byte", typ.Number).Field("start_point", pointType).Field("end_point", pointType).Build()
 
+var flatRangeType = typ.NewRecord().
+	Field("start_byte", typ.Number).Field("end_byte", typ.Number).
+	Field("start_row", typ.Number).Field("start_col", typ.Number).
+	Field("end_row", typ.Number).Field("end_col", typ.Number).Build()
+
 // Forward declarations for types that reference each other
 var (
 	parserType   typ.Type
@@ -108,12 +113,12 @@ func init() {
 	// Parser type needs treeType and languageType
 	parserType = typ.NewInterface("treesitter.Parser", []typ.Method{
 		{Name: "parse", Type: typ.Func().Param("self", typ.Self).Param("text", typ.String).OptParam("old_tree", treeType).Returns(treeType, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "set_language", Type: typ.Func().Param("self", typ.Self).Param("language", typ.String).Returns(typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "get_language", Type: typ.Func().Param("self", typ.Self).Returns(typ.NewOptional(languageType)).Build()},
+		{Name: "set_language", Type: typ.Func().Param("self", typ.Self).Param("language", typ.String).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "get_language", Type: typ.Func().Param("self", typ.Self).Returns(typ.String, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "reset", Type: typ.Func().Param("self", typ.Self).Build()},
 		{Name: "close", Type: typ.Func().Param("self", typ.Self).Build()},
 		{Name: "set_timeout", Type: typ.Func().Param("self", typ.Self).Param("timeout", typ.Any).Build()},
-		{Name: "set_ranges", Type: typ.Func().Param("self", typ.Self).Param("ranges", typ.NewArray(rangeType)).Build()},
+		{Name: "set_ranges", Type: typ.Func().Param("self", typ.Self).Param("ranges", typ.NewArray(typ.NewUnion(rangeType, flatRangeType))).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	})
 
 	// Query type needs nodeType
@@ -164,7 +169,7 @@ func ModuleTypes() *io.Manifest {
 	moduleType := typ.NewInterface("treesitter", []typ.Method{
 		{Name: "supported_languages", Type: typ.Func().Returns(typ.NewMap(typ.String, typ.Boolean)).Build()},
 		{Name: "language", Type: typ.Func().Param("name", typ.String).Returns(languageType, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "parser", Type: typ.Func().Returns(parserType).Build()},
+		{Name: "parser", Type: typ.Func().Returns(parserType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "parse", Type: typ.Func().Param("language", typ.String).Param("text", typ.String).Returns(treeType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "query", Type: typ.Func().Param("language", typ.String).Param("query", typ.String).Returns(queryType, typ.NewOptional(typ.LuaError)).Build()},
 	})
