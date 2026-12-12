@@ -18,17 +18,22 @@ func TestTimeoutPreservesFractionalSeconds(t *testing.T) {
 		input lua.LValue
 		want  time.Duration
 	}{
+		{lua.LNumber(1.2), 1200 * time.Millisecond},
 		{lua.LNumber(0.25), 250 * time.Millisecond},
 		{lua.LNumber(1.5), 1500 * time.Millisecond},
 		{lua.LString("250ms"), 250 * time.Millisecond},
 		{lua.LInteger(2), 2 * time.Second},
 		{lua.LNumber(0), 0},
+		{lua.LNumber(9223372035.25), 9223372035*time.Second + 250*time.Millisecond},
+		{lua.LNumber(math.Nextafter(float64(1<<63)/float64(time.Second), 0)), time.Duration(9223372036854774475)},
+		{lua.LNumber(9223372035), 9223372035 * time.Second},
+		{lua.LNumber(-9223372035), -9223372035 * time.Second},
 	} {
 		got, ok := parseDuration(tc.input)
 		require.True(t, ok)
 		require.Equal(t, tc.want, got)
 	}
-	for _, input := range []lua.LValue{lua.LNumber(math.NaN()), lua.LNumber(math.Inf(1)), lua.LNumber(1e20), lua.LInteger(math.MaxInt64), lua.LNumber(1e-12)} {
+	for _, input := range []lua.LValue{lua.LNumber(math.NaN()), lua.LNumber(math.Inf(1)), lua.LNumber(1e20), lua.LInteger(math.MaxInt64), lua.LNumber(1e-12), lua.LNumber(float64(1<<63) / float64(time.Second)), lua.LNumber(-float64(1<<63) / float64(time.Second))} {
 		_, ok := parseDuration(input)
 		require.False(t, ok)
 	}

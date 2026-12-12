@@ -1519,11 +1519,22 @@ func parseDuration(val lua.LValue) (time.Duration, bool) {
 		}
 		return d, true
 	case lua.LNumber:
-		ns := float64(v) * float64(time.Second)
-		if math.IsNaN(ns) || ns < math.MinInt64 || ns >= 1<<63 || (v != 0 && math.Abs(ns) < 1) {
+		seconds := float64(v)
+		// At either limit, the nearest float in seconds is already outside int64 nanoseconds.
+		const limit = float64(1<<63) / float64(time.Second)
+		if !(seconds > -limit && seconds < limit) {
 			return 0, false
 		}
-		return time.Duration(ns), true
+		ns := seconds * float64(time.Second)
+		if seconds != 0 && math.Abs(ns) < 1 {
+			return 0, false
+		}
+		if math.Abs(ns) < 1<<53 {
+			return time.Duration(ns), true
+		}
+		// Scaling the full value here would round to a multiple of several nanoseconds.
+		whole, fraction := math.Modf(seconds)
+		return time.Duration(whole)*time.Second + time.Duration(fraction*float64(time.Second)), true
 	case lua.LInteger:
 		if int64(v) < math.MinInt64/int64(time.Second) || int64(v) > math.MaxInt64/int64(time.Second) {
 			return 0, false
