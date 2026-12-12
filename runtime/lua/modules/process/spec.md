@@ -347,9 +347,7 @@ Unsubscribes from a topic.
 
 Replaces the running code while keeping the process PID. An omitted, empty or
 `nil` ID reloads the current definition. Remaining arguments initialize the
-replacement's entry method. Pass `nil` before a state table when keeping the
-same definition. Other source types raise an argument error. A successful
-upgrade does not return to the old code.
+replacement's entry method. A successful upgrade does not return to the old code.
 
 Links follow the PID. The Lua replacement inherits `trap_links` before
 processing pending failures. Configure `upgradable` in each new execution.
