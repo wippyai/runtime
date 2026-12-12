@@ -4,6 +4,7 @@ package websocket
 
 import (
 	"fmt"
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +27,8 @@ var subscriptionCounter uint64
 // parseDuration parses a Lua value into time.Duration.
 // Supports numbers (as milliseconds) and strings (Go duration format).
 func parseDuration(lv lua.LValue) (time.Duration, bool) {
+	const maxMillis = math.MaxInt64 / int64(time.Millisecond)
+	const minMillis = math.MinInt64 / int64(time.Millisecond)
 	switch v := lv.(type) {
 	case lua.LString:
 		d, err := time.ParseDuration(string(v))
@@ -34,9 +37,16 @@ func parseDuration(lv lua.LValue) (time.Duration, bool) {
 		}
 		return d, true
 	case lua.LInteger:
+		if v < lua.LInteger(minMillis) || v > lua.LInteger(maxMillis) {
+			return 0, false
+		}
 		return time.Duration(v) * time.Millisecond, true
 	case lua.LNumber:
-		return time.Duration(v) * time.Millisecond, true
+		ms := math.Trunc(float64(v))
+		if !(ms >= float64(minMillis) && ms <= float64(maxMillis)) {
+			return 0, false
+		}
+		return time.Duration(ms) * time.Millisecond, true
 	default:
 		return 0, false
 	}
