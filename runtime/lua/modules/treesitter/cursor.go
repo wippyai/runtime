@@ -23,12 +23,16 @@ func pushCursor(l *lua.LState, cw *CursorWrapper) {
 // CursorWrapper wraps a tree-sitter TreeCursor for Lua integration
 type CursorWrapper struct {
 	cursor        *treesitter.TreeCursor
-	source        *string
+	source        nodeSource
 	cancelCleanup func()
 	closed        bool
 }
 
 func NewCursor(ctx context.Context, cursor *treesitter.TreeCursor, source *string) *CursorWrapper {
+	return newCursor(ctx, cursor, nodeSource{text: source})
+}
+
+func newCursor(ctx context.Context, cursor *treesitter.TreeCursor, source nodeSource) *CursorWrapper {
 	wrapper := &CursorWrapper{
 		cursor: cursor,
 		source: source,
@@ -225,6 +229,7 @@ func cursorReset(l *lua.LState) int {
 	ud := l.CheckUserData(2)
 	if node, ok := ud.Value.(*NodeWrapper); ok {
 		cursor.cursor.Reset(*node.node)
+		cursor.source = node.source
 		return 0
 	}
 	return 0
@@ -238,6 +243,7 @@ func cursorResetTo(l *lua.LState) int {
 	ud := l.CheckUserData(2)
 	if otherCursor, ok := ud.Value.(*CursorWrapper); ok {
 		cursor.cursor.ResetTo(otherCursor.cursor)
+		cursor.source = otherCursor.source
 		return 0
 	}
 	l.ArgError(2, "TreeCursor expected")
@@ -261,7 +267,7 @@ func cursorCopy(l *lua.LState) int {
 		return 2
 	}
 
-	pushCursor(l, NewCursor(ctx, copied, cursor.source))
+	pushCursor(l, newCursor(ctx, copied, cursor.source))
 	return 1
 }
 

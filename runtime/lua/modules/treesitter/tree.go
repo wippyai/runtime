@@ -98,7 +98,7 @@ func treeRootNode(l *lua.LState) int {
 		return 1
 	}
 
-	pushNode(l, root, &tree.source)
+	pushNode(l, root, nodeSource{text: &tree.source})
 	return 1
 }
 
@@ -131,7 +131,7 @@ func treeRootNodeWithOffset(l *lua.LState) int {
 		return 1
 	}
 
-	pushNode(l, root, &tree.source)
+	pushNode(l, root, nodeSource{text: &tree.source, offset: uint(offsetBytes)})
 	return 1
 }
 
