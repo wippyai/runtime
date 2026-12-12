@@ -1280,11 +1280,11 @@ func TestDeleteKeysPreserveOrder(t *testing.T) {
 
 func TestMultipartRejectsNonArrayEntries(t *testing.T) {
 	for _, tc := range []struct {
-		expr string
 		call func(*lua.LState) int
+		expr string
 	}{
-		{`{parts={1,extra=2}}`, storagePresignedPartURLs},
-		{`{{part_number=1,etag="ok"},extra={part_number=2,etag="other"}}`, storageCompleteMultipartUpload},
+		{storagePresignedPartURLs, `{parts={1,extra=2}}`},
+		{storageCompleteMultipartUpload, `{{part_number=1,etag="ok"},extra={part_number=2,etag="other"}}`},
 	} {
 		l, storage := newStorageCallState(t)
 		if err := l.DoString("arg=" + tc.expr); err != nil {
