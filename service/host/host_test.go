@@ -49,9 +49,10 @@ func namedOptions(name string) attrs.Bag {
 
 // mockProcess implements process.Process for testing.
 type mockProcess struct {
-	initErr  error
-	stepFunc func([]process.Event, *process.StepOutput) error
-	closed   atomic.Bool
+	initErr    error
+	stepFunc   func([]process.Event, *process.StepOutput) error
+	closed     atomic.Bool
+	closeCount atomic.Int32
 }
 
 func (m *mockProcess) Init(_ context.Context, _ string, _ payload.Payloads) error {
@@ -67,6 +68,7 @@ func (m *mockProcess) Step(events []process.Event, out *process.StepOutput) erro
 }
 
 func (m *mockProcess) Close() {
+	m.closeCount.Add(1)
 	m.closed.Store(true)
 }
 
@@ -486,6 +488,9 @@ func TestHost_RunNameTakenAfterSpawn(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, existingPID, resultPID)
+	// The losing candidate returns to its pool on Close. Closing twice can
+	// make the same instance available to two unrelated launches.
+	require.Equal(t, int32(1), th.factory.proc.(*mockProcess).closeCount.Load())
 }
 
 func TestHost_RunNameTakenWithMessages(t *testing.T) {
