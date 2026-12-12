@@ -67,11 +67,12 @@ Renders a template by name with provided data.
 |-----------|------|-----------|
 | Set already released | errors.INTERNAL | no |
 | name is empty string | errors.INVALID | no |
+| Non-string key at the root of data | errors.INVALID | no |
 | Template not found | errors.NOT_FOUND | no |
 | Render error | errors.INTERNAL | no |
 
 **Notes:**
-- Data table is converted to template variables (supports nested tables, arrays)
+- Pass a string-keyed table of variables. Nest lists under a variable name, for example `{items = {"a", "b"}}`.
 - Template globals configured in the set are available during render
 - Jet template syntax supports control flow, iteration, inheritance
 - Empty data table `{}` can be omitted
