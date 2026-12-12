@@ -55,31 +55,35 @@ func TestSpawnerSnapshotsTables(t *testing.T) {
 	l, _ := newLuaWithPID(t)
 	require.NoError(t, l.DoString(`
    item = {nested={label="original"}}
-   builder = process.with_context({}):with_message("work", item)
+   base = process.with_context({})
+   builder = base:with_message("work", item)
    item.nested.label="changed"
  `))
-	push := func() {
+	push := func(builder string) {
 		l.SetTop(0)
-		l.Push(l.GetGlobal("builder"))
+		l.Push(l.GetGlobal(builder))
 		l.Push(lua.LString("app:worker"))
 		l.Push(lua.LString("app:host"))
 		l.Push(l.GetGlobal("item"))
 	}
 	nested := func(v any) *lua.LTable { return v.(*lua.LTable).RawGetString("nested").(*lua.LTable) }
-	push()
+	push("base")
 	require.Equal(t, -1, spawnerExec(l))
 	ex := l.Get(-1).(*ExecYield)
 	defer ex.Release()
 	require.NotSame(t, nested(l.GetGlobal("item")), nested(ex.Input[0].Data()))
-	for i := 0; i < 2; i++ {
-		push()
+	source := nested(l.GetGlobal("item"))
+	for _, label := range []lua.LString{"changed", "next launch"} {
+		source.RawSetString("label", label)
+		push("builder")
 		require.Equal(t, -1, spawnerSpawn(l))
 		y := l.Get(-1).(*SpawnYield)
 		defer y.Release()
 		require.NotSame(t, nested(l.GetGlobal("item")), nested(y.Start.Input[0].Data()))
 		record := nested(y.Start.Messages[0].Payloads[0].Data())
-		require.Equal(t, lua.LString("original"), record.RawGetString("label"))
+		require.Equal(t, label, record.RawGetString("label"))
 		record.RawSetString("label", lua.LString("consumed"))
+		require.Equal(t, label, source.RawGetString("label"))
 		relay.ReleasePackage(relay.NewMessagePackage(pid.PID{}, pid.PID{}, y.Start.Messages...))
 	}
 }

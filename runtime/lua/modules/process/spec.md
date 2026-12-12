@@ -609,6 +609,8 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
 
+A builder can launch more than once. Each launch copies the current table values in its queued messages. Later edits in the caller or receiver do not change a message already sent.
+
 A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 
 ## Example

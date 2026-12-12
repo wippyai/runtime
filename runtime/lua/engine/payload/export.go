@@ -39,15 +39,13 @@ var immutableVisitedMapPool = sync.Pool{
 
 // ExportPayload exports a Lua value to a payload with optimized table handling.
 func ExportPayload(value lua.LValue) payload.Payload {
-	return payload.NewPayload(ExportValue(value), payload.Lua)
-}
-
-// ExportValue snapshots a Lua value for later delivery without allocating a payload wrapper.
-func ExportValue(value lua.LValue) lua.LValue {
+	var processedValue lua.LValue
 	if UseDeepCopy {
-		return processAndDeepCopy(value)
+		processedValue = processAndDeepCopy(value)
+	} else {
+		processedValue = processAndImmutabilize(value)
 	}
-	return processAndImmutabilize(value)
+	return payload.NewPayload(processedValue, payload.Lua)
 }
 
 // processAndImmutabilize processes a Lua value, making tables immutable in-place.

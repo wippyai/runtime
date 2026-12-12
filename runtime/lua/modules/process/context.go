@@ -269,9 +269,9 @@ func spawnerWithMessage(l *lua.LState) int {
 		return 0
 	}
 
-	msg := startupMessage{topic: topic}
-	for i := 3; i <= l.GetTop(); i++ {
-		msg.values = append(msg.values, luaconv.ExportValue(l.Get(i)))
+	msg := startupMessage{topic: topic, values: make([]lua.LValue, l.GetTop()-2)}
+	for i := range msg.values {
+		msg.values[i] = l.Get(i + 3)
 	}
 	newMessages := make([]startupMessage, len(spawner.messages)+1)
 	copy(newMessages, spawner.messages)
