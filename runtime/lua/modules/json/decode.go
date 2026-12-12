@@ -5,8 +5,6 @@ package json
 import (
 	"bytes"
 	"errors"
-	"io"
-	"sync"
 
 	"github.com/go-json-experiment/json/jsontext"
 	lua "github.com/wippyai/go-lua"
@@ -18,13 +16,6 @@ const maxNestingDepth = 128
 
 // ErrMaxDepthExceeded is returned when JSON nesting exceeds the limit.
 var ErrMaxDepthExceeded = errors.New("json: maximum nesting depth exceeded")
-
-// Reader pool to reduce allocations
-var readerPool = sync.Pool{
-	New: func() any {
-		return bytes.NewReader(nil)
-	},
-}
 
 // Decode parses JSON data and returns a Lua value. JSON null decodes to nil,
 // so null object members are absent from the result.
@@ -42,21 +33,15 @@ func DecodeWithNulls(data []byte) (lua.LValue, error) {
 }
 
 func decode(data []byte, null lua.LValue) (lua.LValue, error) {
-	reader := readerPool.Get().(*bytes.Reader)
-	reader.Reset(data)
-	defer readerPool.Put(reader)
-
-	dec := jsontext.NewDecoder(reader)
+	// jsontext reads a bytes.Buffer directly without copying its input.
+	dec := jsontext.NewDecoder(bytes.NewBuffer(data))
 	v, err := decodeValueWithDepth(dec, null, 0)
 	if err != nil {
 		return nil, err
 	}
-	// A decoder accepts a stream. The Lua API expects exactly one document.
-	if _, err = dec.ReadToken(); !errors.Is(err, io.EOF) {
-		if err == nil {
-			err = errors.New("json: unexpected value after document")
-		}
-		return nil, err
+	// One JSON text permits only JSON whitespace after the value.
+	if tail := data[dec.InputOffset():]; len(bytes.TrimLeft(tail, " \t\r\n")) != 0 {
+		return nil, errors.New("json: unexpected input after document")
 	}
 	return v, nil
 }

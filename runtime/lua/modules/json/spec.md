@@ -48,7 +48,7 @@ Encodes a Lua value into a JSON string.
 
 ### decode(str: string) → any, error
 
-Decodes a JSON string into a Lua value.
+Decodes one JSON document into a Lua value. Spaces, tabs, carriage returns and line feeds may follow the value. A second value or any other trailing input returns an error.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
