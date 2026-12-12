@@ -88,15 +88,23 @@ func TestConsumerStopRetryWaitsForWorker(t *testing.T) {
 func TestConsumerStopAfterAttachFailure(t *testing.T) {
 	d := &lifecycleDriver{fail: true}
 	c := newLifecycleConsumer(d, &mockFuncRegistry{})
+	requireRunReleased := func() {
+		t.Helper()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		require.Nil(t, c.run, "finished consumer retains the run context")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, err := c.Start(ctx)
 	require.Error(t, err)
 	require.NoError(t, c.Stop(ctx))
+	requireRunReleased()
 	d.fail = false
 	_, err = c.Start(ctx)
 	require.NoError(t, err)
 	require.NoError(t, c.Stop(ctx))
+	requireRunReleased()
 	require.Equal(t, int32(1), d.stops.Load())
 }
 

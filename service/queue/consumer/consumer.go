@@ -47,6 +47,7 @@ func (r *consumerRun) closeStatus() { r.statusOnce.Do(func() { close(r.status) }
 func (c *Consumer) finish(run *consumerRun) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.run = nil
 	run.closeStatus()
 	close(run.done)
 }
@@ -79,12 +80,8 @@ func NewConsumer(
 func (c *Consumer) Start(ctx context.Context) (<-chan any, error) {
 	c.mu.Lock()
 	if c.run != nil {
-		select {
-		case <-c.run.done:
-		default:
-			c.mu.Unlock()
-			return nil, errors.New("queue consumer already running or stopping")
-		}
+		c.mu.Unlock()
+		return nil, errors.New("queue consumer already running or stopping")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	run := &consumerRun{cancel: cancel, status: make(chan any, 1), done: make(chan struct{})}
@@ -103,7 +100,7 @@ func (c *Consumer) Start(ctx context.Context) (<-chan any, error) {
 		return run.status, err
 	}
 	// A handler may ignore cancellation. Release the attachment independently
-	// and wait for its cleanup before allowing another run.
+	// and wait for the detach callback to return before allowing another run.
 	detached := make(chan struct{})
 	context.AfterFunc(runCtx, func() {
 		if detach != nil {
