@@ -179,8 +179,10 @@ Closes the WebSocket connection.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| code | integer | no | 1000 | Close code (1000-4999) |
-| reason | string | no | "" | Close reason |
+| code | integer | no | 1000 | Wire status (1000-1003, 1007-1014 or 3000-4999) |
+| reason | string | no | "" | Valid UTF-8 up to 123 bytes |
+
+Invalid codes and malformed or oversized reasons return `nil, error` before dispatch. The owner still needs to close the client with valid arguments.
 
 **Yields:** until close sent
 
