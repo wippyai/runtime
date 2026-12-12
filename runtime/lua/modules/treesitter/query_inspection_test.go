@@ -22,6 +22,8 @@ func TestQueryStringCount(t *testing.T) {
  local function check(pattern,expected)
    local q=assert(treesitter.query("lua",pattern))
    assert(q:string_count()==expected,pattern)
+   q:disable_pattern(0)
+   assert(q:string_count()==expected,pattern)
    q:close()
  end
  check('(identifier) @id',0)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sync"
 
 	treesitter "github.com/tree-sitter/go-tree-sitter"
 	lua "github.com/wippyai/go-lua"
@@ -25,11 +26,13 @@ func pushQuery(l *lua.LState, q *QueryWrapper) {
 
 // QueryWrapper wraps a tree-sitter Query and QueryCursor for Lua integration
 type QueryWrapper struct {
-	query         *treesitter.Query
-	cursor        *treesitter.QueryCursor
-	cancelCleanup func()
-	source        string
-	closed        bool
+	stringCount      lua.LValue
+	query            *treesitter.Query
+	cursor           *treesitter.QueryCursor
+	cancelCleanup    func()
+	source           string
+	countStringsOnce sync.Once
+	closed           bool
 }
 
 // NewQuery creates a new query wrapper with proper resource store integration
@@ -435,11 +438,17 @@ func queryCaptureCount(l *lua.LState) int {
 	return 1
 }
 
+func queryStringCount(l *lua.LState) int {
+	q := checkQuery(l)
+	q.countStringsOnce.Do(func() { q.stringCount = lua.LNumber(countPredicateStrings(q.query)) })
+	l.Push(q.stringCount)
+	return 1
+}
+
 // The Go binding exposes the decoded predicates but no StringCount method.
 // Tree-sitter interns operator names and literal operands across all patterns.
 // Capture references belong to a separate table.
-func queryStringCount(l *lua.LState) int {
-	q := checkQuery(l).query
+func countPredicateStrings(q *treesitter.Query) int {
 	values := make(map[string]struct{})
 	add := func(value string) { values[value] = struct{}{} }
 	property := func(op string, p treesitter.QueryProperty) {
@@ -449,7 +458,7 @@ func queryStringCount(l *lua.LState) int {
 			add(*p.Value)
 		}
 	}
-	for i := uint(0); i < q.PatternCount(); i++ {
+	for i := range q.PatternCount() {
 		for _, p := range q.PropertySettings(i) {
 			property("set!", p)
 		}
@@ -491,8 +500,7 @@ func queryStringCount(l *lua.LState) int {
 			add(op)
 		}
 	}
-	l.Push(lua.LNumber(len(values)))
-	return 1
+	return len(values)
 }
 
 func checkPatternIndex(l *lua.LState, query *QueryWrapper) uint {
