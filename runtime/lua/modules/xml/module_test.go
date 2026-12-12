@@ -364,3 +364,28 @@ func TestLimitErrorDetails(t *testing.T) {
 		return d.code, d.limit, d.path[1]`)
 	assert.Equal(t, []string{"limit", "max_node_bytes", "a"}, []string{vals[0].String(), vals[1].String(), vals[2].String()})
 }
+
+func TestHelperTraversalCosts(t *testing.T) {
+	e := newEnv(t)
+	e.run(`
+		local root = check(xml.decode("<r><a>XYZ</a></r>"))
+		local opts = {max_node_bytes = 8}
+		eq(#check(xml.find(root, "a", opts)), 1)
+		eq(xml.text(root, {max_node_bytes = 11}), "XYZ")
+		local ok, err = pcall(function() return xml.text(root, {max_node_bytes = 10}) end)
+		check(not ok)
+		eq(code(err), "limit")
+
+		local branch = check(xml.decode("<r><a><deep/></a></r>"))
+		eq(#check(xml.find(branch, "a", opts)), 1)
+		eq(#check(xml.find(branch, "other/deep", opts)), 0)
+		local siblings = check(xml.decode("<r><a/><b/></r>"))
+		local matches, failure = xml.find(siblings, "a", opts)
+		check(matches == nil)
+		eq(code(failure), "limit")
+
+		local cycle = {name = "r"}
+		cycle.children = {cycle}
+		eq(#check(xml.find(cycle, "r", opts)), 1)
+	`)
+}
