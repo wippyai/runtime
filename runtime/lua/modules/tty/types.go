@@ -3,6 +3,8 @@
 package tty
 
 import (
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	typio "github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/runtime/lua/engine"
@@ -164,7 +166,11 @@ var eventChannelType = typ.NewInterface("tty.EventChannel", []typ.Method{
 })
 
 var viewportUpdateChannelType = typ.NewInterface("tty.ViewportUpdateChannel", []typ.Method{
-	{Name: "receive", Type: typ.Func().Param("self", typ.Self).Returns(typ.NewOptional(typ.Integer), typ.Boolean).Build()},
+	{Name: "receive", Type: typ.Func().Param("self", typ.Self).
+		Returns(typ.NewOptional(typ.Integer), typ.Boolean).
+		Spec(contract.NewSpec().WithEffects(effect.GuardedReturnType{
+			GuardIndex: 1, TargetIndex: 0, TargetHash: typ.Integer.Hash(), TargetType: typ.Integer,
+		})).Build()},
 	{Name: "case_receive", Type: typ.Func().Param("self", typ.Self).
 		Returns(engine.ChannelSelectCaseType(typ.Self, typ.Integer)).Build()},
 })

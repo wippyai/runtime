@@ -94,16 +94,21 @@ local view = tty.viewport()
 local updates = view:updates()
 local revision, open = updates:receive()
 `
-	_, diagnostics, err := checker.Check(setup+`
-local n: integer = revision
-`, "unconditional_revision.lua", nil)
-	require.NoError(t, err)
-	require.True(t, code.HasErrors(diagnostics), "a closed stream has no integer revision")
-	_, diagnostics, err = checker.Check(setup+`
-if open and revision ~= nil then
-    local n: integer = revision
-end
-`, "guarded_revision.lua", nil)
-	require.NoError(t, err)
-	require.False(t, code.HasErrors(diagnostics), "guarded revision should be an integer: %v", diagnostics)
+	for _, tc := range []struct {
+		name      string
+		use       string
+		wantError bool
+	}{
+		{"unchecked", "local n: integer = revision", true},
+		{"closed", "if not open then local n: integer = revision end", true},
+		{"open", "if open then local n: integer = revision end", false},
+		{"early return", "if not open then return end local n: integer = revision", false},
+		{"revision present", "if revision ~= nil then local n: integer = revision end", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diagnostics, err := checker.Check(setup+tc.use, "viewport_receive.lua", nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantError, code.HasErrors(diagnostics), "%v", diagnostics)
+		})
+	}
 }
