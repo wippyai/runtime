@@ -366,3 +366,37 @@ func TestStreamReaderYieldsOnlyWhenBufferIsExhausted(t *testing.T) {
 	assert.Greater(t, fills, 1)
 	assert.Less(t, fills, 200, "events arrive in batches")
 }
+
+func TestRecordBatchBoundaries(t *testing.T) {
+	newEnv(t).run(`
+		local function items(source, budget)
+			local r = check(xml.reader(source, {max_node_bytes = budget}))
+			return check(r:select("r/i"))
+		end
+
+		-- Each record fits. The second complete record brings the span to eight.
+		local records = items("<r><i/><i/><i/></r>", 7)
+		local batch, err = records:read(0)
+		eq(batch, nil)
+		eq(code(err), "argument")
+		eq(#check(records:read(4)), 2, "bad count did not consume a record")
+		eq(#check(records:read(4)), 1, "short batch was not EOF")
+		batch, err = records:read()
+		eq(batch, nil)
+		eq(err, nil)
+		records:close()
+
+		-- Four source bytes plus the carried prefix and URI reach ten.
+		records = items('<r xmlns:p="urn:x"><i/><i/></r>', 10)
+		eq(#check(records:read(4)), 1, "inherited namespace counts against the batch")
+		records:close()
+
+		records = items("<r><i/><i></r>", 100)
+		batch, err = records:read(2)
+		eq(batch, nil, "a failed read cannot return a partial batch")
+		eq(code(err), "syntax")
+		local _, later = records:read(0)
+		eq(code(later), "syntax", "terminal failure precedes count validation")
+		records:close()
+		return true`)
+}
