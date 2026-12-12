@@ -12,20 +12,20 @@ local logger = require("logger")
 
 ## Functions
 
-### debug(message: string, fields?: table) → nil
+### debug(message: string, fields?: table) → no results
 
 Logs message at debug level.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | message | string | yes | - | Log message text |
-| fields | table | no | nil | Key-value pairs to attach |
+| fields | table | no | omitted | Key-value pairs to attach |
 
 **fields table:**
 
 | Key | Type | Notes |
 |-----|------|-------|
-| (any string) | string\|integer\|number\|boolean\|table | Field value, tables converted to JSON |
+| (any string) | string\|integer\|number\|boolean\|table | Field value, tables converted to structured fields |
 
 **Returns:** Nothing
 
@@ -33,41 +33,41 @@ Logs message at debug level.
 - Automatically adds `pid` and `location` fields from context
 - Non-string keys in fields table are ignored
 
-### info(message: string, fields?: table) → nil
+### info(message: string, fields?: table) → no results
 
 Logs message at info level.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | message | string | yes | - | Log message text |
-| fields | table | no | nil | Key-value pairs to attach |
+| fields | table | no | omitted | Key-value pairs to attach |
 
 **Returns:** Nothing
 
-### warn(message: string, fields?: table) → nil
+### warn(message: string, fields?: table) → no results
 
 Logs message at warn level.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | message | string | yes | - | Log message text |
-| fields | table | no | nil | Key-value pairs to attach |
+| fields | table | no | omitted | Key-value pairs to attach |
 
 **Returns:** Nothing
 
-### error(message: string, fields?: table) → nil
+### error(message: string, fields?: table) → no results
 
 Logs message at error level.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | message | string | yes | - | Log message text |
-| fields | table | no | nil | Key-value pairs to attach |
+| fields | table | no | omitted | Key-value pairs to attach |
 
 **Returns:** Nothing
 
 **Notes:**
-- If fields table contains `error` key, it's treated specially and formatted as error object
+- The `error` field uses error formatting for strings, numbers and Lua errors. Tables and booleans retain their structure and type. The input table remains unchanged.
 
 ### with(fields: table) → Logger
 

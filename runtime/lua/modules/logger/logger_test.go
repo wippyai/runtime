@@ -444,3 +444,26 @@ func TestChainedLoggers(t *testing.T) {
 		t.Errorf("expected 'method' field in output, got: %s", output)
 	}
 }
+
+func TestErrorLoggerRetainsStructuredAndBooleanErrorFields(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	core, output := observer.New(zap.DebugLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	require.NoError(t, l.DoString(`
+		local detail = {kind = "format", retryable = false}
+		local fields = {error = detail, component = "parser"}
+		logger:error("invalid row", fields)
+		assert(fields.error == detail)
+		logger:error("summary", {error = false})
+	`))
+	entries := output.All()
+	require.Len(t, entries, 2)
+	require.Equal(t, map[string]any{
+		"component": "parser",
+		"error":     map[string]any{"kind": "format", "retryable": false},
+	}, entries[0].ContextMap())
+	require.Equal(t, false, entries[1].ContextMap()["error"])
+}
