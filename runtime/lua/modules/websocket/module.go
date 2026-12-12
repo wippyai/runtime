@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/runtime"
@@ -353,17 +354,39 @@ func connClose(l *lua.LState) int {
 	}
 	code := 1000
 	reason := ""
-	if l.GetTop() >= 2 {
-		// Valid WebSocket close codes: 1000-1015, 3000-4999
-		if v, ok := safeInt(l.Get(2), 1000, 4999); ok {
-			code = v
+	if arg := l.Get(2); arg != lua.LNil {
+		v, ok := closeCode(arg)
+		// Only wire codes supported by the transport may be sent. Several
+		// exported status constants describe observed conditions only.
+		if !ok {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, "invalid websocket close code").WithKind(lua.Invalid).WithRetryable(false))
+			return 2
 		}
+		code = v
 	}
 	if l.GetTop() >= 3 {
 		reason = l.CheckString(3)
+		// Two bytes of the 125-byte control payload carry the status code.
+		if len(reason) > 123 || !utf8.ValidString(reason) {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, "websocket close reason must be valid UTF-8 of at most 123 bytes").WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
 	}
 
 	yield := AcquireWsCloseYield(conn.ID, code, reason, conn)
 	l.Push(yield)
 	return -1
+}
+
+func closeCode(arg lua.LValue) (int, bool) {
+	if arg.Type() != lua.LTNumber && arg.Type() != lua.LTInteger {
+		return 0, false
+	}
+	code, ok := safeInt(arg, 1000, 4999)
+	if !ok || lua.LNumber(code) != lua.LVAsNumber(arg) {
+		return 0, false
+	}
+	return code, code <= 1003 || (code >= 1007 && code <= 1014) || code >= 3000
 }
