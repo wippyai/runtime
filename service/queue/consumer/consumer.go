@@ -4,6 +4,7 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -20,21 +21,34 @@ import (
 
 // Consumer is a queue consumer service that processes messages by invoking functions
 type Consumer struct {
-	driver       queueapi.Driver
-	workerCtx    context.Context
-	funcReg      function.Registry
-	config       *consumerapi.Config
-	logger       *zap.Logger
-	tel          *telemetry
-	deliveries   chan *queueapi.Delivery
-	cancel       context.CancelFunc
-	workerCancel context.CancelFunc
-	statusChan   chan any
-	id           registry.ID
-	funcID       registry.ID
-	queueID      registry.ID
-	wg           sync.WaitGroup
-	stopOnce     sync.Once
+	mu      sync.Mutex
+	run     *consumerRun
+	driver  queueapi.Driver
+	funcReg function.Registry
+	config  *consumerapi.Config
+	logger  *zap.Logger
+	tel     *telemetry
+	id      registry.ID
+	funcID  registry.ID
+	queueID registry.ID
+}
+
+// Status closes on shutdown timeout too. Only done proves all workers exited.
+type consumerRun struct {
+	cancel     context.CancelFunc
+	status     chan any
+	statusOnce sync.Once
+	done       chan struct{}
+}
+
+func (r *consumerRun) closeStatus() { r.statusOnce.Do(func() { close(r.status) }) }
+
+// Publish completion atomically with respect to Start and Stop.
+func (c *Consumer) finish(run *consumerRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	run.closeStatus()
+	close(run.done)
 }
 
 // NewConsumer creates a new consumer instance
@@ -63,31 +77,51 @@ func NewConsumer(
 
 // Start starts the consumer and begins processing messages
 func (c *Consumer) Start(ctx context.Context) (<-chan any, error) {
-	c.statusChan = make(chan any, 1)
-	c.deliveries = make(chan *queueapi.Delivery, c.config.Prefetch)
+	c.mu.Lock()
+	if c.run != nil {
+		select {
+		case <-c.run.done:
+		default:
+			c.mu.Unlock()
+			return nil, errors.New("queue consumer already running or stopping")
+		}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	run := &consumerRun{cancel: cancel, status: make(chan any, 1), done: make(chan struct{})}
+	c.run = run
+	c.mu.Unlock()
 
-	// Create worker context
-	c.workerCtx, c.workerCancel = context.WithCancel(ctx)
-	if fc := ctxapi.FrameFromContext(c.workerCtx); fc != nil {
-		// Workers share c.workerCtx across goroutines, so freeze it once.
+	deliveries := make(chan *queueapi.Delivery, c.config.Prefetch)
+	if fc := ctxapi.FrameFromContext(runCtx); fc != nil {
 		fc.Seal()
 	}
-
-	// Attach to driver to receive deliveries
 	opts := c.config.ConsumerOptions
-	cancel, err := c.driver.Attach(ctx, c.queueID, &opts, c.deliveries)
+	detach, err := c.driver.Attach(runCtx, c.queueID, &opts, deliveries)
 	if err != nil {
-		c.workerCancel()
-		close(c.statusChan)
-		return c.statusChan, err
+		cancel()
+		c.finish(run)
+		return run.status, err
 	}
-	c.cancel = cancel
-
-	// Start worker goroutines
+	// A handler may ignore cancellation. Release the attachment independently
+	// and wait for its cleanup before allowing another run.
+	detached := make(chan struct{})
+	context.AfterFunc(runCtx, func() {
+		if detach != nil {
+			detach()
+		}
+		close(detached)
+	})
+	var workers sync.WaitGroup
 	for i := 0; i < c.config.Concurrency; i++ {
-		c.wg.Add(1)
-		go c.worker(c.workerCtx, i)
+		workers.Go(func() { c.worker(runCtx, i, deliveries) })
 	}
+	go func() {
+		workers.Wait()
+		cancel()
+		<-detached
+		c.logger.Info("consumer stopped", zap.String("id", c.id.String()))
+		c.finish(run)
+	}()
 
 	c.logger.Info("consumer started",
 		zap.String("id", c.id.String()),
@@ -95,52 +129,36 @@ func (c *Consumer) Start(ctx context.Context) (<-chan any, error) {
 		zap.String("func", c.funcID.String()),
 		zap.Int("concurrency", c.config.Concurrency))
 
-	return c.statusChan, nil
+	return run.status, nil
 }
 
-// Stop stops the consumer gracefully
+// Stop cancels intake and workers together. Concurrent callers share worker
+// completion but each bounds its own wait, including after an earlier timeout.
 func (c *Consumer) Stop(ctx context.Context) error {
-	var err error
-	c.stopOnce.Do(func() {
-		c.logger.Info("stopping consumer",
-			zap.String("id", c.id.String()),
-			zap.String("queue", c.queueID.String()),
-			zap.String("func", c.funcID.String()))
-
-		// Cancel driver attachment (stops new deliveries)
-		if c.cancel != nil {
-			c.cancel()
-		}
-
-		// Cancel worker contexts (stops workers immediately)
-		if c.workerCancel != nil {
-			c.workerCancel()
-		}
-
-		// Wait for workers to finish processing current messages
-		done := make(chan struct{})
-		go func() {
-			c.wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-			close(c.statusChan)
-			c.logger.Info("consumer stopped", zap.String("id", c.id.String()))
-			err = nil
-		case <-ctx.Done():
-			close(c.statusChan)
-			c.logger.Warn("consumer stop timed out", zap.String("id", c.id.String()))
-			err = ctx.Err()
-		}
-	})
-	return err
+	c.mu.Lock()
+	run := c.run
+	c.mu.Unlock()
+	if run == nil {
+		return nil
+	}
+	run.cancel()
+	select {
+	case <-run.done:
+		return nil
+	default:
+	}
+	select {
+	case <-run.done:
+		return nil
+	case <-ctx.Done():
+		run.closeStatus()
+		c.logger.Warn("consumer stop timed out", zap.String("id", c.id.String()))
+		return ctx.Err()
+	}
 }
 
 // worker processes messages from the delivery channel
-func (c *Consumer) worker(ctx context.Context, workerID int) {
-	defer c.wg.Done()
+func (c *Consumer) worker(ctx context.Context, workerID int, deliveries <-chan *queueapi.Delivery) {
 
 	c.logger.Debug("worker started",
 		zap.String("consumer", c.id.String()),
@@ -154,7 +172,7 @@ func (c *Consumer) worker(ctx context.Context, workerID int) {
 				zap.Int("worker_id", workerID))
 			return
 
-		case delivery, ok := <-c.deliveries:
+		case delivery, ok := <-deliveries:
 			if !ok {
 				c.logger.Debug("worker stopped (channel closed)",
 					zap.String("consumer", c.id.String()),
