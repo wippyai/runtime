@@ -140,6 +140,20 @@ func templateSetRender(l *lua.LState) int {
 
 	args := l.OptTable(3, lua.CreateTable(0, 0))
 
+	// Jet binds a map of named variables. An array at the root would
+	// otherwise be converted to an empty map and silently lose its values.
+	invalidKey := false
+	args.ForEach(func(key, _ lua.LValue) {
+		if _, ok := key.(lua.LString); !ok {
+			invalidKey = true
+		}
+	})
+	if invalidKey {
+		return pushError(l, lua.NewLuaError(l, "template data requires string keys at the top level").
+			WithKind(lua.Invalid).
+			WithRetryable(false))
+	}
+
 	result, renderErr := templates.RenderPayload(name, payload.NewPayload(args, payload.Lua))
 	if renderErr != nil {
 		if errors.Is(renderErr, servicetemplate.ErrTemplateNotFound) {

@@ -390,3 +390,21 @@ func TestTemplateRenderDependencyCycles(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateRenderRequiresNamedVariables(t *testing.T) {
+	set := createTestTemplateSet(t)
+	l := setupTestState(t, &mockResource{resValue: set})
+	defer l.Close()
+	require.NoError(t, l.DoString(`
+ local views = assert(templates.get("app:test_templates"))
+ for _,data in ipairs({{"a","b"},{[7]="x"},{[1]="x",siteName="Override"},{[false]="x"}}) do
+   local result,err=views:render("global",data)
+   assert(result==nil and err:kind()=="Invalid" and not err:retryable())
+ end
+ local result,err=views:render("list",{items={"a","b"}})
+ assert(err==nil and result=="Items: a, b")
+ assert(views:render("global",{})=="Site: Test Site, Version: 1.0")
+ assert(views:render("global")=="Site: Test Site, Version: 1.0")
+ assert(views:release())
+ `))
+}
