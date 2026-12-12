@@ -22,19 +22,19 @@ Writes strings to stdout without newline or separators.
 
 **Returns:**
 - Success: `true`
-- Error: `nil, error` - error is string
+- Error: `nil, error` - structured Lua error
 
-**Errors (strings):**
+**Errors:**
 - `"no terminal context"` - no terminal context available
 - IO write error message - write operation failed
 
 **Notes:**
 - Takes variable number of arguments
-- All arguments are converted to strings via `tostring()`
+- Pass strings or numbers. Convert other display values explicitly with `tostring()`.
 - No spaces or newlines are added between arguments
 - No newline at end
 
-### print(...: any) → boolean
+### print(...: any) → boolean, error
 
 Writes values to stdout with tabs between and newline at end.
 
@@ -42,11 +42,7 @@ Writes values to stdout with tabs between and newline at end.
 |-------|------|----------|---------|-------|
 | ... | any | no | - | Variable number of values to print |
 
-**Returns:** `true` (always, errors ignored)
-
-**Errors:**
-- Errors from terminal write are ignored
-- Returns `nil, error` only if no terminal context available
+**Returns:** `true` on success. A missing destination returns `nil, error` with kind UNAVAILABLE. A failed write returns `nil, error` with kind INTERNAL and stops output. Earlier bytes may already be visible.
 
 **Notes:**
 - Takes variable number of arguments
@@ -54,7 +50,7 @@ Writes values to stdout with tabs between and newline at end.
 - Arguments separated by tabs (`\t`)
 - Newline appended at end
 
-### eprint(...: any) → boolean
+### eprint(...: any) → boolean, error
 
 Writes values to stderr with tabs between and newline at end.
 
@@ -62,11 +58,7 @@ Writes values to stderr with tabs between and newline at end.
 |-------|------|----------|---------|-------|
 | ... | any | no | - | Variable number of values to print |
 
-**Returns:** `true` (always, errors ignored)
-
-**Errors:**
-- Errors from terminal write are ignored
-- Returns `nil, error` only if no terminal context available
+**Returns:** `true` on success. A missing destination returns `nil, error` with kind UNAVAILABLE. A failed write returns `nil, error` with kind INTERNAL and stops output. Earlier bytes may already be visible.
 
 **Notes:**
 - Takes variable number of arguments
@@ -84,9 +76,9 @@ Reads up to n bytes from stdin.
 
 **Returns:**
 - Success: `string` - bytes read (may be less than n)
-- Error: `nil, error` - error is string
+- Error: `nil, error` - structured Lua error
 
-**Errors (strings):**
+**Errors:**
 - `"no terminal context"` - no terminal context available
 - IO read error message - read operation failed (e.g., EOF)
 
@@ -101,9 +93,9 @@ Reads a line from stdin up to newline character.
 
 **Returns:**
 - Success: `string` - line without trailing newline/carriage return
-- Error: `nil, error` - error is string
+- Error: `nil, error` - structured Lua error
 
-**Errors (strings):**
+**Errors:**
 - `"no terminal context"` - no terminal context available
 - IO read error message - read operation failed
 
@@ -123,9 +115,9 @@ Enables or disables raw terminal mode.
 
 **Returns:**
 - Success: `true`
-- Error: `nil, error` - error is string
+- Error: `nil, error` - structured Lua error
 
-**Errors (strings):**
+**Errors:**
 - `"no terminal context"` - no terminal context available
 - `"raw terminal control unavailable"` - terminal host does not support raw mode
 - Terminal error message - raw mode operation failed
@@ -141,9 +133,9 @@ Flushes stdout if it supports flushing.
 
 **Returns:**
 - Success: `true`
-- Error: `nil, error` - error is string
+- Error: `nil, error` - structured Lua error
 
-**Errors (strings):**
+**Errors:**
 - `"no terminal context"` - no terminal context available
 - Sync error message - flush operation failed
 
