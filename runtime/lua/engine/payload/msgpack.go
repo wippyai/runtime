@@ -4,6 +4,7 @@ package payload
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"sync"
 
@@ -99,6 +100,10 @@ func (t *MsgPackToLua) Transcode(p payload.Payload) (payload.Payload, error) {
 	var goValue any
 	decoder := codec.NewDecoder(reader, getMsgpackHandle())
 	if err := decoder.Decode(&goValue); err != nil {
+		return nil, runtimelua.NewTranscodeError("failed to decode MsgPack", err)
+	}
+	if decoder.NumBytesRead() != len(data) {
+		err := errors.New("trailing data after MessagePack value")
 		return nil, runtimelua.NewTranscodeError("failed to decode MsgPack", err)
 	}
 

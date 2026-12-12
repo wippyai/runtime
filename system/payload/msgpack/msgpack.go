@@ -4,6 +4,7 @@ package msgpack
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"sync"
 
@@ -90,6 +91,10 @@ func (t *FromMsgPack) Transcode(p payload.Payload) (payload.Payload, error) {
 	var result any
 	decoder := codec.NewDecoder(reader, getHandle())
 	if err := decoder.Decode(&result); err != nil {
+		return nil, syspayload.NewUnmarshalError("MsgPack", err)
+	}
+	if decoder.NumBytesRead() != len(data) {
+		err := errors.New("trailing data after MessagePack value")
 		return nil, syspayload.NewUnmarshalError("MsgPack", err)
 	}
 
