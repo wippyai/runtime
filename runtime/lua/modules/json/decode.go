@@ -52,7 +52,7 @@ func decode(data []byte, null lua.LValue) (lua.LValue, error) {
 		return nil, err
 	}
 	// A decoder accepts a stream. The Lua API expects exactly one document.
-	if _, err = dec.ReadToken(); err != io.EOF {
+	if _, err = dec.ReadToken(); !errors.Is(err, io.EOF) {
 		if err == nil {
 			err = errors.New("json: unexpected value after document")
 		}
