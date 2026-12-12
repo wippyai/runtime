@@ -3,6 +3,8 @@
 package excel
 
 import (
+	"math"
+
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 	"github.com/xuri/excelize/v2"
@@ -115,12 +117,24 @@ func rowsRead(l *lua.LState) int {
 		return 2
 	}
 
-	n := l.OptInt(2, 1)
-	if n < 1 {
-		return invalidError(l, "batch size must be positive")
-	}
-	if n > maxReadBatch {
-		n = maxReadBatch
+	n := 1
+	if arg := l.Get(2); arg != lua.LNil {
+		switch v := arg.(type) {
+		case lua.LInteger:
+			n = int(min(max(v, 0), maxReadBatch))
+		case lua.LNumber:
+			f := float64(v)
+			if f > 0 && !math.IsInf(f, 0) && math.Trunc(f) == f {
+				n = int(min(f, maxReadBatch))
+			} else {
+				n = 0
+			}
+		default:
+			n = 0
+		}
+		if n == 0 {
+			return invalidError(l, "batch size must be a positive integer")
+		}
 	}
 
 	ctx := l.Context()

@@ -1104,3 +1104,41 @@ func TestWriteAndReadBack(t *testing.T) {
 	`)
 	assert.NoError(t, err)
 }
+
+func TestRowsRejectsInvalidCountsWithoutAdvancing(t *testing.T) {
+	l := setupTestVM(t)
+	defer l.Close()
+	require.NoError(t, l.DoString(`
+		local wb = assert(excel.new())
+		assert(wb:set_cell_value("Sheet1", "A1", "first") == nil)
+		local cursor = assert(wb:rows("Sheet1"))
+		for _, n in ipairs({1.5, 10000.5, math.huge, -math.huge, 0/0, "2", true}) do
+			local batch, err = cursor:read(n)
+			assert(batch == nil and err and err:kind() == errors.INVALID, "bad count accepted: "..tostring(n))
+			assert(err:retryable() == false)
+		end
+		local batch = assert(cursor:read(2.0))
+		assert(#batch == 1 and batch[1][1] == "first")
+		local last, err = cursor:read(1.5)
+		assert(last == nil and err == nil, "EOF precedes argument validation")
+		assert(cursor:close() == nil)
+		assert(wb:close() == nil)
+	`))
+}
+
+func TestRowsCapsLargeCountsBeforeConversion(t *testing.T) {
+	l := setupTestVM(t)
+	defer l.Close()
+	require.NoError(t, l.DoString(`
+		local wb = assert(excel.new())
+		assert(wb:set_cell_value("Sheet1", "A10001", "tail") == nil)
+		for _, n in ipairs({10001, 1e30}) do
+			local cursor = assert(wb:rows("Sheet1"))
+			assert(#assert(cursor:read(n)) == 10000)
+			local tail = assert(cursor:read(nil))
+			assert(#tail == 1 and tail[1][1] == "tail")
+			assert(cursor:close() == nil)
+		end
+		assert(wb:close() == nil)
+	`))
+}
