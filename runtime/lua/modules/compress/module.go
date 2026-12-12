@@ -99,34 +99,38 @@ func internalError(l *lua.LState, goErr error, context string) int {
 	return 2
 }
 
-func getLevel(l *lua.LState, defaultVal, minVal, maxVal int) int {
-	level := defaultVal
-	if l.GetTop() >= 2 && l.Get(2).Type() == lua.LTTable {
-		opts := l.ToTable(2)
-		lv := opts.RawGetString("level")
-		if lv.Type() == lua.LTNumber || lv.Type() == lua.LTInteger {
-			level = int(lua.LVAsNumber(lv))
-			if level < minVal || level > maxVal {
-				return -1
-			}
-		}
+// integerOption applies defaults only to absent options. Reject an invalid
+// explicit limit instead of silently decoding with a larger default budget.
+func integerOption(l *lua.LState, key string, fallback, min, max int64) (int64, bool) {
+	if l.GetTop() < 2 || l.Get(2).Type() == lua.LTNil {
+		return fallback, true
 	}
-	return level
+	if l.Get(2).Type() != lua.LTTable {
+		return 0, false
+	}
+	v := l.ToTable(2).RawGetString(key)
+	switch v.Type() {
+	case lua.LTNil:
+		return fallback, true
+	case lua.LTInteger, lua.LTNumber:
+		n := lua.LVAsNumber(v)
+		i := int64(n)
+		return i, lua.LNumber(i) == n && i >= min && i <= max
+	default:
+		return 0, false
+	}
 }
 
-func getMaxSize(l *lua.LState) int64 {
-	maxSize := int64(defaultMaxSize)
-	if l.GetTop() >= 2 && l.Get(2).Type() == lua.LTTable {
-		opts := l.ToTable(2)
-		lv := opts.RawGetString("max_size")
-		if lv.Type() == lua.LTNumber || lv.Type() == lua.LTInteger {
-			v := int64(lua.LVAsNumber(lv))
-			if v > 0 && v <= absoluteMaxSize {
-				maxSize = v
-			}
-		}
+func getMaxSize(l *lua.LState) (int64, bool) {
+	return integerOption(l, "max_size", defaultMaxSize, 1, absoluteMaxSize)
+}
+
+func getLevel(l *lua.LState, defaultVal, minVal, maxVal int) int {
+	level, ok := integerOption(l, "level", int64(defaultVal), int64(minVal), int64(maxVal))
+	if !ok {
+		return -1
 	}
-	return maxSize
+	return int(level)
 }
 
 // getDict reads opts.dict. Returns (nil, false) when absent, (bytes, false) when
@@ -207,7 +211,10 @@ func gzipDecode(l *lua.LState) int {
 		return invalidInputError(l, "input data cannot be empty")
 	}
 
-	maxSize := getMaxSize(l)
+	maxSize, ok := getMaxSize(l)
+	if !ok {
+		return invalidInputError(l, "max_size must be an integer between 1 and 1073741824")
+	}
 
 	reader, err := gzip.NewReader(bytes.NewReader([]byte(data)))
 	if err != nil {
@@ -270,7 +277,10 @@ func deflateDecode(l *lua.LState) int {
 		return invalidInputError(l, "input data cannot be empty")
 	}
 
-	maxSize := getMaxSize(l)
+	maxSize, ok := getMaxSize(l)
+	if !ok {
+		return invalidInputError(l, "max_size must be an integer between 1 and 1073741824")
+	}
 
 	reader := flate.NewReader(bytes.NewReader([]byte(data)))
 	defer func() { _ = reader.Close() }()
@@ -330,7 +340,10 @@ func zlibDecode(l *lua.LState) int {
 		return invalidInputError(l, "input data cannot be empty")
 	}
 
-	maxSize := getMaxSize(l)
+	maxSize, ok := getMaxSize(l)
+	if !ok {
+		return invalidInputError(l, "max_size must be an integer between 1 and 1073741824")
+	}
 
 	reader, err := zlib.NewReader(bytes.NewReader([]byte(data)))
 	if err != nil {
@@ -390,7 +403,10 @@ func brotliDecode(l *lua.LState) int {
 		return invalidInputError(l, "input data cannot be empty")
 	}
 
-	maxSize := getMaxSize(l)
+	maxSize, ok := getMaxSize(l)
+	if !ok {
+		return invalidInputError(l, "max_size must be an integer between 1 and 1073741824")
+	}
 
 	reader := brotli.NewReader(bytes.NewReader([]byte(data)))
 	decompressed, err := limitedReadAll(reader, maxSize)
@@ -401,6 +417,20 @@ func brotliDecode(l *lua.LState) int {
 	l.Push(lua.LString(decompressed))
 	l.Push(lua.LNil)
 	return 2
+}
+
+func zstdLevel(level int) zstd.EncoderLevel {
+	switch {
+	case level <= 3:
+		return zstd.SpeedFastest
+	case level <= 6:
+		return zstd.SpeedDefault
+	case level <= 9:
+		return zstd.SpeedBetterCompression
+	default:
+		return zstd.SpeedBestCompression
+	}
+
 }
 
 func zstdEncode(l *lua.LState) int {
@@ -418,17 +448,7 @@ func zstdEncode(l *lua.LState) int {
 		return invalidInputError(l, "zstd level must be between 1 and 22")
 	}
 
-	var encoderLevel zstd.EncoderLevel
-	switch {
-	case level <= 3:
-		encoderLevel = zstd.SpeedFastest
-	case level <= 6:
-		encoderLevel = zstd.SpeedDefault
-	case level <= 9:
-		encoderLevel = zstd.SpeedBetterCompression
-	default:
-		encoderLevel = zstd.SpeedBestCompression
-	}
+	encoderLevel := zstdLevel(level)
 
 	dict, invalidDict := getDict(l)
 	if invalidDict {
@@ -470,7 +490,10 @@ func zstdDecode(l *lua.LState) int {
 		return invalidInputError(l, "input data cannot be empty")
 	}
 
-	maxSize := getMaxSize(l)
+	maxSize, ok := getMaxSize(l)
+	if !ok {
+		return invalidInputError(l, "max_size must be an integer between 1 and 1073741824")
+	}
 
 	dict, invalidDict := getDict(l)
 	if invalidDict {
@@ -529,47 +552,26 @@ func zstdTrainDict(l *lua.LState) int {
 		return invalidInputError(l, "at least one sample must be 8 bytes or longer")
 	}
 
+	size, ok := integerOption(l, "size", zstdDictDefaultSize, zstdDictMinSize, zstdDictMaxSize)
+	if !ok {
+		return invalidInputError(l, "dict size must be an integer between 256 and 1048576")
+	}
+	id, ok := integerOption(l, "id", 0, 0, 0xFFFFFFFF)
+	if !ok {
+		return invalidInputError(l, "dict id must fit in uint32")
+	}
+	level, ok := integerOption(l, "level", 0, minLevel, zstdMaxLevel)
+	if !ok {
+		return invalidInputError(l, "level must be an integer between 1 and 22")
+	}
 	opts := dict.Options{
-		MaxDictSize:    zstdDictDefaultSize,
+		MaxDictSize:    int(size),
+		ZstdDictID:     uint32(id),
 		HashBytes:      zstdDictHashBytes,
 		ZstdDictCompat: true,
 	}
-
-	if l.GetTop() >= 2 && l.Get(2).Type() == lua.LTTable {
-		t := l.ToTable(2)
-
-		if v := t.RawGetString("size"); v.Type() == lua.LTNumber || v.Type() == lua.LTInteger {
-			n := int(lua.LVAsNumber(v))
-			if n < zstdDictMinSize || n > zstdDictMaxSize {
-				return invalidInputError(l, "dict size must be between 256 and 1048576")
-			}
-			opts.MaxDictSize = n
-		}
-
-		if v := t.RawGetString("id"); v.Type() == lua.LTNumber || v.Type() == lua.LTInteger {
-			n := int64(lua.LVAsNumber(v))
-			if n < 0 || n > 0xFFFFFFFF {
-				return invalidInputError(l, "dict id must fit in uint32")
-			}
-			opts.ZstdDictID = uint32(n)
-		}
-
-		if v := t.RawGetString("level"); v.Type() == lua.LTNumber || v.Type() == lua.LTInteger {
-			n := int(lua.LVAsNumber(v))
-			if n < minLevel || n > zstdMaxLevel {
-				return invalidInputError(l, "level must be between 1 and 22")
-			}
-			switch {
-			case n <= 3:
-				opts.ZstdLevel = zstd.SpeedFastest
-			case n <= 6:
-				opts.ZstdLevel = zstd.SpeedDefault
-			case n <= 9:
-				opts.ZstdLevel = zstd.SpeedBetterCompression
-			default:
-				opts.ZstdLevel = zstd.SpeedBestCompression
-			}
-		}
+	if level != 0 {
+		opts.ZstdLevel = zstdLevel(int(level))
 	}
 
 	out, err := dict.BuildZstdDict(input, opts)

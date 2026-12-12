@@ -1152,3 +1152,51 @@ func TestLoadReuse(t *testing.T) {
 		t.Error("module table should be reused across states")
 	}
 }
+
+func TestCodecIntegerOptions(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	lua.OpenErrors(l)
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+ local function invalid(value, err)
+   assert(value == nil and err and err:kind() == errors.INVALID and err:retryable() == false)
+ end
+ for _,name in ipairs({"gzip","deflate","zlib","brotli","zstd"}) do
+   local codec = compress[name]
+   local bytes = assert(codec.encode("abc"))
+   assert(codec.decode(bytes, {max_size=3}) == "abc")
+   assert(codec.decode(bytes, {max_size=1073741824}) == "abc")
+   assert(codec.decode(bytes, {}) == "abc")
+   local value, err = codec.decode(bytes, {max_size=2})
+   assert(value == nil and err)
+   for _,n in ipairs({0,-1,3.5,"2",false,1073741825}) do
+     invalid(codec.decode(bytes, {max_size=n}))
+   end
+   for _,n in ipairs({1.5,"1",false}) do
+     invalid(codec.encode("abc", {level=n}))
+   end
+   invalid(codec.encode("abc", true))
+   invalid(codec.decode(bytes, true))
+ end
+ `); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDictionaryIntegerOptions(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	lua.OpenErrors(l)
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+ for _,opts in ipairs({{size=256.5},{id=1.5},{level=1.5},{id="1"},{size=false},{level=true},true}) do
+   local d,err=compress.zstd.train_dict({"abcdefgh"},opts)
+   assert(d==nil and err and err:kind()==errors.INVALID)
+ end
+ `); err != nil {
+		t.Fatal(err)
+	}
+}
