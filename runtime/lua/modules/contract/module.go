@@ -473,10 +473,8 @@ func contractOpen(l *lua.LState) int {
 	var scope attrs.Bag
 	hasScope := queryArgs != nil || wrapper.values != nil
 
-	scopeIndex := 3
-	if l.GetTop() >= 2 && l.Get(2).Type() == lua.LTNil {
-		scopeIndex = 2
-	}
+	// The receiver occupies slot 1 even when slot 2 is a nil binding ID.
+	const scopeIndex = 3
 	if l.GetTop() >= scopeIndex && l.Get(scopeIndex).Type() == lua.LTTable {
 		hasScope = true
 	}
