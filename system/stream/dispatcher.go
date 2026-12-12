@@ -38,8 +38,6 @@ type Entry struct {
 	reader    io.Reader
 	writer    io.Writer
 	seeker    io.Seeker
-	flusher   Flusher
-	stater    Stater
 	closeErr  error
 	size      int64
 	caps      Capabilities
@@ -118,12 +116,6 @@ func InsertWithSize(table *resource.Table, stream io.Closer, size int64) uint64 
 	if sk, ok := stream.(io.Seeker); ok {
 		entry.seeker = sk
 		entry.caps.Seekable = true
-	}
-	if fl, ok := stream.(Flusher); ok {
-		entry.flusher = fl
-	}
-	if st, ok := stream.(Stater); ok {
-		entry.stater = st
 	}
 
 	return uint64(table.Insert(TypeStream, entry))
@@ -235,11 +227,12 @@ func Flush(table *resource.Table, id uint64) error {
 	if err != nil {
 		return err
 	}
-	if entry.flusher == nil {
+	flusher, ok := entry.closer.(Flusher)
+	if !ok {
 		return nil
 	}
 
-	return entry.flusher.Flush()
+	return flusher.Flush()
 }
 
 // Stat returns information about the stream.
@@ -252,8 +245,10 @@ func Stat(table *resource.Table, id uint64) (size int64, position int64, caps Ca
 	size = entry.size
 	position = int64(-1)
 
-	if size < 0 && entry.stater != nil {
-		size, _ = entry.stater.Stat()
+	if size < 0 {
+		if stater, ok := entry.closer.(Stater); ok {
+			size, _ = stater.Stat()
+		}
 	}
 
 	if entry.seeker != nil {
