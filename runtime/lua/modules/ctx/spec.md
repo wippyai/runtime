@@ -31,15 +31,15 @@ Retrieves a single value from the execution context by key.
 | no context available | errors.INTERNAL | no |
 
 **Notes:**
-- Values can be any Lua type: string, number, boolean, table (map or array)
-- Tables are recursively converted from Go types
+- Check the returned value against the application contract before using it.
+- Maps and arrays are recursively copied into Lua tables. Signed int and int64 values retain integer precision.
 - Context values are read-only; use this to access values passed from parent processes or functions
 
 ### all() → table, error
 
 Retrieves all context values as a table.
 
-**Returns:** Table with all context key-value pairs, or empty table if no values exist. Always returns `table, nil` (no errors).
+**Returns:** Table with all context key-value pairs, or empty table if no values exist. A missing execution context returns `nil, errors.INTERNAL`.
 
 **Notes:**
 - Returns empty table `{}` when no context values are set

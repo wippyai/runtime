@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/compiler/check/tests/testutil"
 	ctxapi "github.com/wippyai/runtime/api/context"
 )
 
@@ -276,5 +277,73 @@ func TestNoValues(t *testing.T) {
 	`)
 	if err != nil {
 		t.Errorf("test failed: %v", err)
+	}
+}
+
+func TestContextIntegerPrecisionAndDetachedTables(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	const id int64 = 9007199254740993
+	l.SetContext(setupContextWithValues(map[string]any{
+		"id": id, "meta": map[string]any{"sequence": []any{id}, "active": false},
+	}))
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+ local values, err = ctx.all()
+ assert(err == nil)
+ original = values.meta.sequence[1]
+ values.meta.sequence[1] = 0
+ values.meta.active = true
+ local meta, read_err = ctx.get("meta")
+ assert(read_err == nil and meta.active == false)
+ fresh = meta.sequence[1]
+ direct = ctx.get("id")
+ `); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"direct", "original", "fresh"} {
+		if v := l.GetGlobal(key); v != lua.LInteger(id) {
+			t.Errorf("%s = %v (%T), want exact integer %d", key, v, v, id)
+		}
+	}
+}
+
+func TestMissingExecutionContext(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(nil)
+	for name, op := range map[string]lua.LGoFunc{"get": get, "all": all} {
+		l.SetTop(0)
+		if name == "get" {
+			l.Push(lua.LString("trace"))
+		}
+		n := op(l)
+		e, ok := l.Get(-1).(*lua.Error)
+		if n != 2 || l.Get(-2) != lua.LNil || !ok || e.Kind() != lua.Internal {
+			t.Errorf("%s should return nil, Internal, got %v %v", name, l.Get(-2), l.Get(-1))
+		}
+	}
+}
+
+func TestContextAccessTypes(t *testing.T) {
+	opts := []testutil.Option{testutil.WithStdlib(), testutil.WithManifest("ctx", ModuleTypes())}
+	for _, tc := range []struct {
+		source  string
+		invalid bool
+	}{
+		{`local v, err = ctx.get("key")`, false},
+		{`local v, err = ctx.get({})`, true},
+		{`local values, err = ctx.all()
+ if err then return end
+ local v = values["key"]`, false},
+		{`local values, err = ctx.all()
+ if err then return end
+ local v: string = values`, true},
+	} {
+		r := testutil.Check("local ctx = require('ctx')\n"+tc.source, opts...)
+		if r.HasError() != tc.invalid {
+			t.Errorf("unexpected type check for %s: %v", tc.source, r.Errors)
+		}
 	}
 }

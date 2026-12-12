@@ -115,9 +115,9 @@ func toLuaValue(l *lua.LState, val any) lua.LValue {
 	case string:
 		return lua.LString(v)
 	case int:
-		return lua.LNumber(v)
+		return lua.LInteger(v)
 	case int64:
-		return lua.LNumber(v)
+		return lua.LInteger(v)
 	case float64:
 		return lua.LNumber(v)
 	case bool:
