@@ -190,26 +190,23 @@ func TestAcquireSortedLabelKeys(t *testing.T) {
 	})
 }
 
-func TestAcquireLabelVals(t *testing.T) {
-	t.Run("nil keys", func(t *testing.T) {
-		result := acquireLabelVals(api.Labels{"a": "1"}, nil)
-		assert.Nil(t, result)
-	})
-
-	t.Run("empty keys", func(t *testing.T) {
-		keys := []string{}
-		result := acquireLabelVals(api.Labels{"a": "1"}, &keys)
-		assert.Nil(t, result)
-	})
-
-	t.Run("values in order", func(t *testing.T) {
-		labels := api.Labels{"a": "val_a", "b": "val_b"}
-		keys := []string{"a", "b"}
-		result := acquireLabelVals(labels, &keys)
-		require.NotNil(t, result)
-		assert.Equal(t, []string{"val_a", "val_b"}, *result)
-		releaseLabelValsSlice(result)
-	})
+func TestEncodedLabelBoundaries(t *testing.T) {
+	require.Empty(t, encodeLabels(nil, nil))
+	seen := make(map[string]bool)
+	for _, labels := range []api.Labels{
+		{"a": "", "b": "v"},
+		{"a": "b", "v": ""},
+		{"a": "one,two", "b": "three"},
+		{"a": "one", "b": "two,three"},
+		{"a": strings.Repeat("x", 128)},
+		{strings.Repeat("x", 128): "a"},
+	} {
+		names := acquireSortedLabelKeys(labels)
+		key := encodeLabels(*names, labels)
+		releaseLabelSlice(names)
+		require.False(t, seen[key], "label sets must have distinct keys")
+		seen[key] = true
+	}
 }
 
 func TestReleaseLabelSlice(t *testing.T) {

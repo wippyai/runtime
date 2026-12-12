@@ -3,6 +3,7 @@
 package prometheus
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
 	"net/http"
@@ -25,13 +26,6 @@ var (
 			return &s
 		},
 	}
-	// Pool for label value slices
-	labelValsPool = sync.Pool{
-		New: func() any {
-			s := make([]string, 0, 4)
-			return &s
-		},
-	}
 	// Pool for strings.Builder used in metricKey
 	builderPool = sync.Pool{
 		New: func() any {
@@ -41,6 +35,11 @@ var (
 )
 
 const defaultMaxCardinality = 1024
+
+type seriesKey struct {
+	name   string
+	labels string
+}
 
 type seriesEntry struct {
 	kind      api.MetricType
@@ -55,7 +54,7 @@ type Exporter struct {
 	counters       map[string]*prometheus.CounterVec
 	gauges         map[string]*prometheus.GaugeVec
 	histograms     map[string]*prometheus.HistogramVec
-	series         *lru.Cache[string, *seriesEntry]
+	series         *lru.Cache[seriesKey, *seriesEntry]
 	maxCardinality int
 	mu             sync.Mutex
 }
@@ -79,9 +78,9 @@ func NewExporterWithConfig(cfg ExporterConfig) *Exporter {
 		histograms:     make(map[string]*prometheus.HistogramVec),
 		maxCardinality: cfg.MaxCardinality,
 	}
-	e.series = lru.New[string, *seriesEntry](
+	e.series = lru.New[seriesKey, *seriesEntry](
 		lru.WithCapacity(cfg.MaxCardinality),
-		lru.WithOnEvict(func(_ string, entry *seriesEntry) {
+		lru.WithOnEvict(func(_ seriesKey, entry *seriesEntry) {
 			if entry != nil && entry.deleteFn != nil {
 				entry.deleteFn(entry.labelVals...)
 			}
@@ -113,17 +112,11 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 	}
 	labelNamesPtr := acquireSortedLabelKeys(labels)
 	defer releaseLabelSlice(labelNamesPtr)
-	labelValsPtr := acquireLabelVals(labels, labelNamesPtr)
-	defer releaseLabelValsSlice(labelValsPtr)
-	var names, vals []string
+	var names []string
 	if labelNamesPtr != nil {
 		names = *labelNamesPtr
 	}
-	if labelValsPtr != nil {
-		vals = *labelValsPtr
-	}
-	key := buildMetricKey(name, names)
-	sig := buildSeriesSignature(key, vals)
+	sig := seriesKey{name: name, labels: encodeLabels(names, labels)}
 
 	// Keep vector updates and eviction together. A rejected observation must
 	// never evict a valid series or leave an unregistered vector in the cache.
@@ -140,7 +133,12 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 			return errors.New("invalid UTF-8 in metric label value")
 		}
 	}
-	entry := &seriesEntry{kind: typ}
+	key := buildMetricKey(name, names)
+	vals := make([]string, len(names))
+	for i, name := range names {
+		vals[i] = labels[name]
+	}
+	entry := &seriesEntry{kind: typ, labelVals: vals}
 	switch typ {
 	case api.TypeCounter:
 		c := e.counters[key]
@@ -192,7 +190,6 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 	default:
 		return errors.New("unsupported metric type")
 	}
-	entry.labelVals = append([]string(nil), vals...)
 	if err := e.series.Set(sig, entry); err != nil {
 		entry.deleteFn(entry.labelVals...)
 		return err
@@ -227,35 +224,14 @@ func acquireSortedLabelKeys(labels api.Labels) *[]string {
 	return keys
 }
 
-func acquireLabelVals(labels api.Labels, keys *[]string) *[]string {
-	if keys == nil || len(*keys) == 0 {
-		return nil
-	}
-	vals := labelValsPool.Get().(*[]string)
-	*vals = (*vals)[:0]
-	for _, k := range *keys {
-		*vals = append(*vals, labels[k])
-	}
-	return vals
-}
-
 func releaseLabelSlice(s *[]string) {
 	if s == nil {
 		return
 	}
 	if cap(*s) <= 8 {
+		clear(*s)
 		*s = (*s)[:0]
 		labelKeysPool.Put(s)
-	}
-}
-
-func releaseLabelValsSlice(s *[]string) {
-	if s == nil {
-		return
-	}
-	if cap(*s) <= 8 {
-		*s = (*s)[:0]
-		labelValsPool.Put(s)
 	}
 }
 
@@ -291,21 +267,22 @@ func buildMetricKey(name string, labelNames []string) string {
 	return key
 }
 
-func buildSeriesSignature(metricKey string, labelVals []string) string {
-	if len(labelVals) == 0 {
-		return metricKey
+// Length prefixes distinguish every name/value pair, including empty strings
+// and labels containing separators. The usual short labels need one byte each.
+func encodeLabels(names []string, labels api.Labels) string {
+	var b strings.Builder
+	size := 0
+	for _, name := range names {
+		size += len(name) + len(labels[name]) + 2
 	}
-	b := builderPool.Get().(*strings.Builder)
-	b.Reset()
-	b.WriteString(metricKey)
-	b.WriteByte('|')
-	for i, v := range labelVals {
-		if i > 0 {
-			b.WriteByte(',')
+	b.Grow(size)
+	var prefix [binary.MaxVarintLen64]byte
+	for _, name := range names {
+		for _, part := range [...]string{name, labels[name]} {
+			n := binary.PutUvarint(prefix[:], uint64(len(part)))
+			b.Write(prefix[:n])
+			b.WriteString(part)
 		}
-		b.WriteString(escapeKeyPart(v))
 	}
-	sig := b.String()
-	builderPool.Put(b)
-	return sig
+	return b.String()
 }
