@@ -398,3 +398,49 @@ func TestEncodeNestedWithFieldOrder(t *testing.T) {
 		t.Errorf("encode nested with field_order test failed: %v", err)
 	}
 }
+
+func TestEncodeRejectsMixedTables(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	tbl, _ := Module.Build()
+	l.SetGlobal("yaml", tbl)
+	if err := l.DoString(`
+		for _, input in ipairs({
+			{1, 2, label = "red"},
+			{rows = {{1, 2, label = "red"}}},
+			{1, [0] = "zero"},
+			{1, [1.5] = "fraction"},
+			{1, [true] = "flag"},
+			{1, ["1"] = "text"}
+		}) do
+			local out, err = yaml.encode(input)
+			assert(out == nil and err ~= nil, "lost a mapping key")
+			out, err = yaml.encode(input, {sort_unordered = true})
+			assert(out == nil and err ~= nil, "lost a mapping key during formatting")
+		end
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEncodeSharedAndSparseTables(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	tbl, _ := Module.Build()
+	l.SetGlobal("yaml", tbl)
+	if err := l.DoString(`
+		local items = {[1]="first", [3]="last", label="removed"}
+		items.label = nil
+		local out, err = yaml.encode({a=items, b=items})
+		assert(not err)
+		local value, decodeErr = yaml.decode(out)
+		assert(not decodeErr and value.a[1]=="first" and value.b[3]=="last")
+		local cycle = {}
+		cycle.self = cycle
+		cycle.data = {1, label="red"}
+		local text, mixedErr = yaml.encode(cycle)
+		assert(text == nil and mixedErr ~= nil)
+	`); err != nil {
+		t.Fatal(err)
+	}
+}

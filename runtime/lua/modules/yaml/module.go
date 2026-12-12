@@ -54,6 +54,10 @@ func encodeFunc(l *lua.LState) int {
 		extractOptions(optionsTable, &options)
 	}
 
+	if hasMixedTable(luaVal.(*lua.LTable), make(map[*lua.LTable]bool)) {
+		return invalidError(l, "cannot encode a table mixing sequence indices and mapping keys")
+	}
+
 	goVal := value.ToGoAny(luaVal)
 
 	if len(options.FieldOrder) > 0 || options.SortUnordered {
@@ -81,6 +85,36 @@ func encodeFunc(l *lua.LState) int {
 
 	l.Push(lua.LNil)
 	return 2
+}
+
+// ToGoAny converts a table with positive array indices to a slice, which
+// would silently omit every other key. Check nested values before conversion.
+func hasMixedTable(t *lua.LTable, seen map[*lua.LTable]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	maxIndex := t.MaxN()
+	mixed := false
+	t.ForEach(func(key, item lua.LValue) {
+		if mixed {
+			return
+		}
+		if maxIndex > 0 {
+			switch k := key.(type) {
+			case lua.LInteger:
+				mixed = k < 1 || k > lua.LInteger(maxIndex)
+			case lua.LNumber:
+				mixed = k < 1 || k > lua.LNumber(maxIndex) || k != lua.LNumber(int(k))
+			default:
+				mixed = true
+			}
+		}
+		if child, ok := item.(*lua.LTable); ok && !mixed {
+			mixed = hasMixedTable(child, seen)
+		}
+	})
+	return mixed
 }
 
 func extractOptions(table *lua.LTable, options *Options) {
