@@ -153,9 +153,9 @@ func ModuleTypes() *io.Manifest {
 		Field("SATURDAY", typ.Number).
 		Field("utc", locationType).
 		Field("localtz", locationType).
-		Field("sleep", typ.Func().Param("d", typ.Any).Build()).
+		Field("sleep", typ.Func().Param("d", typ.Any).Returns(typ.Nil, typ.NewOptional(typ.LuaError)).Build()).
 		Field("timer", typ.Func().Param("d", typ.Any).Returns(timerType, typ.NewOptional(typ.LuaError)).Build()).
-		Field("after", typ.Func().Param("d", typ.Any).Returns(channelType).Build()).
+		Field("after", typ.Func().Param("d", typ.Any).Returns(channelType, typ.NewOptional(typ.LuaError)).Build()).
 		Field("ticker", typ.Func().Param("d", typ.Any).Returns(tickerType, typ.NewOptional(typ.LuaError)).Build()).
 		Field("now", typ.Func().Returns(timeType).Build()).
 		Field("date", typ.Func().Param("year", typ.Number).Param("month", typ.Number).Param("day", typ.Number).Param("hour", typ.Number).Param("min", typ.Number).Param("sec", typ.Number).Param("nsec", typ.Number).OptParam("loc", locationType).Returns(timeType).Build()).
