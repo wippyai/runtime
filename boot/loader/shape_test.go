@@ -10,6 +10,8 @@ import (
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/boot/loader/interpolate"
+	syspayload "github.com/wippyai/runtime/system/payload"
+	jsoncodec "github.com/wippyai/runtime/system/payload/json"
 )
 
 func TestSingleAndBatchPayloadParity(t *testing.T) {
@@ -55,8 +57,59 @@ func TestSingleEntryExplicitDataPreservesNestedFields(t *testing.T) {
 
 func TestIncompleteSingleEntry(t *testing.T) {
 	suite := NewTestSuite()
+	ldr := NewLoader(suite.transcoder, nil, interpolate.NewEntryInterpolator(suite.transcoder))
 	for _, field := range []string{"name: hello", "kind: function.lua"} {
-		_, err := ExtractDependenciesToEntries(payload.NewPayload([]byte("namespace: app\n"+field), payload.YAML), suite.transcoder)
+		doc := []byte("namespace: app\n" + field)
+		files := fstest.MapFS{
+			"_index.yaml": {Data: doc},
+			"asset.yaml":  {Data: doc},
+		}
+		_, err := ldr.LoadFile(ctxapi.NewRootContext(), files, "_index.yaml")
 		require.Error(t, err)
+		entries, err := ldr.LoadFile(ctxapi.NewRootContext(), files, "asset.yaml")
+		require.NoError(t, err)
+		require.Empty(t, entries)
 	}
+}
+
+func TestEmptyBatchWithName(t *testing.T) {
+	suite := NewTestSuite()
+	ldr := NewLoader(suite.transcoder, nil, interpolate.NewEntryInterpolator(suite.transcoder))
+	files := fstest.MapFS{"_index.yaml": {Data: []byte("namespace: app\nname: bundle\nentries: []")}}
+	entries, err := ldr.LoadFS(ctxapi.NewRootContext(), files)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestExplicitSingleEntryPayloadShapes(t *testing.T) {
+	suite := NewTestSuite()
+	for _, format := range []payload.Format{payload.JSON, payload.YAML} {
+		for _, data := range []string{`"hello"`, `["alpha","beta"]`, `17`, `true`, `null`, `{}`, `{"name":"nested"}`} {
+			single := `{"namespace":"demo","name":"record","kind":"registry.entry","data":` + data + `}`
+			batch := `{"namespace":"demo","entries":[{"name":"record","kind":"registry.entry","data":` + data + `}]}`
+			extract := func(t *testing.T, document string) any {
+				t.Helper()
+				entries, err := ExtractDependenciesToEntries(payload.NewPayload([]byte(document), format), suite.transcoder)
+				require.NoError(t, err, "%s", document)
+				require.Len(t, entries, 1)
+				if entries[0].Data == nil {
+					return nil
+				}
+				return entries[0].Data.Data()
+			}
+			t.Run(format+"/"+data, func(t *testing.T) {
+				require.Equal(t, extract(t, batch), extract(t, single))
+			})
+		}
+	}
+}
+
+func TestSingleEntryWithOnlyUnmarshaler(t *testing.T) {
+	transcoder := syspayload.NewTranscoder()
+	transcoder.RegisterUnmarshaler(payload.JSON, &jsoncodec.ToGolang{})
+	doc := `{"namespace":"app","kind":"registry.entry","name":"hello","data":"world"}`
+	entries, err := ExtractDependenciesToEntries(payload.NewPayload(doc, payload.JSON), transcoder)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "world", entries[0].Data.Data())
 }

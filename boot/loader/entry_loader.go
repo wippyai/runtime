@@ -63,7 +63,7 @@ type Export struct {
 // metadata that can be applied to all entries in a file.
 type FileContent struct {
 	Meta       attrs.Bag        `json:"meta,omitempty" yaml:"meta,omitempty"`
-	Data       map[string]any   `json:"data,omitempty" yaml:"data,omitempty"`
+	Data       map[string]any   `json:",inline"`
 	Version    string           `json:"version,omitempty" yaml:"version,omitempty"`
 	Namespace  string           `json:"namespace"`
 	Name       string           `json:"name,omitempty" yaml:"name,omitempty"`
@@ -87,20 +87,31 @@ func NewEntryProcessor(transcoder payload.Transcoder) *EntryProcessor {
 
 // ExtractDependenciesToEntries extracts and processes dependencies to registry entries
 func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p payload.Payload) ([]registry.Entry, error) {
-	raw, err := ep.entryFileCandidate(p)
-	if err != nil {
-		return nil, NewUnmarshalContentError(err)
-	}
-	if raw == nil {
+	return ep.extractEntries(ctx, p, false)
+}
+
+func (ep *EntryProcessor) extractEntries(ctx context.Context, p payload.Payload, strictSingle bool) ([]registry.Entry, error) {
+	raw, candidateErr := ep.entryFileCandidate(p)
+	if candidateErr == nil && raw == nil {
 		return []registry.Entry{}, nil
 	}
 
-	content, err := ep.unmarshalContent(p)
-	if err != nil {
-		return nil, NewUnmarshalContentError(err)
+	var content FileContent
+	if candidateErr != nil {
+		// Preserve support for codecs that can only unmarshal a typed manifest.
+		if err := ep.transcoder.Unmarshal(p, &content); err != nil {
+			return nil, NewUnmarshalContentError(err)
+		}
+		raw = map[string]any{"data": ep.extractCustomFields(content.Data)}
+	} else {
+		var err error
+		content, err = ep.unmarshalHeaders(p)
+		if err != nil {
+			return nil, NewUnmarshalContentError(err)
+		}
 	}
 
-	if err := ep.validator.ValidateFileContent(content); err != nil {
+	if err := ep.validator.ValidateFileContent(&content); err != nil {
 		// Skip files silently if they don't have required headers
 		var skipErr SkipFileError
 		if errors.As(err, &skipErr) {
@@ -112,14 +123,17 @@ func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p pa
 	entries := make([]registry.Entry, 0)
 
 	// Process batch entries
-	batchEntries, err := ep.processBatchEntries(ctx, content)
+	batchEntries, err := ep.processBatchEntries(ctx, &content)
 	if err != nil {
 		return nil, err
 	}
 	entries = append(entries, batchEntries...)
 
 	// Process single entry if applicable
-	singleEntry, err := ep.processSingleEntry(ctx, content, raw)
+	if (!strictSingle || content.RawEntries != nil) && (content.Name == "" || content.Kind == "") {
+		return entries, nil
+	}
+	singleEntry, err := ep.processSingleEntry(ctx, &content, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -135,12 +149,15 @@ func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p pa
 // should reach the strict FileContent unmarshal; arrays/scalars and ordinary
 // objects without a namespace are not registry entry files.
 func (ep *EntryProcessor) entryFileCandidate(p payload.Payload) (map[string]any, error) {
+	var value any
 	decoded, err := ep.transcoder.Transcode(p, payload.Golang)
-	if err != nil {
+	if err == nil {
+		value = decoded.Data()
+	} else if err := ep.transcoder.Unmarshal(p, &value); err != nil {
 		return nil, err
 	}
 
-	obj, ok := decoded.Data().(map[string]any)
+	obj, ok := value.(map[string]any)
 	if !ok {
 		return nil, nil
 	}
@@ -151,13 +168,22 @@ func (ep *EntryProcessor) entryFileCandidate(p payload.Payload) (map[string]any,
 	return obj, nil
 }
 
-// unmarshalContent unmarshals the payload into FileContent
-func (ep *EntryProcessor) unmarshalContent(p payload.Payload) (*FileContent, error) {
-	var content FileContent
-	if err := ep.transcoder.Unmarshal(p, &content); err != nil {
-		return nil, NewUnmarshalContentError(err)
+// Decode the structural fields independently of the application-defined payload.
+// Single entries accept the same scalar, list and object payloads as batch entries.
+func (ep *EntryProcessor) unmarshalHeaders(p payload.Payload) (FileContent, error) {
+	var header struct {
+		Meta       attrs.Bag        `json:"meta" yaml:"meta"`
+		Data       map[string]any   `json:"-" yaml:"-"`
+		Version    string           `json:"version" yaml:"version"`
+		Namespace  string           `json:"namespace" yaml:"namespace"`
+		Name       string           `json:"name" yaml:"name"`
+		Kind       string           `json:"kind" yaml:"kind"`
+		RawEntries []map[string]any `json:"entries" yaml:"entries"`
 	}
-	return &content, nil
+	if err := ep.transcoder.Unmarshal(p, &header); err != nil {
+		return FileContent{}, err
+	}
+	return FileContent(header), nil
 }
 
 // processBatchEntries processes the entries array from the file content

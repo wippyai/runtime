@@ -115,7 +115,7 @@ func (l *Loader) processFile(ctx context.Context, fSys iofs.FS, p *FilePayload) 
 	}
 
 	// Extract entries
-	newEntries, err := processor.ExtractDependenciesToEntries(ctx, interpolated)
+	newEntries, err := processor.extractEntries(ctx, interpolated, isStrictManifestSource(p.Source()))
 	if err != nil {
 		return nil, NewExtractEntriesError(err)
 	}
