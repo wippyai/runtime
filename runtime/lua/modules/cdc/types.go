@@ -77,14 +77,14 @@ func init() {
 	if manifest := engine.ChannelModuleTypes(); manifest != nil {
 		if t, ok := manifest.LookupType("Channel"); ok {
 			if gen, ok := t.(*typ.Generic); ok {
-				cdcChannelType = typ.Instantiate(gen, changeType)
+				cdcChannelType = typ.Instantiate(gen, typ.NewUnion(changeType, typ.LuaError))
 			}
 		}
 	}
 
 	cdcStreamType = typ.NewInterface("cdc.Stream", []typ.Method{
-		{Name: "channel", Type: typ.Func().Param("self", typ.Self).Returns(cdcChannelType).Build()},
-		{Name: "receive", Type: typ.Func().Param("self", typ.Self).Returns(cdcChannelType).Build()},
+		{Name: "channel", Type: typ.Func().Param("self", typ.Self).Returns(cdcChannelType, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "receive", Type: typ.Func().Param("self", typ.Self).Returns(cdcChannelType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "close", Type: typ.Func().Param("self", typ.Self).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "release", Type: typ.Func().Param("self", typ.Self).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	})
