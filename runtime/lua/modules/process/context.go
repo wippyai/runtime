@@ -579,6 +579,24 @@ func spawnerExec(l *lua.LState) int {
 		return 0
 	}
 
+	if hostID == "" {
+		l.RaiseError("host ID required")
+		return 0
+	}
+	// ExecCmd carries positional input and context only. Reject launch settings
+	// that would otherwise disappear when switching from spawn to exec.
+	switch {
+	case spawner.name != "":
+		l.RaiseError("exec does not support with_name")
+		return 0
+	case len(spawner.messages) > 0:
+		l.RaiseError("exec does not support with_message")
+		return 0
+	case len(spawner.options) > 0:
+		l.RaiseError("exec does not support nonempty with_options")
+		return 0
+	}
+
 	ctx := l.Context()
 	self, ok := runtime.GetFramePID(ctx)
 	if !ok {
