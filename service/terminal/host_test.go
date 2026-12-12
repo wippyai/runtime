@@ -362,17 +362,38 @@ func TestHost_Send_ShuttingDown(t *testing.T) {
 	require.ErrorIs(t, err, ErrHostShuttingDown)
 }
 
+type terminationProbe struct {
+	drainingProcess
+	closed chan struct{}
+}
+
+func (p *terminationProbe) Close() { close(p.closed) }
+
+func TestHost_TerminateWithoutScheduler(t *testing.T) {
+	h := NewHost(registry.NewID("test", "host1"), &terminalapi.HostConfig{}, nil, &mockFactory{}, nil, nil)
+	require.ErrorIs(t, h.Terminate(context.Background(), pid.PID{}), ErrHostNotRunning)
+}
+
 func TestHost_Terminate(t *testing.T) {
-	id := registry.ID{NS: "test", Name: "host1"}
-	cfg := &terminalapi.HostConfig{}
-	factory := &mockFactory{}
-	logCtrl := logs.NewConfigurator(nil, zap.NewNop())
-	log := zap.NewNop()
-
-	h := NewHost(id, cfg, nil, factory, logCtrl, log)
-
-	err := h.Terminate(context.Background(), pid.PID{})
+	scheduler := actor.NewScheduler(&mockCommandRegistry{}, actor.WithWorkers(1))
+	h := NewHost(registry.NewID("test", "host1"), &terminalapi.HostConfig{}, scheduler, &mockFactory{}, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := h.Start(ctx)
 	require.NoError(t, err)
+	defer func() { cancel(); _ = h.Stop(context.Background()) }()
+	target := pid.PID{Node: "test-node", Host: "test:host1", UniqID: "terminal-child"}
+	target = target.Precomputed()
+	proc := &terminationProbe{drainingProcess: drainingProcess{cancelled: make(chan struct{})}, closed: make(chan struct{})}
+	_, err = scheduler.Submit(ctx, target, proc, "", nil)
+	require.NoError(t, err)
+	require.NoError(t, h.Terminate(ctx, target))
+	select {
+	case <-proc.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("terminal process still running after termination request")
+	}
+	require.ErrorIs(t, h.Terminate(ctx, target), process.ErrProcessNotFound)
 }
 
 func TestHost_PreparePID_WithOptions(t *testing.T) {
