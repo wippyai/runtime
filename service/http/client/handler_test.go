@@ -807,7 +807,7 @@ func TestDispatcher_RequestBatchConcurrent(t *testing.T) {
 			require.Equal(t, gohttp.StatusOK, response.StatusCode)
 		}
 	case <-ctx.Done():
-		t.Fatalf("batch did not complete; %d requests reached the server: %v", arrivals.Load(), ctx.Err())
+		t.Fatalf("batch did not complete after %d arrivals (%v)", arrivals.Load(), ctx.Err())
 	}
 }
 
