@@ -57,3 +57,22 @@ func TestVersionCursorEscapesKeyThatLooksLikeToken(t *testing.T) {
 	require.Equal(t, key, *k)
 	require.Nil(t, v)
 }
+
+func TestVersionListingAcceptsSavedLiteralKey(t *testing.T) {
+	const key = "wippy-s3-v1:YQ.Yg"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("key-marker") != key || q.Has("version-id-marker") {
+			t.Errorf("saved literal key changed in request: %v", q)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		io.WriteString(w, "<ListVersionsResult/>")
+	}))
+	defer server.Close()
+
+	s := newErrorTestStorage(t, server.URL, server.Client())
+	_, err := s.ListObjects(context.Background(), &cloudstorage.ListObjectsOptions{
+		IncludeVersions: true, ContinuationToken: key,
+	})
+	require.NoError(t, err)
+}

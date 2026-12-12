@@ -128,7 +128,9 @@ func (s *Storage) listObjectsV2(ctx context.Context, opts *cloudstorage.ListObje
 
 // Version listings can stop between versions of the same key. Preserve both
 // S3 markers in one opaque token while accepting legacy key-only cursors.
-const versionCursorPrefix = "wippy-s3-v1:"
+// A leading "../" is outside the S3 object-key namespace. A saved raw key
+// from an older runtime can therefore never be mistaken for an encoded pair.
+const versionCursorPrefix = "../wippy-s3-v1:"
 
 func versionCursor(key, version string) string {
 	if version == "" && !strings.HasPrefix(key, versionCursorPrefix) {
