@@ -430,7 +430,6 @@ func zstdLevel(level int) zstd.EncoderLevel {
 	default:
 		return zstd.SpeedBestCompression
 	}
-
 }
 
 func zstdEncode(l *lua.LState) int {
