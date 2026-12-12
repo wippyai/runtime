@@ -779,6 +779,9 @@ func (s *Source) runSnapshot(ctx context.Context, stream sqlapi.SnapshotStream, 
 	defer func() { _ = stream.Close() }()
 
 	watermark := stream.Watermark()
+	// Every snapshot batch shares the watermark as its transaction. Keep a
+	// position across batch and table boundaries, including filtered rows.
+	var snapshotPosition uint64
 	for {
 		select {
 		case <-ctx.Done():
@@ -798,17 +801,18 @@ func (s *Source) runSnapshot(ctx context.Context, stream sqlapi.SnapshotStream, 
 					sub.closeWithError(err)
 					return
 				}
-				change.Cursor = snapshotCursor(watermark, batch.Transaction, i)
+				position := uint64(i)
 				if batch.Snapshot {
+					position = snapshotPosition
+					snapshotPosition++
 					change.Op = "snapshot"
-				}
-				if batch.Snapshot {
 					if !sub.matchesSnapshot(change) {
 						continue
 					}
 				} else if !sub.matches(change) {
 					continue
 				}
+				change.Cursor = snapshotCursor(watermark, batch.Transaction, position)
 				sub.send(change, config.EstimateChangeBytes(change))
 				if sub.isClosed() {
 					return
@@ -818,7 +822,7 @@ func (s *Source) runSnapshot(ctx context.Context, stream sqlapi.SnapshotStream, 
 	}
 }
 
-func snapshotCursor(watermark, transaction string, index int) string {
+func snapshotCursor(watermark, transaction string, index uint64) string {
 	parts := make([]string, 0, 3)
 	if watermark != "" {
 		parts = append(parts, watermark)
@@ -826,7 +830,7 @@ func snapshotCursor(watermark, transaction string, index int) string {
 	if transaction != "" {
 		parts = append(parts, transaction)
 	}
-	parts = append(parts, strconv.Itoa(index))
+	parts = append(parts, strconv.FormatUint(index, 10))
 	return strings.Join(parts, "/")
 }
 
