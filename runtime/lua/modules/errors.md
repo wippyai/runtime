@@ -2,7 +2,7 @@
 
 # Errors Specification
 
-Structured error handling for Lua modules using gopher-lua's `lua.Error` type.
+Lua modules use the Wippy Go Lua package and its `lua.Error` type.
 
 ## Error Kind Constants
 
@@ -24,25 +24,27 @@ Use `errors.*` constants instead of hardcoded strings for kind comparison:
 
 ## Error Methods
 
-All errors returned by modules have these methods:
+Use these getters on structured errors. Supply metadata at construction time.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `err:kind()` | `string` | Error category (use constants for comparison) |
-| `err:retryable()` | `boolean` | Whether operation can be retried |
+| `err:retryable()` | `boolean` or `nil` | Retry advice, or nil when unspecified |
 | `err:message()` | `string` | Error message |
 | `err:details()` | `table\|nil` | Additional structured data |
-| `err:stack()` | `string` | Lua stack trace |
-| `tostring(err)` | `string` | Full error string representation |
+| `err:stack()` | `string` | Formatted diagnostic stack with wrapping context |
+| `tostring(err)` | `string` | Message text |
 
 ## Creating Errors in Lua
 
 ```lua
 -- Create new error
-local err = errors.new("something failed")
-    :kind(errors.INVALID)
-    :retryable(false)
-    :details({ field = "name", reason = "too short" })
+local err = errors.new({
+    message = "something failed",
+    kind = errors.INVALID,
+    retryable = false,
+    details = {field = "name", reason = "too short"}
+})
 
 -- Wrap existing error with context
 local wrapped = errors.wrap(err, "validation failed")
@@ -107,7 +109,7 @@ end
 
 ## Return Convention
 
-Modules return errors as second value:
+For an operation whose contract returns a result and an error, check the second value before using the first.
 
 ```lua
 local result, err = module.operation(args)
@@ -120,27 +122,20 @@ end
 
 ## Retryable Errors
 
-Check `retryable()` before retry logic:
+Use explicit comparisons to preserve all three states.
 
 ```lua
-local result, err = http.get(url)
-if err and err:retryable() then
-    -- safe to retry
-    time.sleep(1000)
-    result, err = http.get(url)
+local advice = err:retryable()
+if advice == false then
+    return nil, err
+elseif advice == nil then
+    -- This caller has no fallback policy for unspecified advice.
+    return nil, err
 end
+-- The operation is a retry candidate. Check the caller's policy next.
 ```
 
-Typically retryable:
-- `errors.TIMEOUT`
-- `errors.UNAVAILABLE`
-- `errors.RATE_LIMITED`
-
-Typically not retryable:
-- `errors.INVALID`
-- `errors.NOT_FOUND`
-- `errors.PERMISSION_DENIED`
-- `errors.ALREADY_EXISTS`
+An error kind alone cannot establish retryability. Before another attempt, check cancellation, the remaining deadline, the attempt limit and whether repeating the operation is safe. A timed-out write may have succeeded. Reconcile its outcome or rely on a documented idempotency guarantee before resending it.
 
 ## Error Details
 
@@ -161,7 +156,7 @@ end
 
 Required imports:
 ```go
-import lua "github.com/yuin/gopher-lua"
+import lua "github.com/wippyai/go-lua"
 ```
 
 Available Go constants:
