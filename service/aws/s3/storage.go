@@ -4,6 +4,7 @@ package s3
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -125,6 +126,34 @@ func (s *Storage) listObjectsV2(ctx context.Context, opts *cloudstorage.ListObje
 	return result, nil
 }
 
+// Version listings can stop between versions of the same key. Preserve both
+// S3 markers in one opaque token while accepting legacy key-only cursors.
+const versionCursorPrefix = "wippy-s3-v1:"
+
+func versionCursor(key, version string) string {
+	if version == "" && !strings.HasPrefix(key, versionCursorPrefix) {
+		return key
+	}
+	enc := base64.RawURLEncoding
+	return versionCursorPrefix + enc.EncodeToString([]byte(key)) + "." + enc.EncodeToString([]byte(version))
+}
+
+func versionMarkers(token string) (*string, *string) {
+	if body, ok := strings.CutPrefix(token, versionCursorPrefix); ok {
+		if k, v, ok := strings.Cut(body, "."); ok {
+			key, kerr := base64.RawURLEncoding.DecodeString(k)
+			version, verr := base64.RawURLEncoding.DecodeString(v)
+			if kerr == nil && verr == nil && len(key) > 0 {
+				if len(version) == 0 {
+					return aws.String(string(key)), nil
+				}
+				return aws.String(string(key)), aws.String(string(version))
+			}
+		}
+	}
+	return aws.String(token), nil
+}
+
 func (s *Storage) listObjectVersions(ctx context.Context, opts *cloudstorage.ListObjectsOptions) (*cloudstorage.ListObjectsResult, error) {
 	input := &s3.ListObjectVersionsInput{
 		Bucket: aws.String(s.bucket),
@@ -138,7 +167,7 @@ func (s *Storage) listObjectVersions(ctx context.Context, opts *cloudstorage.Lis
 			input.MaxKeys = aws.Int32(int32(opts.MaxKeys))
 		}
 		if opts.ContinuationToken != "" {
-			input.KeyMarker = aws.String(opts.ContinuationToken)
+			input.KeyMarker, input.VersionIdMarker = versionMarkers(opts.ContinuationToken)
 		}
 	}
 
@@ -149,7 +178,7 @@ func (s *Storage) listObjectVersions(ctx context.Context, opts *cloudstorage.Lis
 
 	result := &cloudstorage.ListObjectsResult{
 		IsTruncated:           aws.ToBool(output.IsTruncated),
-		NextContinuationToken: aws.ToString(output.NextKeyMarker),
+		NextContinuationToken: versionCursor(aws.ToString(output.NextKeyMarker), aws.ToString(output.NextVersionIdMarker)),
 		Objects:               make([]cloudstorage.ObjectMetadata, 0, len(output.Versions)),
 	}
 
