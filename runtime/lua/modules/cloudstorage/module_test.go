@@ -1297,3 +1297,19 @@ func TestMultipartRejectsNonArrayEntries(t *testing.T) {
 		assertInvalidLuaResult(t, l, tc.call(l))
 	}
 }
+
+func TestMultipartCreationRejectsUploadConditions(t *testing.T) {
+	for _, field := range []string{"if_match", "if_none_match", "only_if_absent"} {
+		l, storage := newStorageCallState(t)
+		opts := l.CreateTable(0, 1)
+		if field == "only_if_absent" {
+			opts.RawSetString(field, lua.LTrue)
+		} else {
+			opts.RawSetString(field, lua.LString("*"))
+		}
+		l.Push(storage)
+		l.Push(lua.LString("object"))
+		l.Push(opts)
+		assertInvalidLuaResult(t, l, storageCreateMultipartUpload(l))
+	}
+}

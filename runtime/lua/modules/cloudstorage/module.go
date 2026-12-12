@@ -638,6 +638,10 @@ func storageCreateMultipartUpload(l *lua.LState) int {
 
 	if l.Get(3) != lua.LNil {
 		optsTable := l.CheckTable(3)
+		if optsTable.RawGetString("if_match") != lua.LNil || optsTable.RawGetString("if_none_match") != lua.LNil || optsTable.RawGetString("only_if_absent") != lua.LNil {
+			ReleaseCreateMultipartUploadYield(yield)
+			return pushInvalid(l, "multipart creation does not support conditional writes")
+		}
 		mo := &csapi.CreateMultipartUploadOptions{}
 
 		if v := optsTable.RawGetString("content_type"); v != lua.LNil {
