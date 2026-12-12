@@ -125,7 +125,7 @@ func channelSelectFunc(l *lua.LState) int {
 	for _, caseOp := range selectOp.Cases {
 		var canExecute bool
 		if caseOp.Kind == SendOp {
-			canExecute = caseOp.Channel.CanSend()
+			canExecute = caseOp.Channel.CanSend() || caseOp.Channel.IsClosed()
 		} else {
 			canExecute = caseOp.Channel.CanReceive()
 			if !canExecute {
@@ -174,15 +174,17 @@ func channelSelectFunc(l *lua.LState) int {
 	nNext := acquireResult()
 	nNext.Yields = true
 
+	// Readiness was checked before registering any waiter. Enqueue
+	// directly so two directions on one channel cannot pair with each
+	// other inside this select.
 	for _, caseOp := range selectOp.Cases {
 		var m *ChannelResult
 		if caseOp.Kind == SendOp {
-			m = caseOp.Channel.Send(l, caseOp.Value, selectOp)
+			m = caseOp.Channel.blockSender(l, caseOp.Value, selectOp)
 		} else {
-			m = caseOp.Channel.Receive(l, selectOp)
+			m = caseOp.Channel.blockReceiver(l, selectOp)
 		}
 		nNext.Block = append(nNext.Block, m.Block...)
-		nNext.Release = append(nNext.Release, m.Release...)
 		ReleaseResult(m)
 	}
 
