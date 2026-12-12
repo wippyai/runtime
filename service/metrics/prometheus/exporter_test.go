@@ -338,3 +338,16 @@ func TestSeriesIdentityPreservesLabelBoundaries(t *testing.T) {
 	require.Len(t, got[0].Metric, 1)
 	require.Equal(t, "one", got[0].Metric[0].Label[0].GetValue())
 }
+
+func TestRecordAfterCloseKeepsLastObservation(t *testing.T) {
+	e := NewExporter()
+	require.NoError(t, e.Record("jobs_total", api.TypeCounter, 2, nil))
+	require.NoError(t, e.Close())
+	require.NoError(t, e.Close())
+	require.Error(t, e.Record("jobs_total", api.TypeCounter, 5, nil))
+	require.Error(t, e.Record("other_total", api.TypeCounter, 1, nil))
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	require.Equal(t, 2.0, families[0].Metric[0].GetCounter().GetValue())
+}

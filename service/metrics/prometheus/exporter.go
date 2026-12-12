@@ -43,6 +43,9 @@ var (
 const defaultMaxCardinality = 1024
 
 type seriesEntry struct {
+	kind      api.MetricType
+	observe   func(float64)
+	setGauge  func(float64)
 	deleteFn  func(lvs ...string) bool
 	labelVals []string
 }
@@ -91,14 +94,22 @@ func (e *Exporter) Name() string {
 	return "prometheus"
 }
 
+// record updates the child retained by its vector until this series is evicted.
+func (s *seriesEntry) record(kind api.MetricType, value float64) error {
+	if kind == api.TypeGauge && s.setGauge != nil {
+		s.setGauge(value)
+		return nil
+	}
+	if kind != s.kind {
+		return errors.New("metric type conflicts with registered series")
+	}
+	s.observe(value)
+	return nil
+}
+
 func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels api.Labels) error {
 	if typ == api.TypeCounter && (value < 0 || math.IsNaN(value) || math.IsInf(value, 0)) {
 		return errors.New("counter delta must be finite and nonnegative")
-	}
-	for _, v := range labels {
-		if !utf8.ValidString(v) {
-			return errors.New("invalid UTF-8 in metric label value")
-		}
 	}
 	labelNamesPtr := acquireSortedLabelKeys(labels)
 	defer releaseLabelSlice(labelNamesPtr)
@@ -118,7 +129,18 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 	// never evict a valid series or leave an unregistered vector in the cache.
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var remove func(...string) bool
+	if e.series == nil {
+		return lru.ErrCacheClosed
+	}
+	if entry, ok := e.series.Get(sig); ok {
+		return entry.record(typ, value)
+	}
+	for _, v := range labels {
+		if !utf8.ValidString(v) {
+			return errors.New("invalid UTF-8 in metric label value")
+		}
+	}
+	entry := &seriesEntry{kind: typ}
 	switch typ {
 	case api.TypeCounter:
 		c := e.counters[key]
@@ -133,8 +155,8 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 		if err != nil {
 			return err
 		}
-		metric.Add(value)
-		remove = c.DeleteLabelValues
+		entry.observe = metric.Add
+		entry.deleteFn = c.DeleteLabelValues
 	case api.TypeGauge, api.TypeGaugeAdd:
 		g := e.gauges[key]
 		if g == nil {
@@ -148,12 +170,10 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 		if err != nil {
 			return err
 		}
-		if typ == api.TypeGaugeAdd {
-			metric.Add(value)
-		} else {
-			metric.Set(value)
-		}
-		remove = g.DeleteLabelValues
+		entry.kind = api.TypeGaugeAdd
+		entry.observe = metric.Add
+		entry.setGauge = metric.Set
+		entry.deleteFn = g.DeleteLabelValues
 	case api.TypeHistogram:
 		h := e.histograms[key]
 		if h == nil {
@@ -167,15 +187,17 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 		if err != nil {
 			return err
 		}
-		metric.Observe(value)
-		remove = h.DeleteLabelValues
+		entry.observe = metric.Observe
+		entry.deleteFn = h.DeleteLabelValues
 	default:
 		return errors.New("unsupported metric type")
 	}
-	if _, ok := e.series.Get(sig); !ok {
-		return e.series.Set(sig, &seriesEntry{deleteFn: remove, labelVals: append([]string(nil), vals...)})
+	entry.labelVals = append([]string(nil), vals...)
+	if err := e.series.Set(sig, entry); err != nil {
+		entry.deleteFn(entry.labelVals...)
+		return err
 	}
-	return nil
+	return entry.record(typ, value)
 }
 
 func (e *Exporter) Handler() http.Handler {
@@ -183,8 +205,11 @@ func (e *Exporter) Handler() http.Handler {
 }
 
 func (e *Exporter) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.series != nil {
 		e.series.Close()
+		e.series = nil
 	}
 	return nil
 }
