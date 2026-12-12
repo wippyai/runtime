@@ -341,3 +341,71 @@ func TestCounterSpecialValues(t *testing.T) {
 		require.NoError(t, e.Close())
 	}
 }
+
+func TestRejectedRecordDoesNotRefreshSeries(t *testing.T) {
+	e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 2})
+	t.Cleanup(func() { _ = e.Close() })
+	record := func(label string, kind api.MetricType) error {
+		return e.Record("jobs_total", kind, 1, api.Labels{"queue": label})
+	}
+	require.NoError(t, record("old", api.TypeCounter))
+	require.NoError(t, record("recent", api.TypeCounter))
+	require.Error(t, record("old", api.TypeGauge))
+	require.NoError(t, record("new", api.TypeCounter))
+
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	var present []string
+	for _, metric := range families[0].Metric {
+		present = append(present, metric.GetLabel()[0].GetValue())
+	}
+	require.ElementsMatch(t, []string{"recent", "new"}, present)
+}
+
+func TestHistogramReservedLabelDoesNotRegisterFamily(t *testing.T) {
+	e := NewExporter()
+	t.Cleanup(func() { _ = e.Close() })
+	require.Error(t, e.Record("latency_seconds", api.TypeHistogram, 1, api.Labels{"le": "1"}))
+	require.NoError(t, e.Record("latency_seconds", api.TypeHistogram, 2, api.Labels{"route": "home"}))
+	require.NoError(t, e.Record("queue_size", api.TypeGauge, 3, api.Labels{"le": "1"}))
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 2)
+}
+
+func TestHistogramSampleNameConflictKeepsScrapeValid(t *testing.T) {
+	for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+		for _, histogramFirst := range []bool{true, false} {
+			firstName, secondName := "request_duration", "request_duration"+suffix
+			firstKind, secondKind := api.TypeHistogram, api.TypeGauge
+			if !histogramFirst {
+				firstName, secondName = secondName, firstName
+				firstKind, secondKind = secondKind, firstKind
+			}
+			t.Run(firstName+"_then_"+secondName, func(t *testing.T) {
+				e := NewExporter()
+				t.Cleanup(func() { _ = e.Close() })
+				require.NoError(t, e.Record(firstName, firstKind, 1, nil))
+				recordErr := e.Record(secondName, secondKind, 1, nil)
+				families, scrapeErr := e.registry.Gather()
+				require.NoError(t, scrapeErr)
+				require.Error(t, recordErr)
+				require.Len(t, families, 1)
+				require.Equal(t, firstName, families[0].GetName())
+			})
+		}
+	}
+}
+
+func TestIndependentMetricNamesWithHistogramSuffixes(t *testing.T) {
+	e := NewExporter()
+	t.Cleanup(func() { _ = e.Close() })
+	require.NoError(t, e.Record("jobs", api.TypeGauge, 1, nil))
+	require.NoError(t, e.Record("jobs_count", api.TypeCounter, 1, nil))
+	require.NoError(t, e.Record("jobs_sum", api.TypeHistogram, 1, nil))
+	require.NoError(t, e.Record("jobs_sum_extra", api.TypeGauge, 1, nil))
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 4)
+}

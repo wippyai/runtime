@@ -5,6 +5,7 @@ package prometheus
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -31,7 +32,7 @@ var (
 const defaultMaxCardinality = 1024
 
 type seriesKey struct {
-	name   string
+	family *metricFamily
 	labels string
 }
 
@@ -42,7 +43,6 @@ type metricFamily struct {
 }
 
 type seriesEntry struct {
-	family    *metricFamily
 	metric    prometheus.Metric
 	labelVals []string
 }
@@ -72,8 +72,8 @@ func NewExporterWithConfig(cfg ExporterConfig) *Exporter {
 	}
 	e.series = lru.New[seriesKey, *seriesEntry](
 		lru.WithCapacity(cfg.MaxCardinality),
-		lru.WithOnEvict(func(_ seriesKey, entry *seriesEntry) {
-			entry.family.vector.DeleteLabelValues(entry.labelVals...)
+		lru.WithOnEvict(func(key seriesKey, entry *seriesEntry) {
+			key.family.vector.DeleteLabelValues(entry.labelVals...)
 		}),
 	)
 	return e
@@ -84,10 +84,7 @@ func (e *Exporter) Name() string {
 }
 
 // record updates the child retained by its vector until this series is evicted.
-func (s *seriesEntry) record(kind api.MetricType, value float64) error {
-	if s.family.kind != familyKind(kind) {
-		return errors.New("metric type conflicts with registered series")
-	}
+func (s *seriesEntry) record(kind api.MetricType, value float64) {
 	switch kind {
 	case api.TypeCounter:
 		s.metric.(prometheus.Counter).Add(value)
@@ -98,7 +95,6 @@ func (s *seriesEntry) record(kind api.MetricType, value float64) error {
 	case api.TypeHistogram:
 		s.metric.(prometheus.Observer).Observe(value)
 	}
-	return nil
 }
 
 func familyKind(kind api.MetricType) api.MetricType {
@@ -110,13 +106,32 @@ func familyKind(kind api.MetricType) api.MetricType {
 
 // family runs under the exporter lock. Prometheus fixes the type and label
 // names of a metric family when its vector is first registered.
-func (e *Exporter) family(name string, kind api.MetricType, names []string) (*metricFamily, error) {
+func (e *Exporter) family(name string, kind api.MetricType, names []string, labels api.Labels) (*metricFamily, error) {
 	kind = familyKind(kind)
 	if f := e.families[name]; f != nil {
 		if f.kind != kind || !slices.Equal(f.names, names) {
 			return nil, errors.New("metric type or labels conflict with registered family")
 		}
 		return f, nil
+	}
+	// A histogram publishes three additional sample names. Registry.Register
+	// accepts those collisions and Gather then fails the scrape.
+	for _, suffix := range [...]string{"_bucket", "_sum", "_count"} {
+		if base, ok := strings.CutSuffix(name, suffix); ok {
+			if owner := e.families[base]; owner != nil && owner.kind == api.TypeHistogram {
+				return nil, fmt.Errorf("metric %q conflicts with histogram %q", name, base)
+			}
+		}
+		if kind == api.TypeHistogram && e.families[name+suffix] != nil {
+			return nil, fmt.Errorf("histogram %q conflicts with metric %q", name, name+suffix)
+		}
+	}
+	// A bad first observation must not register a family. The vector validates
+	// subsequent label values when creating or looking up a child.
+	for _, v := range labels {
+		if !utf8.ValidString(v) {
+			return nil, errors.New("invalid UTF-8 in metric label value")
+		}
 	}
 	f := &metricFamily{kind: kind, names: slices.Clone(names)}
 	switch kind {
@@ -125,6 +140,11 @@ func (e *Exporter) family(name string, kind api.MetricType, names []string) (*me
 	case api.TypeGauge:
 		f.vector = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, f.names).MetricVec
 	case api.TypeHistogram:
+		// Prometheus adds le to each bucket and panics on a duplicate when
+		// the first child of the histogram vector is constructed.
+		if _, exists := labels["le"]; exists {
+			return nil, errors.New("le is a reserved histogram label")
+		}
 		f.vector = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: name, Buckets: prometheus.DefBuckets}, f.names).MetricVec
 	default:
 		return nil, errors.New("unsupported metric type")
@@ -141,7 +161,7 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 		return errors.New("counter cannot decrease in value")
 	}
 	var names []string
-	sig := seriesKey{name: name}
+	var sig seriesKey
 	if len(labels) != 0 {
 		labelNamesPtr := acquireSortedLabelKeys(labels)
 		defer releaseLabelSlice(labelNamesPtr)
@@ -156,17 +176,15 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 	if e.series == nil {
 		return lru.ErrCacheClosed
 	}
-	if entry, ok := e.series.Get(sig); ok {
-		return entry.record(typ, value)
-	}
-	for _, v := range labels {
-		if !utf8.ValidString(v) {
-			return errors.New("invalid UTF-8 in metric label value")
-		}
-	}
-	family, err := e.family(name, typ, names)
+	// Lookup refreshes eviction order. Resolve the family before touching the series.
+	family, err := e.family(name, typ, names, labels)
 	if err != nil {
 		return err
+	}
+	sig.family = family
+	if entry, ok := e.series.Get(sig); ok {
+		entry.record(typ, value)
+		return nil
 	}
 	vals := make([]string, len(names))
 	for i, name := range names {
@@ -176,12 +194,13 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 	if err != nil {
 		return err
 	}
-	entry := &seriesEntry{family: family, metric: metric, labelVals: vals}
+	entry := &seriesEntry{metric: metric, labelVals: vals}
 	if err := e.series.Set(sig, entry); err != nil {
 		family.vector.DeleteLabelValues(vals...)
 		return err
 	}
-	return entry.record(typ, value)
+	entry.record(typ, value)
+	return nil
 }
 
 func (e *Exporter) Handler() http.Handler {
