@@ -29,6 +29,24 @@ func TestOutdated_SetGetOptionsRoundTrip(t *testing.T) {
 		if opts.trap_links ~= false then error("trap_links should default to false") end
 		local bad = process.set_options({ upgradable = "nope" })
 		if bad then error("expected non-boolean upgradable to be rejected") end
+		for _, update in ipairs({
+			{ trap_links = true, upgradable = "no" },
+			{ trap_links = "yes", upgradable = false },
+			{ upgradable = false, unknown = true },
+			{ [1] = true },
+		}) do
+			local accepted, failure = process.set_options(update)
+			assert(accepted == false and failure, "invalid update accepted")
+			local after = process.get_options()
+			assert(after.upgradable and not after.trap_links, "rejected update changed process state")
+		end
+		assert(process.set_options({trap_links = true}))
+		assert(process.set_options({}))
+		local partial = process.get_options()
+		assert(partial.upgradable and partial.trap_links)
+		assert(process.set_options({trap_links = false, upgradable = false}))
+		local final = process.get_options()
+		assert(not final.upgradable and not final.trap_links)
 		return true
 	`
 

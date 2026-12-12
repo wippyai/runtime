@@ -15,6 +15,7 @@ import (
 	"github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/runtime"
 	secapi "github.com/wippyai/runtime/api/security"
+	ttyapi "github.com/wippyai/runtime/api/tty"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 	"github.com/wippyai/runtime/runtime/security"
 )
@@ -82,6 +83,13 @@ func parseSpawnerOptions(l *lua.LState, idx int) attrs.Bag {
 		if !ok {
 			l.ArgError(idx, "options keys must be strings")
 			return
+		}
+		switch string(key) {
+		case netapi.OptionKeyNetwork, ttyapi.OptionTerminal:
+			if v.Type() != lua.LTString {
+				l.ArgError(idx, string(key)+" must be a string")
+				return
+			}
 		}
 		options.Set(string(key), value.ToGoAny(v))
 	})
