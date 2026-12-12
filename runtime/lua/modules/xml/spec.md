@@ -125,7 +125,10 @@ never removed. Stripped runs produce no cursor event.
 
 ## Indentation
 
-With `indent` set, the serialiser starts each element on its own line.
+With `indent` set, the serialiser can insert line breaks between elements.
+Within `xml:space="preserve"`, it adds no indentation or line breaks. Descendants
+inherit this setting. An inner `xml:space="default"` restores the normal indentation
+rules for that subtree. Whitespace around the subtree follows the parent’s setting.
 
 - `encode` and `writer:node` see the whole tree: an element is indented inside only
   when all of its children are elements.
