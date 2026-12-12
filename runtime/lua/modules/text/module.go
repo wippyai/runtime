@@ -3,6 +3,7 @@
 package text
 
 import (
+	"fmt"
 	"regexp"
 	"time"
 
@@ -780,35 +781,35 @@ func splitterSplitBatch(l *lua.LState) int {
 
 	var allChunks []lua.LValue
 
-	pagesTable.ForEach(func(_, val lua.LValue) {
-		pageTable, ok := val.(*lua.LTable)
+	count := 0
+	pagesTable.ForEach(func(_, _ lua.LValue) { count++ })
+	for i := 1; i <= count; i++ {
+		invalid := func(reason string) int {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("split_batch page %d: %s", i, reason)).WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
+		page, ok := pagesTable.RawGetInt(i).(*lua.LTable)
 		if !ok {
-			return
+			return invalid("expected a page table in a dense array")
 		}
-
-		var content string
-		var metaTable *lua.LTable
-
-		pageTable.ForEach(func(key, v lua.LValue) {
-			switch key.String() {
-			case "content":
-				if str, ok := v.(lua.LString); ok {
-					content = string(str)
-				}
-			case "metadata":
-				if mt, ok := v.(*lua.LTable); ok {
-					metaTable = mt
-				}
-			}
-		})
-
+		content, ok := page.RawGetString("content").(lua.LString)
+		if !ok {
+			return invalid("expected string content")
+		}
+		metadata := page.RawGetString("metadata")
+		metaTable, ok := metadata.(*lua.LTable)
+		if metadata != lua.LNil && !ok {
+			return invalid("expected a metadata table")
+		}
 		if content == "" {
-			return
+			continue
 		}
-
-		chunks, err := wrapper.splitter.SplitText(content)
+		chunks, err := wrapper.splitter.SplitText(string(content))
 		if err != nil {
-			return
+			l.Push(lua.LNil)
+			l.Push(lua.WrapErrorWithLua(l, fmt.Errorf("split_batch page %d: %w", i, err), "split_batch").WithKind(lua.Internal).WithRetryable(false))
+			return 2
 		}
 
 		for _, chunkText := range chunks {
@@ -823,7 +824,7 @@ func splitterSplitBatch(l *lua.LState) int {
 
 			allChunks = append(allChunks, chunkTable)
 		}
-	})
+	}
 
 	result := l.CreateTable(len(allChunks), 0)
 	for i, chunk := range allChunks {

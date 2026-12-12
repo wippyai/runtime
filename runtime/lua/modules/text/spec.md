@@ -200,7 +200,7 @@ Pages array must contain objects with:
 - `content: string` - text to split
 - `metadata: table` - optional metadata (preserved in output)
 
-Returns array of chunk objects with `content` and `metadata` fields.
+Pass a dense array. Empty content produces no chunks. Successful output follows page order and preserves supplied metadata tables. Invalid rows return nil and an Invalid error. Splitter failures return nil and an Internal error. Both identify the one-based page position and discard partial output.
 
 ## Errors
 
