@@ -191,9 +191,11 @@ The `options` table supports the following fields:
 |-------|------|----------|---------|-------|
 | name | string | yes | - | Form field name |
 | filename | string | yes | - | Filename |
-| content | string | no | - | File content (either content or reader required) |
-| reader | userdata | no | - | io.Reader for file content |
-| content_type | string | no | "application/octet-stream" | MIME type |
+| content | string | no | - | Explicit bytes, including an empty string for a zero-byte file |
+| reader | userdata | no | - | Single requests only. Caller owns and closes the reader. |
+| content_type | string | no | "application/octet-stream" | Parsed but ignored by the transport, which sends application/octet-stream |
+
+Supply one source per file. Single requests buffer the reader before dispatch. An invalid reader or a read failure returns nil and an error without sending a request. Batch requests require content and reject reader-backed uploads before dispatching the batch.
 
 **Timeout formats:**
 - Integer: seconds (e.g., `30` = 30 seconds)
@@ -257,8 +259,7 @@ local resp4, err4 = http_client.post("https://api.example.com/upload", {
         {
             name = "attachment",
             filename = "test.txt",
-            content = "file content here",
-            content_type = "text/plain"
+            content = "file content here"
         }
     }
 })

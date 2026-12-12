@@ -4,6 +4,8 @@ package httpclient
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
@@ -190,11 +192,7 @@ func makeMethod(method string) lua.LGoFunc {
 			}
 		}
 
-		yield := AcquireRequestYield()
-		populateYield(yield, method, urlStr, opts)
-
-		l.Push(yield)
-		return -1
+		return yieldRequest(l, method, urlStr, opts)
 	}
 }
 
@@ -259,6 +257,28 @@ func request(l *lua.LState) int {
 		}
 	}
 
+	return yieldRequest(l, method, urlStr, opts)
+}
+
+func yieldRequest(l *lua.LState, method, urlStr string, opts *requestOptions) int {
+	for i, f := range opts.files {
+		if f.reader == nil {
+			continue
+		}
+		reader, ok := f.reader.Value.(io.Reader)
+		if !ok {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("file %d: reader must implement io.Reader", i+1)).WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("file %d: read failed: %v", i+1, err)).WithKind(lua.Internal).WithRetryable(false))
+			return 2
+		}
+		opts.files[i].data = data
+	}
 	yield := AcquireRequestYield()
 	populateYield(yield, method, urlStr, opts)
 
@@ -292,30 +312,10 @@ func populateYield(yield *RequestYield, method, url string, opts *requestOptions
 	if len(opts.files) > 0 {
 		yield.Files = make([]httpapi.FileUpload, len(opts.files))
 		for i, f := range opts.files {
-			data := f.data
-
-			// If reader is provided, read data from it
-			if f.reader != nil {
-				if r, ok := f.reader.(interface{ Read([]byte) (int, error) }); ok {
-					buf := make([]byte, 0, 4096)
-					tmp := make([]byte, 4096)
-					for {
-						n, err := r.Read(tmp)
-						if n > 0 {
-							buf = append(buf, tmp[:n]...)
-						}
-						if err != nil {
-							break
-						}
-					}
-					data = buf
-				}
-			}
-
 			yield.Files[i] = httpapi.FileUpload{
 				FieldName: f.fieldName,
 				FileName:  f.fileName,
-				Data:      data,
+				Data:      f.data,
 			}
 		}
 	}
@@ -339,7 +339,7 @@ type requestOptions struct {
 }
 
 type fileUpload struct {
-	reader      any
+	reader      *lua.LUserData
 	fieldName   string
 	fileName    string
 	contentType string
@@ -432,10 +432,10 @@ func parseOptions(l *lua.LState, idx int) *requestOptions {
 				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
 					f.data = []byte(content.String())
 				} else if reader := ft.RawGetString("reader"); reader.Type() == lua.LTUserData {
-					f.reader = reader.(*lua.LUserData).Value
+					f.reader = reader.(*lua.LUserData)
 				}
 
-				if f.fieldName != "" && (len(f.data) > 0 || f.reader != nil) {
+				if f.fieldName != "" && (f.data != nil || f.reader != nil) {
 					opts.files = append(opts.files, f)
 				}
 			}
@@ -569,6 +569,12 @@ func requestBatch(l *lua.LState) int {
 				if !security.IsAllowed(ctx, "network.select", opts.overlayNetwork, nil) {
 					parseErr = "not allowed: network " + opts.overlayNetwork
 					parseErrKind = lua.PermissionDenied
+					return
+				}
+			}
+			for _, file := range opts.files {
+				if file.reader != nil {
+					parseErr = "file reader not supported in batch requests: use content"
 					return
 				}
 			}
@@ -743,10 +749,10 @@ func parseOptionsFromTable(tbl *lua.LTable) *requestOptions {
 				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
 					f.data = []byte(content.String())
 				} else if reader := ft.RawGetString("reader"); reader.Type() == lua.LTUserData {
-					f.reader = reader.(*lua.LUserData).Value
+					f.reader = reader.(*lua.LUserData)
 				}
 
-				if f.fieldName != "" && (len(f.data) > 0 || f.reader != nil) {
+				if f.fieldName != "" && (f.data != nil || f.reader != nil) {
 					opts.files = append(opts.files, f)
 				}
 			}
