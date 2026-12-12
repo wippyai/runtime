@@ -286,18 +286,18 @@ func treeEdit(l *lua.LState) int {
 	// conversion so invalid input cannot silently move the edit.
 	edit := &treesitter.InputEdit{}
 	for _, field := range []struct {
-		name string
 		dst  *uint
+		name string
 	}{
-		{"start_byte", &edit.StartByte},
-		{"old_end_byte", &edit.OldEndByte},
-		{"new_end_byte", &edit.NewEndByte},
-		{"start_row", &edit.StartPosition.Row},
-		{"start_column", &edit.StartPosition.Column},
-		{"old_end_row", &edit.OldEndPosition.Row},
-		{"old_end_column", &edit.OldEndPosition.Column},
-		{"new_end_row", &edit.NewEndPosition.Row},
-		{"new_end_column", &edit.NewEndPosition.Column},
+		{&edit.StartByte, "start_byte"},
+		{&edit.OldEndByte, "old_end_byte"},
+		{&edit.NewEndByte, "new_end_byte"},
+		{&edit.StartPosition.Row, "start_row"},
+		{&edit.StartPosition.Column, "start_column"},
+		{&edit.OldEndPosition.Row, "old_end_row"},
+		{&edit.OldEndPosition.Column, "old_end_column"},
+		{&edit.NewEndPosition.Row, "new_end_row"},
+		{&edit.NewEndPosition.Column, "new_end_column"},
 	} {
 		n, ok := toNumber(editTable.RawGetString(field.name))
 		if !ok || n < 0 || n > math.MaxUint32 || math.Trunc(n) != n {
