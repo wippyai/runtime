@@ -159,11 +159,16 @@ func loggerError(l *lua.LState) int {
 
 	if l.GetTop() > 2 {
 		if tbl := l.CheckTable(3); tbl != nil {
-			if errValue := tbl.RawGetString("error"); lua.LVCanConvToString(errValue) {
+			errValue := tbl.RawGetString("error")
+			switch detail := errValue.(type) {
+			case *lua.LTable:
+				var path [8]*lua.LTable
+				fields = append(fields, zap.Any("error", diagnosticTable(detail, path[:0])))
+				fields = append(fields, tableToFieldsExcept(tbl, "error")...)
+			case lua.LString, lua.LNumber, lua.LInteger, *lua.Error:
 				fields = append(fields, zap.Error(errors.New(lua.LVAsString(errValue))))
 				fields = append(fields, tableToFieldsExcept(tbl, "error")...)
-			} else {
-				// LVAsString would discard structured or boolean error fields.
+			default:
 				fields = tableToFields(tbl)
 			}
 		}

@@ -67,7 +67,7 @@ Logs message at error level.
 **Returns:** Nothing
 
 **Notes:**
-- The `error` field uses error formatting for strings, numbers and Lua errors. Tables and booleans retain their structure and type. The input table remains unchanged.
+- The `error` field uses error formatting for strings, numbers and Lua errors. Boolean errors stay booleans. In a structured error, a table with exactly the keys 1 through n becomes an array. Sparse and mixed tables become objects with stringified keys. A recursive reference is logged as `<recursive table>`. A table with distinct keys that stringify identically is logged as `<ambiguous table keys>`. The input table remains unchanged.
 
 ### with(fields: table) → Logger
 

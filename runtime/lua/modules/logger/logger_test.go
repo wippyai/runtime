@@ -467,3 +467,48 @@ func TestErrorLoggerRetainsStructuredAndBooleanErrorFields(t *testing.T) {
 	}, entries[0].ContextMap())
 	require.Equal(t, false, entries[1].ContextMap()["error"])
 }
+
+func TestErrorLoggerKeepsSparseDiagnostics(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	core, output := observer.New(zap.DebugLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	require.NoError(t, l.DoString(`
+		local rows = {[4096] = "failed", name = "jobs"}
+		local detail = {rows = rows, codes = {10, 20}}
+		detail.self = detail
+		logger:error("batch failed", {error = detail})
+		rows[4096] = "later"
+	`))
+	detail := output.All()[0].ContextMap()["error"].(map[string]any)
+	rows, ok := detail["rows"].(map[string]any)
+	require.True(t, ok, "sparse diagnostics should contain only their supplied keys")
+	require.Equal(t, map[string]any{"4096": "failed", "name": "jobs"}, rows)
+	require.Equal(t, []any{int64(10), int64(20)}, detail["codes"])
+	require.Equal(t, "<recursive table>", detail["self"])
+}
+
+func TestDiagnosticTableShapes(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	require.NoError(t, l.DoString(`
+		detail = {
+			object = {},
+			array = table.create(3, 0),
+			mixed = {[1] = "a", ["name"] = "b"},
+			ambiguous = {[1] = "a", ["1"] = "b"},
+			holes = {[2] = "b", [3] = "c"},
+			out_of_order = {[2] = "b", [1] = "a"},
+		}
+	`))
+	require.Equal(t, map[string]any{
+		"object":       map[string]any{},
+		"array":        []any{},
+		"mixed":        map[string]any{"1": "a", "name": "b"},
+		"ambiguous":    "<ambiguous table keys>",
+		"holes":        map[string]any{"2": "b", "3": "c"},
+		"out_of_order": []any{"a", "b"},
+	}, diagnosticTable(l.GetGlobal("detail").(*lua.LTable), nil))
+}
