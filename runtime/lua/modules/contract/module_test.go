@@ -501,3 +501,45 @@ func TestSchemaDefinitionPreservesNull(t *testing.T) {
 		require.Equal(t, lua.LString("next"), enum.RawGetInt(2))
 	}
 }
+
+type defaultBindingRegistry struct{ contract.Registry }
+
+func (defaultBindingRegistry) GetDefaultBinding(context.Context, registry.ID) (registry.ID, error) {
+	return registry.ParseID("app:primary"), nil
+}
+
+type scopeDefinition struct{ contract.Contract }
+
+func (scopeDefinition) ID() registry.ID { return registry.ParseID("app:service") }
+
+func TestContractOpenExplicitScope(t *testing.T) {
+	for _, binding := range []lua.LValue{lua.LNil, lua.LString("app:primary?region=query&source=query")} {
+		t.Run(binding.String(), func(t *testing.T) {
+			l := lua.NewState()
+			defer l.Close()
+			ctx, fc := ctxapi.OpenFrameContext(ctxapi.NewRootContext())
+			defer ctxapi.ReleaseFrameContext(fc)
+			require.NoError(t, secapi.SetActor(ctx, secapi.Actor{ID: "caller"}))
+			require.NoError(t, secapi.SetScope(ctx, &mockSecurityScopeForContractTest{}))
+			l.SetContext(ctx)
+			values := ctxapi.NewValues()
+			values.Set("region", "context")
+			values.Set("source", "context")
+			ud := l.NewUserData()
+			ud.Value = &Wrapper{definition: scopeDefinition{}, registry: defaultBindingRegistry{}, values: values}
+			l.Push(ud)
+			l.Push(binding)
+			scope := l.NewTable()
+			scope.RawSetString("region", lua.LString("explicit"))
+			scope.RawSetString("extra", lua.LString("new"))
+			l.Push(scope)
+			require.Equal(t, -1, contractOpen(l))
+			y := l.Get(-1).(*OpenYield)
+			defer y.Release()
+			require.Equal(t, "app:primary", y.BindingID.String())
+			assert.Equal(t, "explicit", y.Scope["region"])
+			assert.Equal(t, "new", y.Scope["extra"])
+			assert.Equal(t, "context", y.Scope["source"])
+		})
+	}
+}
