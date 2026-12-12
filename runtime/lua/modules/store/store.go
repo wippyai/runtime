@@ -320,9 +320,12 @@ func storeKeySet(l *lua.LState) int {
 	}
 
 	var ttl time.Duration
-	if l.GetTop() >= 4 {
-		ttlSeconds := l.CheckNumber(4)
-		ttl = time.Duration(float64(ttlSeconds) * float64(time.Second))
+	if l.GetTop() >= 4 && l.Get(4) != lua.LNil {
+		var valid bool
+		ttl, valid = ttlFromLua(l.Get(4))
+		if !valid {
+			return invalidError(l, invalidTTL)
+		}
 	}
 
 	transcoder := payload.GetTranscoder(l.Context())
@@ -486,11 +489,11 @@ func parsePutOptions(l *lua.LState, idx int) (store.PutOptions, string) {
 
 	var opts store.PutOptions
 	if ttl := tbl.RawGetString("ttl"); ttl != lua.LNil {
-		n, ok := numberFromLua(ttl)
-		if !ok || n < 0 {
-			return opts, "ttl must be a non-negative number"
+		duration, ok := ttlFromLua(ttl)
+		if !ok {
+			return opts, invalidTTL
 		}
-		opts.TTL = time.Duration(n * float64(time.Second))
+		opts.TTL = duration
 	}
 	if onlyIfAbsent := tbl.RawGetString("only_if_absent"); onlyIfAbsent != lua.LNil {
 		b, ok := onlyIfAbsent.(lua.LBool)
@@ -511,6 +514,24 @@ func parsePutOptions(l *lua.LState, idx int) (store.PutOptions, string) {
 		return opts, "only_if_absent and if_version are mutually exclusive"
 	}
 	return opts, ""
+}
+
+const invalidTTL = "ttl must be zero or a positive duration in seconds representable at nanosecond precision"
+
+func ttlFromLua(v lua.LValue) (time.Duration, bool) {
+	seconds, ok := numberFromLua(v)
+	if !ok {
+		return 0, false
+	}
+	if seconds == 0 {
+		return 0, true
+	}
+	// Positive TTLs must never truncate to the no-expiry sentinel.
+	ns := seconds * float64(time.Second)
+	if !(ns >= 1 && ns < 0x1p63) {
+		return 0, false
+	}
+	return time.Duration(ns), true
 }
 
 func numberFromLua(v lua.LValue) (float64, bool) {
@@ -534,7 +555,7 @@ func nonNegativeIntFromLua(v lua.LValue) (int, bool) {
 		return int(n), true
 	case lua.LNumber:
 		f := float64(n)
-		if f < 0 || math.Trunc(f) != f || f > float64(maxInt) {
+		if f < 0 || math.Trunc(f) != f || f >= float64(uint64(maxInt)+1) {
 			return 0, false
 		}
 		return int(f), true
