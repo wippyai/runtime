@@ -101,10 +101,15 @@ func archiveCreate(l *lua.LState) int {
 	if !security.IsAllowed(ctx, "archive.write", "", nil) {
 		return permissionError(l, "not allowed to write archives")
 	}
-	name, o, code := constructorArgs(l)
-	if code != 0 {
-		return code
+	var name string
+	optionsIndex := 2
+	if ud, ok := l.Get(1).(*lua.LUserData); ok {
+		if _, ok := ud.Value.(*fsmod.FS); ok {
+			name = l.CheckString(2)
+			optionsIndex = 3
+		}
 	}
+	o := parseOptions(l, optionsIndex)
 
 	c, found := archiveapi.Resolve(o.Format, name, nil)
 	if !found {

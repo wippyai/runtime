@@ -90,14 +90,11 @@ func archiveScan(l *lua.LState) int {
 	if !security.IsAllowed(ctx, "archive.read", "", nil) {
 		return permissionError(l, "not allowed to read archives")
 	}
-	o, code := parseOptions(l, 2)
-	if code != 0 {
-		return code
-	}
 	r, ok := streamReader(l, 1)
 	if !ok {
 		return invalidError(l, "source must be a stream, an fs file, or bytes")
 	}
+	o := parseOptions(l, 2)
 
 	br := bufio.NewReaderSize(r, 64<<10)
 	header, _ := br.Peek(512)

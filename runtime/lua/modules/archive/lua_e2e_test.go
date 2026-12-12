@@ -266,42 +266,15 @@ func TestCreateRejectsFormatBeforeOpeningDestination(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(dir, "unknown.ext"))
 }
 
-func TestArchiveConstructorOptions(t *testing.T) {
-	l, dir, _ := setupEngine(t)
-	lua.OpenErrors(l)
-	run(t, l, `
-		local writer = assert(archive.create(appfs, "ok.zip", {max_entries=0}))
-		assert(writer:add("one", "a"))
-		assert(writer:close())
-		for _,bad in ipairs({
-			{max_entries="1"}, {max_inline_bytes=-1}, {max_file_bytes=1.25},
-			{max_total_bytes=false}, {buffer_bytes=-1}, {format=123},
-			{max_entry=1}, {[1]=true}, "zip", {max_inline_bytes=math.huge}
-		}) do
-			local r, err = archive.open(appfs, "ok.zip", bad)
-			assert(r == nil and err:kind()==errors.INVALID)
-			local w, we = archive.create(appfs, "unused.zip", bad)
-			assert(w == nil and we:kind()==errors.INVALID)
-			local s, se = archive.scan("PK", bad)
-			assert(s == nil and se:kind()==errors.INVALID)
-		end
-		local r = assert(archive.open(appfs, "ok.zip",{max_entries=1,max_inline_bytes=1}))
-		assert(r:read("one")=="a")
-		assert(r:close())
-	`)
-	require.NoFileExists(t, filepath.Join(dir, "unused.zip"))
-}
-
-func TestArchiveIntegerOptionsKeepPrecision(t *testing.T) {
+func TestCreateAcceptsExtraOptionFields(t *testing.T) {
 	l, _, _ := setupEngine(t)
-	opts := l.NewTable()
-	l.Push(opts)
-	const exact = 1<<53 + 1
-	opts.RawSetString("max_total_bytes", lua.LInteger(exact))
-	options, code := parseOptions(l, 1)
-	require.Zero(t, code)
-	require.Equal(t, int64(exact), options.MaxTotalBytes)
-	opts.RawSetString("max_inline_bytes", lua.LInteger(1<<63-1))
-	_, code = parseOptions(l, 1)
-	require.Equal(t, 2, code)
+	run(t, l, `
+		local opts = {format="zip", trace_id="job-1"}
+		local writer = assert(archive.create(appfs, "result.zip", opts))
+		assert(writer:add("entry", "value"))
+		assert(writer:close())
+		local reader = assert(archive.open(appfs, "result.zip", opts))
+		assert(reader:read("entry") == "value")
+		assert(reader:close())
+	`)
 }

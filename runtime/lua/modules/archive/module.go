@@ -6,7 +6,6 @@ package archive
 
 import (
 	"io"
-	"math"
 	"os"
 
 	lua "github.com/wippyai/go-lua"
@@ -97,83 +96,32 @@ func archiveFormats(l *lua.LState) int {
 	return 1
 }
 
-// Check constructor options before acquiring a source or truncating a file.
-// The filesystem overload takes a path before the options table.
-func parseOptions(l *lua.LState, idx int) (archiveapi.Options, int) {
+// parseOptions reads an options table from stack position idx (if present).
+func parseOptions(l *lua.LState, idx int) archiveapi.Options {
 	var o archiveapi.Options
-	if idx > l.GetTop() || l.Get(idx) == lua.LNil {
-		return o, 0
+	if idx > l.GetTop() || l.Get(idx).Type() != lua.LTTable {
+		return o
 	}
-	t, ok := l.Get(idx).(*lua.LTable)
-	if !ok {
-		return o, invalidError(l, "archive options must be a table")
+	t := l.ToTable(idx)
+	if v := t.RawGetString("format"); v.Type() == lua.LTString {
+		o.Format = v.String()
 	}
-	for k, v := t.Next(lua.LNil); k != lua.LNil; k, v = t.Next(k) {
-		key, ok := k.(lua.LString)
-		if !ok {
-			return o, invalidError(l, "archive option names must be strings")
-		}
-		if key == "format" {
-			format, ok := v.(lua.LString)
-			if !ok {
-				return o, invalidError(l, "format must be a string")
-			}
-			o.Format = string(format)
-			continue
-		}
-		n, ok := nonnegativeLimit(v)
-		if !ok {
-			return o, invalidError(l, string(key)+" must be a nonnegative integer in range")
-		}
-		switch key {
-		case "max_entries", "buffer_bytes":
-			if n > math.MaxInt {
-				return o, invalidError(l, string(key)+" out of range")
-			}
-			if key == "max_entries" {
-				o.MaxEntries = int(n)
-			} else {
-				o.BufferBytes = int(n)
-			}
-		case "max_total_bytes":
-			o.MaxTotalBytes = n
-		case "max_file_bytes":
-			o.MaxFileBytes = n
-		case "max_inline_bytes":
-			// read probes one byte past the limit.
-			if n == math.MaxInt64 {
-				return o, invalidError(l, "max_inline_bytes out of range")
-			}
-			o.MaxInlineBytes = n
-		default:
-			return o, invalidError(l, "unknown archive option "+string(key))
-		}
-	}
-	return o, 0
+	o.MaxEntries = optInt(t, "max_entries")
+	o.MaxTotalBytes = optInt64(t, "max_total_bytes")
+	o.MaxFileBytes = optInt64(t, "max_file_bytes")
+	o.MaxInlineBytes = optInt64(t, "max_inline_bytes")
+	o.BufferBytes = int(optInt64(t, "buffer_bytes"))
+	return o
 }
 
-func nonnegativeLimit(v lua.LValue) (int64, bool) {
-	switch n := v.(type) {
-	case lua.LInteger:
-		return int64(n), n >= 0
-	case lua.LNumber:
-		if n >= 0 && n < 1<<63 && math.Trunc(float64(n)) == float64(n) {
-			return int64(n), true
-		}
-	}
-	return 0, false
-}
+func optInt(t *lua.LTable, key string) int { return int(optInt64(t, key)) }
 
-func constructorArgs(l *lua.LState) (string, archiveapi.Options, int) {
-	if ud, ok := l.Get(1).(*lua.LUserData); ok {
-		if _, ok := ud.Value.(*fsmod.FS); ok {
-			name := l.CheckString(2)
-			o, code := parseOptions(l, 3)
-			return name, o, code
-		}
+func optInt64(t *lua.LTable, key string) int64 {
+	v := t.RawGetString(key)
+	if v.Type() == lua.LTNumber || v.Type() == lua.LTInteger {
+		return int64(lua.LVAsNumber(v))
 	}
-	o, code := parseOptions(l, 2)
-	return "", o, code
+	return 0
 }
 
 func bufferSize(o archiveapi.Options) int {
@@ -197,55 +145,56 @@ type externalReaderAt interface {
 
 // seekableSource resolves arg1..argN into a random-access source for open().
 // Returns the ReaderAt, total size, a name for sniffing, and a closer.
-func seekableSource(l *lua.LState, path string) (ra io.ReaderAt, size int64, name string, closer io.Closer, errCode int) {
+func seekableSource(l *lua.LState) (ra io.ReaderAt, size int64, name string, closer io.Closer, optsIdx int, errCode int) {
 	switch v := l.Get(1).(type) {
 	case lua.LString:
 		data := []byte(string(v))
-		return newBytesReaderAt(data), int64(len(data)), "", nil, 0
+		return newBytesReaderAt(data), int64(len(data)), "", nil, 2, 0
 	case *lua.LUserData:
 		switch h := v.Value.(type) {
 		case *fsmod.FS:
+			path := l.CheckString(2)
 			resolved, err := h.Resolve(path)
 			if err != nil {
-				return nil, 0, "", nil, internalError(l, err, "resolve path")
+				return nil, 0, "", nil, 0, internalError(l, err, "resolve path")
 			}
 			f, err := h.Backend().OpenFile(resolved, os.O_RDONLY, 0)
 			if err != nil {
-				return nil, 0, "", nil, internalError(l, err, "open source")
+				return nil, 0, "", nil, 0, internalError(l, err, "open source")
 			}
 			ra, ok := any(f).(io.ReaderAt)
 			if !ok {
 				_ = f.Close()
-				return nil, 0, "", nil, unavailableError(l, "source filesystem is not seekable")
+				return nil, 0, "", nil, 0, unavailableError(l, "source filesystem is not seekable")
 			}
 			info, err := f.Stat()
 			if err != nil {
 				_ = f.Close()
-				return nil, 0, "", nil, internalError(l, err, "stat source")
+				return nil, 0, "", nil, 0, internalError(l, err, "stat source")
 			}
-			return ra, info.Size(), path, f, 0
+			return ra, info.Size(), path, f, 3, 0
 		case *fsmod.File:
 			f := h.Backend()
 			ra, ok := any(f).(io.ReaderAt)
 			if !ok {
-				return nil, 0, "", nil, unavailableError(l, "source file is not seekable")
+				return nil, 0, "", nil, 0, unavailableError(l, "source file is not seekable")
 			}
 			info, err := f.Stat()
 			if err != nil {
-				return nil, 0, "", nil, internalError(l, err, "stat source")
+				return nil, 0, "", nil, 0, internalError(l, err, "stat source")
 			}
-			return ra, info.Size(), "", nil, 0
+			return ra, info.Size(), "", nil, 2, 0
 		default:
 			if ext, ok := h.(externalReaderAt); ok {
 				name := ""
 				if named, nok := h.(interface{ Name() string }); nok {
 					name = named.Name()
 				}
-				return ext, ext.Size(), name, nil, 0
+				return ext, ext.Size(), name, nil, 2, 0
 			}
 		}
 	}
-	return nil, 0, "", nil, invalidError(l, "source must be an fs handle, an fs file, bytes, or a random-access reader")
+	return nil, 0, "", nil, 0, invalidError(l, "source must be an fs handle, an fs file, bytes, or a random-access reader")
 }
 
 func resolveCodec(l *lua.LState, ra io.ReaderAt, name string, o archiveapi.Options) (archiveapi.Codec, int) {
@@ -264,14 +213,11 @@ func archiveOpen(l *lua.LState) int {
 		return permissionError(l, "not allowed to read archives")
 	}
 
-	path, o, code := constructorArgs(l)
+	ra, size, name, closer, optsIdx, code := seekableSource(l)
 	if code != 0 {
 		return code
 	}
-	ra, size, name, closer, code := seekableSource(l, path)
-	if code != 0 {
-		return code
-	}
+	o := parseOptions(l, optsIdx)
 
 	c, code := resolveCodec(l, ra, name, o)
 	if code != 0 {
