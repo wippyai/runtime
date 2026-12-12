@@ -452,6 +452,19 @@ func storageCopyObject(l *lua.LState) int {
 	return -1
 }
 
+// Do not silently drop entries outside the sequence when dispatching a batch.
+func denseArray(t *lua.LTable) bool {
+	n := int64(t.Len())
+	var count int64
+	valid := true
+	t.ForEach(func(k, _ lua.LValue) {
+		_, ok := boundedInteger(k, 1, n)
+		valid = valid && ok
+		count++
+	})
+	return valid && count == n
+}
+
 func storageDeleteObjects(l *lua.LState) int {
 	wrapper := checkStorage(l, 1)
 	if wrapper == nil {
@@ -465,15 +478,17 @@ func storageDeleteObjects(l *lua.LState) int {
 	}
 
 	keysTable := l.CheckTable(2)
+	if !denseArray(keysTable) {
+		return pushInvalid(l, "keys must be a dense array")
+	}
 	keys := make([]string, keysTable.Len())
-	keysTable.ForEach(func(idx, value lua.LValue) {
-		if idx.Type() == lua.LTNumber {
-			i := int(lua.LVAsNumber(idx)) - 1
-			if i >= 0 && i < len(keys) {
-				keys[i] = value.String()
-			}
+	for i := range keys {
+		key, ok := keysTable.RawGetInt(i + 1).(lua.LString)
+		if !ok || key == "" {
+			return pushInvalid(l, "keys must contain non-empty strings")
 		}
-	})
+		keys[i] = string(key)
+	}
 
 	yield := AcquireDeleteObjectsYield()
 	yield.Storage = wrapper.storage
@@ -685,7 +700,7 @@ func storagePresignedPartURLs(l *lua.LState) int {
 	if partsValue != lua.LNil {
 		v := partsValue
 		pt, tok := v.(*lua.LTable)
-		if !tok {
+		if !tok || !denseArray(pt) {
 			return pushInvalid(l, "parts must be an array of part numbers")
 		}
 		if pt.Len() == 0 || pt.Len() > csapi.MaxPresignPartBatch {
@@ -758,6 +773,9 @@ func storageCompleteMultipartUpload(l *lua.LState) int {
 	}
 
 	partsTable := l.CheckTable(4)
+	if !denseArray(partsTable) {
+		return pushInvalid(l, "parts must be a dense array")
+	}
 	if partsTable.Len() > csapi.MaxPartNumber {
 		return pushInvalid(l, "at most 10000 completed parts are allowed")
 	}

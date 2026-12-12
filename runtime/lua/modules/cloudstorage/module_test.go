@@ -342,6 +342,9 @@ func TestDownloadObjectYieldHandleResult(t *testing.T) {
 
 			result := y.HandleResult(l, tt.data, tt.err)
 
+			if !tt.wantErr && (len(result) != 1 || result[0] != lua.LTrue) {
+				t.Fatalf("expected boolean success, got %v", result)
+			}
 			if tt.wantErr {
 				if len(result) != 2 {
 					t.Fatalf("expected 2 return values for error, got %d", len(result))
@@ -1242,5 +1245,55 @@ func assertInvalidLuaResult(t *testing.T, l *lua.LState, returns int) {
 	}
 	if luaErr.Kind() != lua.Invalid {
 		t.Fatalf("error kind = %s, want %s", luaErr.Kind(), lua.Invalid)
+	}
+}
+
+func TestDeleteKeysValidatedBeforeDispatch(t *testing.T) {
+	for _, expr := range []string{`{"a", false}`, `{"a", 42}`, `{"a", ""}`, `{[1]="a",[3]="c"}`, `{"a", extra="b"}`} {
+		t.Run(expr, func(t *testing.T) {
+			l, storage := newStorageCallState(t)
+			if err := l.DoString("keys=" + expr); err != nil {
+				t.Fatal(err)
+			}
+			l.Push(storage)
+			l.Push(l.GetGlobal("keys"))
+			assertInvalidLuaResult(t, l, storageDeleteObjects(l))
+		})
+	}
+}
+func TestDeleteKeysPreserveOrder(t *testing.T) {
+	l, storage := newStorageCallState(t)
+	if err := l.DoString(`keys={"b","042","a"}`); err != nil {
+		t.Fatal(err)
+	}
+	l.Push(storage)
+	l.Push(l.GetGlobal("keys"))
+	if storageDeleteObjects(l) != -1 {
+		t.Fatal("expected dispatch")
+	}
+	y := l.Get(-1).(*DeleteObjectsYield)
+	defer ReleaseDeleteObjectsYield(y)
+	if len(y.Keys) != 3 || y.Keys[0] != "b" || y.Keys[1] != "042" || y.Keys[2] != "a" {
+		t.Fatalf("keys=%q", y.Keys)
+	}
+}
+
+func TestMultipartRejectsNonArrayEntries(t *testing.T) {
+	for _, tc := range []struct {
+		expr string
+		call func(*lua.LState) int
+	}{
+		{`{parts={1,extra=2}}`, storagePresignedPartURLs},
+		{`{{part_number=1,etag="ok"},extra={part_number=2,etag="other"}}`, storageCompleteMultipartUpload},
+	} {
+		l, storage := newStorageCallState(t)
+		if err := l.DoString("arg=" + tc.expr); err != nil {
+			t.Fatal(err)
+		}
+		l.Push(storage)
+		l.Push(lua.LString("object"))
+		l.Push(lua.LString("upload"))
+		l.Push(l.GetGlobal("arg"))
+		assertInvalidLuaResult(t, l, tc.call(l))
 	}
 }
