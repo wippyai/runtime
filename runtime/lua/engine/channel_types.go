@@ -25,7 +25,7 @@ var channelType = typ.NewInterface("channel.Channel", []typ.Method{
 		Type: typ.Func().
 			Param("self", typ.Self).
 			Param("value", channelElem).
-			Returns(typ.Boolean).
+			Returns(typ.NewOptional(typ.Boolean), typ.NewOptional(typ.LuaError)).
 			Spec(contract.NewSpec().WithEffects(effect.Mutate{
 				Target:    effect.ParamRef{Index: 0},
 				Transform: effect.ContainerElementUnion{Container: effect.ParamRef{Index: 0}, Value: effect.ParamRef{Index: 1}},
