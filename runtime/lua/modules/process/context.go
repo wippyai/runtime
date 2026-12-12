@@ -8,7 +8,6 @@ import (
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/attrs"
 	ctxapi "github.com/wippyai/runtime/api/context"
-	netapi "github.com/wippyai/runtime/api/net"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/registry"
@@ -71,29 +70,6 @@ func cloneSpawner(spawner *Spawner) *Spawner {
 		name:        spawner.name,
 		messages:    spawner.messages,
 	}
-}
-
-func parseSpawnerOptions(l *lua.LState, idx int) attrs.Bag {
-	optionsTable := l.CheckTable(idx)
-	options := attrs.NewBag()
-
-	optionsTable.ForEach(func(k, v lua.LValue) {
-		key, ok := k.(lua.LString)
-		if !ok {
-			l.ArgError(idx, "options keys must be strings")
-			return
-		}
-		options.Set(string(key), value.ToGoAny(v))
-	})
-
-	if net := options.GetString(netapi.OptionKeyNetwork, ""); net != "" {
-		if !security.IsAllowed(l.Context(), "network.select", net, nil) {
-			l.RaiseError("not allowed: network %s", net)
-			return nil
-		}
-	}
-
-	return options
 }
 
 // spawnerNew creates a new process spawner (process.with_context)
