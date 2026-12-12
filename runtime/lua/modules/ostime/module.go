@@ -131,8 +131,7 @@ func osDateTable(l *lua.LState, t time.Time) int {
 	tbl.RawSetString("wday", lua.LNumber(t.Weekday()+1))
 	tbl.RawSetString("yday", lua.LNumber(t.YearDay()))
 
-	_, isDST := t.Zone()
-	tbl.RawSetString("isdst", lua.LBool(isDST != 0))
+	tbl.RawSetString("isdst", lua.LBool(t.IsDST()))
 
 	l.Push(tbl)
 	return 1
@@ -188,12 +187,19 @@ func formatSpecifier(specifier byte, t time.Time) string {
 		return t.Format("PM")
 	case 'S':
 		return t.Format("05")
-	case 'U':
-		_, week := t.ISOWeek()
-		return fmt.Sprintf("%02d", week)
+	case 'U', 'W':
+		// Days before the first Sunday (%U) or Monday (%W) are week zero.
+		weekday := int(t.Weekday())
+		if specifier == 'W' {
+			weekday = (weekday + 6) % 7
+		}
+		return fmt.Sprintf("%02d", (t.YearDay()+6-weekday)/7)
+	case 'G':
+		year, _ := t.ISOWeek()
+		return fmt.Sprintf("%04d", year)
 	case 'w':
 		return fmt.Sprintf("%d", t.Weekday())
-	case 'W':
+	case 'V':
 		_, week := t.ISOWeek()
 		return fmt.Sprintf("%02d", week)
 	case 'x':
