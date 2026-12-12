@@ -147,7 +147,10 @@ Sets byte ranges to include in parsing.
 
 **ranges table structure:**
 
-Each range must have:
+Supply a dense array of ordered, non-overlapping ranges with zero-based byte offsets, rows and byte columns. Ends are exclusive. An empty array restores full input. Invalid records return false and a nonretryable Invalid error without changing the selection.
+
+Use the nested start_point and end_point records returned by tree:included_ranges() (each has row and column), plus start_byte and end_byte. Alternatively use the following flat form. Keep one form per record.
+
 - `start_byte`: integer - start byte offset
 - `end_byte`: integer - end byte offset
 - `start_row`: integer - start row position
