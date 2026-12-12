@@ -104,6 +104,7 @@ func NewLanguages() *Languages {
 	// Map all aliases to their language info
 	for i := range li {
 		langInfo := li[i]
+		supportedLanguages[langInfo.Name] = langInfo
 		for _, alias := range langInfo.Aliases {
 			supportedLanguages[alias] = langInfo
 		}
