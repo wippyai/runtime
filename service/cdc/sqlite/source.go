@@ -830,41 +830,45 @@ func snapshotCursor(watermark, transaction string, index int) string {
 	return strings.Join(parts, "/")
 }
 
+// A bare snapshot selector resolves to main in the SQLite observer. Keep
+// the configured name when narrowing a source and scan each table once.
 func intersectTables(source, requested []string) ([]string, bool) {
-	if len(source) == 0 {
-		return append([]string(nil), requested...), false
+	if len(source) == 0 && len(requested) == 0 {
+		return nil, false
+	}
+	allowed := make(map[string]string, len(source))
+	for _, name := range source {
+		allowed[snapshotKey(name)] = name
 	}
 	if len(requested) == 0 {
-		return append([]string(nil), source...), false
+		requested = source
 	}
+	seen := make(map[string]struct{}, len(requested))
 	matched := make([]string, 0, len(requested))
-	for _, want := range requested {
-		for _, allowed := range source {
-			if tableNamesEqual(want, allowed) {
-				matched = append(matched, want)
-				break
-			}
+	for _, name := range requested {
+		key := snapshotKey(name)
+		if _, ok := seen[key]; ok {
+			continue
 		}
+		if len(allowed) > 0 {
+			configured, ok := allowed[key]
+			if !ok {
+				continue
+			}
+			name = configured
+		}
+		seen[key] = struct{}{}
+		matched = append(matched, strings.TrimSpace(name))
 	}
 	return matched, len(matched) == 0
 }
 
-func tableNamesEqual(left, right string) bool {
-	left = strings.ToLower(strings.TrimSpace(left))
-	right = strings.ToLower(strings.TrimSpace(right))
-	if left == right {
-		return true
+func snapshotKey(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if !strings.Contains(name, ".") {
+		return "main." + name
 	}
-	left = tableNameOnly(left)
-	right = tableNameOnly(right)
-	return left != "" && left == right
-}
-
-func tableNameOnly(value string) string {
-	if index := strings.LastIndexByte(value, '.'); index >= 0 {
-		return value[index+1:]
-	}
-	return value
+	return name
 }
 
 var _ config.Source = (*Source)(nil)
