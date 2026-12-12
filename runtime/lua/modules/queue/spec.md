@@ -185,6 +185,12 @@ for k, v in pairs(headers) do
 end
 ```
 
+For an AMQP consumer with `auto_ack: true`, the broker settles before
+invocation. The handler can still read metadata while the delivery is live.
+Both manual methods return `nil, error` with kind `errors.INVALID`
+and a later handler failure cannot request broker redelivery. Use the default
+`auto_ack: false` when settlement must depend on the handler outcome.
+
 #### msg:ack() → boolean, error
 
 Acknowledges successful processing. Single-shot: only one of `ack`/`nack` (including the consumer's post-handler auto-settle) can take effect per delivery.

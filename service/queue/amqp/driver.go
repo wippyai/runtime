@@ -709,6 +709,10 @@ func (d *Driver) runAttachment(att *amqpAttachment) {
 	}
 }
 
+func alreadyAcknowledged(context.Context) error {
+	return apierror.New(apierror.Invalid, "amqp delivery already acknowledged by broker")
+}
+
 // consumeLoop runs until the consumer is cancelled, the lifecycle ends,
 // or the amqp091 deliveries channel closes (which happens when the
 // underlying connection drops). The outer runAttachment loop picks up
@@ -750,6 +754,14 @@ func (d *Driver) consumeLoop(ch *amqp091.Channel, amqpDeliveries <-chan amqp091.
 					}
 					return amqpMsg.Nack(false, true)
 				},
+			}
+
+			if att.opts != nil && att.opts.AutoAck {
+				// Consume(autoAck=true) leaves no outstanding delivery tag.
+				// Claim before handoff so Lua and the consumer both skip settlement.
+				delivery.MarkSettled()
+				delivery.Ack = alreadyAcknowledged
+				delivery.Nack = alreadyAcknowledged
 			}
 
 			if !deliverOrRelease(att.consumerCtx, d.lifecycleCtxDone(), att.deliveries, delivery) {
