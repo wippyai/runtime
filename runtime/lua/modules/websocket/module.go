@@ -33,6 +33,8 @@ func parseDuration(lv lua.LValue) (time.Duration, bool) {
 			return 0, false
 		}
 		return d, true
+	case lua.LInteger:
+		return time.Duration(v) * time.Millisecond, true
 	case lua.LNumber:
 		return time.Duration(v) * time.Millisecond, true
 	default:
