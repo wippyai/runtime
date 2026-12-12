@@ -249,3 +249,59 @@ func TestLuaScanMaxTotalBytesDoesNotLeaveOverBudgetFile(t *testing.T) {
 		t.Fatalf("over-budget scanned file exists or stat failed unexpectedly: %v", err)
 	}
 }
+
+func TestCreateRejectsFormatBeforeOpeningDestination(t *testing.T) {
+	l, dir, _ := setupEngine(t)
+	path := filepath.Join(dir, "keep.zip")
+	require.NoError(t, os.WriteFile(path, []byte("original"), 0o600))
+	run(t, l, `
+		local writer, err = archive.create(appfs, "keep.zip", {format="missing-codec"})
+		assert(writer == nil and err ~= nil)
+		writer, err = archive.create(appfs, "unknown.ext")
+		assert(writer == nil and err ~= nil)
+	`)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(got))
+	require.NoFileExists(t, filepath.Join(dir, "unknown.ext"))
+}
+
+func TestArchiveConstructorOptions(t *testing.T) {
+	l, dir, _ := setupEngine(t)
+	lua.OpenErrors(l)
+	run(t, l, `
+		local writer = assert(archive.create(appfs, "ok.zip", {max_entries=0}))
+		assert(writer:add("one", "a"))
+		assert(writer:close())
+		for _,bad in ipairs({
+			{max_entries="1"}, {max_inline_bytes=-1}, {max_file_bytes=1.25},
+			{max_total_bytes=false}, {buffer_bytes=-1}, {format=123},
+			{max_entry=1}, {[1]=true}, "zip", {max_inline_bytes=math.huge}
+		}) do
+			local r, err = archive.open(appfs, "ok.zip", bad)
+			assert(r == nil and err:kind()==errors.INVALID)
+			local w, we = archive.create(appfs, "unused.zip", bad)
+			assert(w == nil and we:kind()==errors.INVALID)
+			local s, se = archive.scan("PK", bad)
+			assert(s == nil and se:kind()==errors.INVALID)
+		end
+		local r = assert(archive.open(appfs, "ok.zip",{max_entries=1,max_inline_bytes=1}))
+		assert(r:read("one")=="a")
+		assert(r:close())
+	`)
+	require.NoFileExists(t, filepath.Join(dir, "unused.zip"))
+}
+
+func TestArchiveIntegerOptionsKeepPrecision(t *testing.T) {
+	l, _, _ := setupEngine(t)
+	opts := l.NewTable()
+	l.Push(opts)
+	const exact = 1<<53 + 1
+	opts.RawSetString("max_total_bytes", lua.LInteger(exact))
+	options, code := parseOptions(l, 1)
+	require.Zero(t, code)
+	require.Equal(t, int64(exact), options.MaxTotalBytes)
+	opts.RawSetString("max_inline_bytes", lua.LInteger(1<<63-1))
+	_, code = parseOptions(l, 1)
+	require.Equal(t, 2, code)
+}
