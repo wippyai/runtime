@@ -1134,7 +1134,7 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 			if req.ExistingChannel != nil {
 				sub, err = subs.addExisting(req.Topic, req.ExistingChannel)
 			} else {
-				sub, err = subs.add(req.Topic, req.BufSize)
+				sub, err = subs.addWithContract(req.Topic, req.BufSize, req.Contract)
 			}
 			if err != nil {
 				task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))

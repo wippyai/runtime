@@ -27,6 +27,13 @@ func TestTypedListenFiltersAtProcessDelivery(t *testing.T) {
  type Request = {count: integer}
  local stream, err = process.listen("request", {message = true, type = Request})
  if not stream then return nil, tostring(err) end
+ type Other = {count: string}
+ local incompatible, conflict = process.listen("request", {message = true, type = Other})
+ if incompatible or not conflict then return nil, "changed validation type" end
+ local untyped, missing = process.listen("request", {message = true})
+ if untyped or not missing then return nil, "removed validation" end
+ local repeated, retryErr = process.listen("request", {message = true, type = Request})
+ if retryErr or repeated ~= stream then return nil, "lost original channel" end
  local self = process.pid()
  process.send(self, "request", {count = "invalid"})
  process.send(self, "request", {count = 17})
@@ -56,6 +63,37 @@ func TestTypedListenFiltersAtProcessDelivery(t *testing.T) {
 	}))
 	require.NoError(t, err)
 
+	ctx, cancel := context.WithTimeout(frame, 5*time.Second)
+	defer cancel()
+	result, err := tc.scheduler.Execute(ctx, receiver, proc, "", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Nil(t, result.Error, "script: %v", result.Error)
+	require.Equal(t, int64(17), extractProcessInt64(result.Value.Data()))
+}
+
+func TestListenRejectsConflictingDeliveryModes(t *testing.T) {
+	tc := setupProcessLeakTest(t, 2)
+	defer tc.Close(t)
+	frame, receiver := tc.frameCtxPID(t)
+	proc := newProcessLeakProcess(t, `
+ local me = process.pid()
+ local raw = assert(process.listen("jobs"))
+ assert(raw == process.listen("jobs", {message=false}))
+ assert(process.send(me, "jobs", 1))
+ local mixed, err = process.listen("jobs", {message=true})
+ assert(not mixed and err)
+ assert(process.send(me, "jobs", 2))
+ assert(raw:receive()==1 and raw:receive()==2)
+ assert(process.unlisten(raw))
+ local envelopes = assert(process.listen("jobs", {message=true}))
+ local other, conflict = process.listen("jobs")
+ assert(not other and conflict)
+ assert(process.send(me, "jobs", 17))
+ local msg, ok = envelopes:receive()
+ assert(ok and msg:topic()=="jobs")
+ return msg:data()
+ `)
 	ctx, cancel := context.WithTimeout(frame, 5*time.Second)
 	defer cancel()
 	result, err := tc.scheduler.Execute(ctx, receiver, proc, "", nil)

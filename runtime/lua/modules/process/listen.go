@@ -14,7 +14,7 @@ import (
 
 // listenHandler binds a receiver-local type. Neither the topic nor a type name
 // supplied by a sender is evidence that its payload satisfies this type.
-func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
+func listenHandler(options lua.LValue, contract *engine.ListenerContract) (engine.TopicHandler, error) {
 	if options == lua.LNil {
 		return nil, nil
 	}
@@ -35,9 +35,10 @@ func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
 	if message != lua.LNil && message.Type() != lua.LTBool {
 		return nil, fmt.Errorf("process.listen message option must be a boolean")
 	}
+	contract.Message = message == lua.LTrue
 	requested := table.RawGetString("type")
 	if requested == lua.LNil {
-		if message == lua.LTrue {
+		if contract.Message {
 			return MessageHandler, nil
 		}
 		return nil, nil
@@ -46,6 +47,7 @@ func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
 	if !ok {
 		return nil, fmt.Errorf("process.listen type option must be a type value")
 	}
+	contract.Type = expected
 	return func(ctx context.Context, state *lua.LState, source pid.PID, topic string, inputs []payload.Payload) lua.LValue {
 		// Decode explicitly: a decoding failure must not masquerade as nil and pass
 		// a listener whose declared type is optional.
@@ -74,7 +76,7 @@ func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
 		if !expected.Validate(state, data) {
 			return nil
 		}
-		if message == lua.LTrue {
+		if contract.Message {
 			msg := NewMessage(source, topic, inputs)
 			msg.data = data
 			return WrapMessage(state, msg)
