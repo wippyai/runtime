@@ -49,11 +49,8 @@ func NewTree(ctx context.Context, tree *treesitter.Tree, source string) *TreeWra
 	store := resource.GetStore(ctx)
 	if store != nil {
 		wrapper.cancelCleanup = store.AddCleanup(func() error {
-			if wrapper.tree != nil && !wrapper.closed {
-				wrapper.tree.Close()
-				wrapper.tree = nil
-				wrapper.closed = true
-			}
+			wrapper.cancelCleanup = nil
+			wrapper.Close()
 			return nil
 		})
 	}
@@ -68,6 +65,7 @@ func (t *TreeWrapper) Close() {
 		return
 	}
 	t.closed = true
+	t.source = ""
 	if t.tree != nil {
 		t.tree.Close()
 		t.tree = nil

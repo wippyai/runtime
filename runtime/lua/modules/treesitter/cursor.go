@@ -42,11 +42,8 @@ func newCursor(ctx context.Context, cursor *treesitter.TreeCursor, source nodeSo
 	store := resource.GetStore(ctx)
 	if store != nil {
 		wrapper.cancelCleanup = store.AddCleanup(func() error {
-			if wrapper.cursor != nil && !wrapper.closed {
-				wrapper.cursor.Close()
-				wrapper.cursor = nil
-				wrapper.closed = true
-			}
+			wrapper.cancelCleanup = nil
+			wrapper.Close()
 			return nil
 		})
 	}
@@ -61,6 +58,7 @@ func (c *CursorWrapper) Close() {
 		return
 	}
 	c.closed = true
+	c.source = nodeSource{}
 	if c.cursor != nil {
 		c.cursor.Close()
 		c.cursor = nil

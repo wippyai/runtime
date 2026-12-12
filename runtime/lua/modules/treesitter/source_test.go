@@ -8,6 +8,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
 )
@@ -45,6 +46,10 @@ func TestNodeSourceIdentity(t *testing.T) {
  assert(q:captures(b:root_node(),second)[1].text=="beta")
  assert(cap.text=="alfa" and cap.node:text()=="alfa")
  assert(match.node:text()=="alfa")
+ local filtered = assert(treesitter.query("lua", '((identifier) @id (#eq? @id "alfa"))'))
+ assert(#filtered:matches(a:root_node(),first)==1 and #filtered:captures(a:root_node(),first)==1)
+ assert(#filtered:matches(b:root_node(),second)==0 and #filtered:captures(b:root_node(),second)==0)
+ filtered:close()
  q:close()
  `,
 	} {
@@ -63,5 +68,33 @@ func TestNodeSourceIdentity(t *testing.T) {
  b:close()
  `))
 		})
+	}
+}
+
+func TestClosedHandlesReleaseSource(t *testing.T) {
+	for _, storeClose := range []bool{false, true} {
+		ctx, cleanup := setupLeakCtx(t)
+		l := lua.NewState()
+		l.SetContext(ctx)
+		tbl, _ := Module.Build()
+		l.SetGlobal(Module.Name, tbl)
+		require.NoError(t, l.DoString(`
+			tree = assert(treesitter.parse("lua", "local a=1"))
+			cursor = tree:walk()
+		`))
+		tree := l.GetGlobal("tree").(*lua.LUserData).Value.(*TreeWrapper)
+		cursor := l.GetGlobal("cursor").(*lua.LUserData).Value.(*CursorWrapper)
+		if storeClose {
+			cleanup()
+		} else {
+			cursor.Close()
+			tree.Close()
+		}
+		assert.Empty(t, tree.source)
+		assert.Nil(t, cursor.source.text)
+		if !storeClose {
+			cleanup()
+		}
+		l.Close()
 	}
 }

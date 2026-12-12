@@ -182,10 +182,8 @@ func queryMatches(l *lua.LState) int {
 
 	matchesTable := l.NewTable()
 	for match := matches.Next(); match != nil; match = matches.Next() {
-		if match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			matchTable := matchToLuaTable(l, query.query, match, nodeSource{text: &source})
-			matchesTable.Append(matchTable)
-		}
+		matchTable := matchToLuaTable(l, query.query, match, nodeSource{text: &source})
+		matchesTable.Append(matchTable)
 	}
 
 	l.Push(matchesTable)
@@ -214,10 +212,6 @@ func queryCaptures(l *lua.LState) int {
 
 	capturesTable := l.NewTable()
 	for match, index := captures.Next(); match != nil; match, index = captures.Next() {
-		if !match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			continue
-		}
-
 		capture := match.Captures[index]
 		captureTable := l.CreateTable(0, 4)
 
