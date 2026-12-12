@@ -21,7 +21,6 @@ import (
 
 // Consumer is a queue consumer service that processes messages by invoking functions
 type Consumer struct {
-	mu      sync.Mutex
 	run     *consumerRun
 	driver  queueapi.Driver
 	funcReg function.Registry
@@ -31,14 +30,15 @@ type Consumer struct {
 	id      registry.ID
 	funcID  registry.ID
 	queueID registry.ID
+	mu      sync.Mutex
 }
 
 // Status closes on shutdown timeout too. Only done proves all workers exited.
 type consumerRun struct {
 	cancel     context.CancelFunc
 	status     chan any
-	statusOnce sync.Once
 	done       chan struct{}
+	statusOnce sync.Once
 }
 
 func (r *consumerRun) closeStatus() { r.statusOnce.Do(func() { close(r.status) }) }
@@ -159,7 +159,6 @@ func (c *Consumer) Stop(ctx context.Context) error {
 
 // worker processes messages from the delivery channel
 func (c *Consumer) worker(ctx context.Context, workerID int, deliveries <-chan *queueapi.Delivery) {
-
 	c.logger.Debug("worker started",
 		zap.String("consumer", c.id.String()),
 		zap.Int("worker_id", workerID))

@@ -18,8 +18,8 @@ import (
 )
 
 type lifecycleDriver struct {
+	out chan<- *queueapi.Delivery
 	mockDriver
-	out   chan<- *queueapi.Delivery
 	stops atomic.Int32
 	fail  bool
 }
