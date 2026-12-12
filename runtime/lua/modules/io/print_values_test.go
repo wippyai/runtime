@@ -78,3 +78,22 @@ func TestPrintStopsAtFirstWriteError(t *testing.T) {
 		})
 	}
 }
+
+type shortOutput struct{}
+
+func (shortOutput) Write([]byte) (int, error) { return 0, nil }
+
+func TestOutputReportsShortWrite(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	bindIO(l)
+	ctx, frame := ctxapi.OpenFrameContext(ctxapi.NewRootContext())
+	defer frame.Close()
+	require.NoError(t, terminal.WithTerminalContext(ctx, terminal.NewTerminalContext(nil, shortOutput{}, shortOutput{})))
+	l.SetContext(ctx)
+	for _, method := range []string{"write", "print", "eprint"} {
+		require.NoError(t, l.DoString("ok, err = io."+method+"('hello')"))
+		require.Equal(t, lua.LNil, l.GetGlobal("ok"))
+		require.ErrorIs(t, l.GetGlobal("err").(*lua.Error), io.ErrShortWrite)
+	}
+}

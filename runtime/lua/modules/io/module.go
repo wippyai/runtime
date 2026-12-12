@@ -51,7 +51,7 @@ func ioWrite(l *lua.LState) int {
 	n := l.GetTop()
 	for i := 1; i <= n; i++ {
 		s := l.ToString(i)
-		_, err := tc.Stdout.Write([]byte(s))
+		err := writeOutput(tc.Stdout, s)
 		if err != nil {
 			return outputError(l, "write stdout", err)
 		}
@@ -94,20 +94,28 @@ func ioEprint(l *lua.LState) int {
 func printLine(l *lua.LState, out io.Writer, operation string) int {
 	for i := 1; i <= l.GetTop(); i++ {
 		if i > 1 {
-			if _, err := out.Write([]byte("\t")); err != nil {
+			if err := writeOutput(out, "\t"); err != nil {
 				return outputError(l, operation, err)
 			}
 		}
 		value := l.ToStringMeta(l.Get(i)).String()
-		if _, err := out.Write([]byte(value)); err != nil {
+		if err := writeOutput(out, value); err != nil {
 			return outputError(l, operation, err)
 		}
 	}
-	if _, err := out.Write([]byte("\n")); err != nil {
+	if err := writeOutput(out, "\n"); err != nil {
 		return outputError(l, operation, err)
 	}
 	l.Push(lua.LTrue)
 	return 1
+}
+
+func writeOutput(out io.Writer, s string) error {
+	n, err := out.Write([]byte(s))
+	if err == nil && n != len(s) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func outputError(l *lua.LState, operation string, err error) int {
