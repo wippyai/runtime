@@ -17,8 +17,9 @@ import (
 
 const TypeName = "Future"
 
-// CancelFunc is set by funcs package to provide cancel functionality.
-// This avoids circular dependency while allowing cancel to be called.
+// CancelFunc is the legacy fallback for Futures without a provider handler.
+//
+// Deprecated: use NewWithCancel to bind cancellation to the creating provider.
 var CancelFunc func(l *lua.LState) int
 
 // Methods is the set of Lua methods registered on the Future type. Exported so
@@ -38,8 +39,10 @@ func init() {
 	value.RegisterTypeMethods(nil, TypeName, nil, Methods)
 }
 
-// futureCancel delegates to CancelFunc if set.
 func futureCancel(l *lua.LState) int {
+	if f, ok := l.CheckUserData(1).Value.(*Future); ok && f.cancel != nil {
+		return f.cancel(l)
+	}
 	if CancelFunc != nil {
 		return CancelFunc(l)
 	}
@@ -49,6 +52,7 @@ func futureCancel(l *lua.LState) int {
 
 // Future represents an async operation that can be awaited.
 type Future struct {
+	cancel    lua.LGoFunc
 	result    lua.LValue
 	err       error
 	Channel   *engine.Channel
@@ -60,7 +64,13 @@ type Future struct {
 
 // New creates a new Future with the given topic and channel.
 func New(topic string, ch *engine.Channel) *Future {
+	return NewWithCancel(topic, ch, nil)
+}
+
+// NewWithCancel binds the cancellation command to the provider that owns the topic.
+func NewWithCancel(topic string, ch *engine.Channel, cancel lua.LGoFunc) *Future {
 	return &Future{
+		cancel:  cancel,
 		Topic:   topic,
 		Channel: ch,
 	}
@@ -88,9 +98,12 @@ func (f *Future) CreateHandler() engine.TopicHandler {
 		}
 
 		// Store result as payload wrapper (single payload) or table of payloads
-		if len(payloads) == 1 {
+		if len(payloads) == 0 {
+			// A Go nil suppresses channel delivery. Lua nil signals empty completion.
+			f.result = lua.LNil
+		} else if len(payloads) == 1 {
 			f.result = payloadmod.WrapPayload(l, payloads[0])
-		} else if len(payloads) > 1 {
+		} else {
 			tbl := l.CreateTable(len(payloads), 0)
 			for i, pl := range payloads {
 				tbl.RawSetInt(i+1, payloadmod.WrapPayload(l, pl))

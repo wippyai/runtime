@@ -394,12 +394,12 @@ func TestFutureCancelImplYieldsAsyncCancelCommand(t *testing.T) {
 	l := lua.NewState()
 	defer l.Close()
 
-	f := future.New("@future:test", engine.NewChannel(1))
+	f := newFuture("@future:test", engine.NewChannel(1))
 	ud := l.NewUserData()
 	ud.Value = f
 	l.Push(ud)
 
-	ret := futureCancelImpl(l)
+	ret := future.Methods["cancel"](l)
 	if ret != -1 {
 		t.Fatalf("expected Lua yield return -1, got %d", ret)
 	}

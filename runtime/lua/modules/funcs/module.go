@@ -38,9 +38,6 @@ func init() {
 		"async":        executorAsync,
 	})
 
-	// Set cancel function for Future type
-	future.CancelFunc = futureCancelImpl
-
 	moduleTable = lua.CreateTable(0, 3)
 	moduleTable.RawSetString("new", lua.LGoFunc(executorNew))
 	moduleTable.RawSetString("call", lua.LGoFunc(call))
@@ -458,7 +455,7 @@ func setupAsyncYieldWithValues(l *lua.LState, regID registry.ID, payloads []payl
 		return nil, 2
 	}
 
-	f := future.New(topic, ch)
+	f := newFuture(topic, ch)
 	proc.SetTopicHandler(topic, f.CreateHandler())
 
 	yield := AcquireAsyncStartYield()
@@ -502,6 +499,10 @@ func validateTarget(l *lua.LState, target string) (registry.ID, int) {
 	}
 
 	return regID, 0
+}
+
+func newFuture(topic string, ch *engine.Channel) *future.Future {
+	return future.NewWithCancel(topic, ch, futureCancelImpl)
 }
 
 // futureCancelImpl yields an async cancel command for the future's topic.

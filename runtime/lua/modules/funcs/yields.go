@@ -200,7 +200,7 @@ func (y *AsyncCancelYield) ToCommand() dispatcher.Command { return y.AsyncCancel
 func (y *AsyncCancelYield) CmdID() dispatcher.CommandID   { return function.AsyncCancel }
 func (y *AsyncCancelYield) Release()                      { ReleaseAsyncCancelYield(y) }
 
-// HandleResult for cancel - returns nil, nil (no meaningful result).
+// HandleResult acknowledges the cancellation request with true, nil on success.
 func (y *AsyncCancelYield) HandleResult(l *lua.LState, _ any, err error) []lua.LValue {
 	if err != nil {
 		luaErr := lua.WrapErrorWithLua(l, err, "async cancel failed").
