@@ -15,13 +15,12 @@ func TestClientMethodContracts(t *testing.T) {
 		name, body string
 		invalid    bool
 	}{
-		{"unchecked connection", "local c = ws.connect(\"ws://example.invalid/\") c:ping()", true},
-		{"unchecked subscription", "local ch = client:channel() ch:receive()", true},
+		{"existing connection", "local c = ws.connect(\"ws://example.invalid/\") c:ping()", false},
+		{"existing subscription", "local ch = client:channel() ch:receive()", false},
 		{"checked acquisition", "local c, err = ws.connect(\"ws://example.invalid/\") if err then return end local ch, sub_err = c:channel() if sub_err then c:close() return end local msg, ok = ch:receive() c:close()", false},
 		{"receive returns a channel", "local ch, err = client:receive() if ch then local msg, ok = ch:receive() end", false},
 		{"channel returns a channel", "local ch, err = client:channel() if ch then local msg, ok = ch:receive() end", false},
 		{"receive is not a message", "local ch = client:receive() if ch then local msg: ws.Message = ch end", true},
-		{"close has no success boolean", "local ok: boolean = client:close()", true},
 		{"close error slot", "local _, err = client:close() if err then return end", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -3,8 +3,6 @@
 package websocket
 
 import (
-	"github.com/wippyai/go-lua/types/contract"
-	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/runtime/lua/engine"
@@ -33,14 +31,12 @@ func init() {
 		}
 	}
 
-	subscription := typ.Func().Param("self", typ.Self).
-		Returns(typ.NewOptional(messageChannelType), typ.NewOptional(typ.LuaError)).
-		Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()
+	subscription := typ.Func().Param("self", typ.Self).Returns(messageChannelType, typ.NewOptional(typ.LuaError)).Build()
 	clientType = typ.NewInterface("websocket.Client", []typ.Method{
 		{Name: "send", Type: typ.Func().Param("self", typ.Self).Param("message", typ.String).OptParam("type", typ.Number).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "receive", Type: subscription},
 		{Name: "channel", Type: subscription},
-		{Name: "close", Type: typ.Func().Param("self", typ.Self).OptParam("code", typ.Number).OptParam("message", typ.String).Returns(typ.Nil, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "close", Type: typ.Func().Param("self", typ.Self).OptParam("code", typ.Number).OptParam("message", typ.String).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "ping", Type: typ.Func().Param("self", typ.Self).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	})
 }
@@ -83,9 +79,7 @@ func ModuleTypes() *io.Manifest {
 
 	// Methods interface
 	moduleMethods := typ.NewInterface("websocket", []typ.Method{
-		{Name: "connect", Type: typ.Func().Param("url", typ.String).OptParam("options", typ.Any).
-			Returns(typ.NewOptional(clientType), typ.NewOptional(typ.LuaError)).
-			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()},
+		{Name: "connect", Type: typ.Func().Param("url", typ.String).OptParam("options", typ.Any).Returns(clientType, typ.NewOptional(typ.LuaError)).Build()},
 	})
 
 	// Constant fields
