@@ -54,11 +54,10 @@ func encodeFunc(l *lua.LState) int {
 		extractOptions(optionsTable, &options)
 	}
 
-	if value.HasMixedTable(luaVal.(*lua.LTable)) {
-		return invalidError(l, "cannot encode a table mixing sequence indices and mapping keys")
+	goVal, err := value.ToGoAnyPreservingKeys(luaVal)
+	if err != nil {
+		return invalidError(l, err.Error())
 	}
-
-	goVal := value.ToGoAny(luaVal)
 
 	if len(options.FieldOrder) > 0 || options.SortUnordered {
 		node := yaml.Node{}

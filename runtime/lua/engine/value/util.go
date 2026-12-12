@@ -3,6 +3,8 @@
 package value
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 
@@ -261,10 +263,28 @@ func GetFunc(l *lua.LState, value lua.LValue, field string) (*lua.LFunction, boo
 // ToGoAny converts a lua.LValue to its Go equivalent.
 func ToGoAny(v lua.LValue) any {
 	var path [tableVisitStackSize]*lua.LTable
-	return toGoAny(v, path[:0])
+	var c tableConverter
+	return c.toGoAny(v, path[:0])
 }
 
-func toGoAny(v lua.LValue, path []*lua.LTable) any {
+// ToGoAnyPreservingKeys converts a value and reports any fields that would be
+// omitted from a sequence or overwritten in a string-keyed map.
+func ToGoAnyPreservingKeys(v lua.LValue) (any, error) {
+	var path [tableVisitStackSize]*lua.LTable
+	c := tableConverter{preserveKeys: true}
+	result := c.toGoAny(v, path[:0])
+	if c.err != nil {
+		return nil, c.err
+	}
+	return result, nil
+}
+
+type tableConverter struct {
+	err          error
+	preserveKeys bool
+}
+
+func (c *tableConverter) toGoAny(v lua.LValue, path []*lua.LTable) any {
 	if v == nil {
 		return nil
 	}
@@ -281,7 +301,7 @@ func toGoAny(v lua.LValue, path []*lua.LTable) any {
 	case lua.LTString:
 		return string(v.(lua.LString))
 	case lua.LTTable:
-		return tableToGoAny(v.(*lua.LTable), path)
+		return c.tableToGoAny(v.(*lua.LTable), path)
 	case lua.LTUserData:
 		if v == lua.LValue(JSONNull) {
 			return nil
@@ -297,7 +317,10 @@ func toGoAny(v lua.LValue, path []*lua.LTable) any {
 	}
 }
 
-func tableToGoAny(tbl *lua.LTable, path []*lua.LTable) any {
+func (c *tableConverter) tableToGoAny(tbl *lua.LTable, path []*lua.LTable) any {
+	if c.err != nil {
+		return nil
+	}
 	for _, visited := range path {
 		if visited == tbl {
 			return recursiveTableReference
@@ -307,7 +330,11 @@ func tableToGoAny(tbl *lua.LTable, path []*lua.LTable) any {
 
 	maxn := tbl.MaxN()
 	if maxn > 0 {
-		return tableToSlice(tbl, maxn, path)
+		if c.preserveKeys && !hasOnlySequenceKeys(tbl, maxn) {
+			c.err = errMixedTable
+			return nil
+		}
+		return c.tableToSlice(tbl, maxn, path)
 	}
 	// An empty table keeps the shape of the allocation its author selected.
 	// A hash allocation (table.create(0, n), or any authored key) is an
@@ -319,35 +346,43 @@ func tableToGoAny(tbl *lua.LTable, path []*lua.LTable) any {
 	if tbl.Array != nil && tbl.Strdict == nil && tbl.Dict == nil {
 		return []any{}
 	}
-	return tableToMap(tbl, path)
+	return c.tableToMap(tbl, path)
 }
 
 // TableToMap converts a Lua table to a Go map.
 func TableToMap(tbl *lua.LTable) map[string]any {
 	var path [tableVisitStackSize]*lua.LTable
-	return tableToMap(tbl, append(path[:0], tbl))
+	var c tableConverter
+	return c.tableToMap(tbl, append(path[:0], tbl))
 }
 
-func tableToMap(tbl *lua.LTable, path []*lua.LTable) map[string]any {
+func (c *tableConverter) tableToMap(tbl *lua.LTable, path []*lua.LTable) map[string]any {
 	result := make(map[string]any, tableMapCap(tbl))
 	if tbl.Array != nil {
 		for i, value := range tbl.Array {
 			if value != lua.LNil {
-				result[strconv.Itoa(i+1)] = toGoAny(value, path)
+				result[strconv.Itoa(i+1)] = c.toGoAny(value, path)
 			}
 		}
 	}
 	if tbl.Strdict != nil {
 		for key, value := range tbl.Strdict {
 			if value != lua.LNil {
-				result[key] = toGoAny(value, path)
+				result[key] = c.toGoAny(value, path)
 			}
 		}
 	}
 	if tbl.Dict != nil {
 		for key, value := range tbl.Dict {
 			if value != lua.LNil {
-				result[key.String()] = toGoAny(value, path)
+				name := key.String()
+				if c.preserveKeys {
+					if _, exists := result[name]; exists {
+						c.err = fmt.Errorf("multiple mapping keys encode as %q", name)
+						return nil
+					}
+				}
+				result[name] = c.toGoAny(value, path)
 			}
 		}
 	}
@@ -371,48 +406,43 @@ func tableMapCap(tbl *lua.LTable) int {
 // TableToSlice converts a Lua table to a Go slice.
 func TableToSlice(tbl *lua.LTable, maxn int) []any {
 	var path [tableVisitStackSize]*lua.LTable
-	return tableToSlice(tbl, maxn, append(path[:0], tbl))
+	var c tableConverter
+	return c.tableToSlice(tbl, maxn, append(path[:0], tbl))
 }
 
-func tableToSlice(tbl *lua.LTable, maxn int, path []*lua.LTable) []any {
+func (c *tableConverter) tableToSlice(tbl *lua.LTable, maxn int, path []*lua.LTable) []any {
 	result := make([]any, 0, maxn)
 	for i := 1; i <= maxn; i++ {
-		result = append(result, toGoAny(tbl.RawGetInt(i), path))
+		result = append(result, c.toGoAny(tbl.RawGetInt(i), path))
 	}
 	return result
 }
 
-// HasMixedTable reports whether ToGoAny would choose a sequence and omit
-// mapping fields in t or any of its nested values. Codecs that must preserve
-// these fields can reject the input before conversion.
-func HasMixedTable(t *lua.LTable) bool {
-	return hasMixedTable(t, make(map[*lua.LTable]bool))
+// The array slots themselves are valid indices. Only hash-backed entries
+// can be lost when tableToSlice reads positions 1 through maxIndex.
+func hasOnlySequenceKeys(t *lua.LTable, maxIndex int) bool {
+	for _, item := range t.Strdict {
+		if item != lua.LNil {
+			return false
+		}
+	}
+	for key, item := range t.Dict {
+		if item != lua.LNil && !isSequenceIndex(key, maxIndex) {
+			return false
+		}
+	}
+	return true
 }
 
-func hasMixedTable(t *lua.LTable, seen map[*lua.LTable]bool) bool {
-	if seen[t] {
+func isSequenceIndex(key lua.LValue, maxIndex int) bool {
+	switch k := key.(type) {
+	case lua.LInteger:
+		return k >= 1 && k <= lua.LInteger(maxIndex)
+	case lua.LNumber:
+		return k >= 1 && k <= lua.LNumber(maxIndex) && k == lua.LNumber(int(k))
+	default:
 		return false
 	}
-	seen[t] = true
-	maxIndex := t.MaxN()
-	mixed := false
-	t.ForEach(func(key, item lua.LValue) {
-		if mixed {
-			return
-		}
-		if maxIndex > 0 {
-			switch k := key.(type) {
-			case lua.LInteger:
-				mixed = k < 1 || k > lua.LInteger(maxIndex)
-			case lua.LNumber:
-				mixed = k < 1 || k > lua.LNumber(maxIndex) || k != lua.LNumber(int(k))
-			default:
-				mixed = true
-			}
-		}
-		if child, ok := item.(*lua.LTable); ok && !mixed {
-			mixed = hasMixedTable(child, seen)
-		}
-	})
-	return mixed
 }
+
+var errMixedTable = errors.New("cannot encode a table mixing sequence indices and mapping keys")

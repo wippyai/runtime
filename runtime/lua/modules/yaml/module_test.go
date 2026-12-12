@@ -435,6 +435,11 @@ func TestEncodeSharedAndSparseTables(t *testing.T) {
 		assert(not err)
 		local value, decodeErr = yaml.decode(out)
 		assert(not decodeErr and value.a[1]=="first" and value.b[3]=="last")
+		local conflict, key_err = yaml.encode({settings = {[false] = 1, ["false"] = 2}})
+		assert(conflict == nil and key_err and key_err:kind() == "Invalid", "lost a colliding key")
+		local distinct = assert(yaml.encode({settings = {[false] = 1, enabled = 2}}))
+		local decoded = assert(yaml.decode(distinct))
+		assert(decoded.settings["false"] == 1 and decoded.settings.enabled == 2)
 		local cycle = {}
 		cycle.self = cycle
 		cycle.data = {1, label="red"}
