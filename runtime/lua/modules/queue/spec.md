@@ -103,7 +103,17 @@ Returns operational stats for a declared queue.
 |-------|------|----------|-------|
 | queue_id | string | yes | Queue identifier (format: "namespace:name") |
 
-**Returns:** `table, nil` where table may contain `message_count`, `consumer_count`, and `ready` keys (driver-dependent).
+**Returns:** `table, nil` on success. Keep absent fields distinct from zero.
+
+| Driver | `message_count` | Other fields |
+| --- | --- | --- |
+| Memory | Messages still in the driver queue | `ready` equals that count |
+| AMQP | Ready messages from passive inspection | `ready` equals that count. `consumer_count` counts broker subscriptions |
+| SQS | Approximate visible plus in-flight messages | `ready` is visible and `in_flight` is currently invisible. Delayed messages are excluded |
+
+Driver attribute bags can also expose custom fields. For lookup-only attributes,
+Lua probes the four standard keys. A zero count does not prove that handlers
+finished or that any particular business operation succeeded.
 
 **Errors (structured):**
 
@@ -114,6 +124,7 @@ Returns operational stats for a declared queue.
 | queue ID empty | errors.INVALID | no |
 | queue not found | errors.INTERNAL | no |
 | driver not found | errors.INTERNAL | no |
+| driver returns no statistics or conversion fails | errors.INTERNAL | no |
 | driver get info fails | errors.INTERNAL | no |
 
 ## Types
