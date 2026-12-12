@@ -33,8 +33,8 @@ type PipeContext struct {
 	activeSurface ttyapi.Surface
 	Surface       func(ttyapi.SurfaceOptions) (ttyapi.Surface, error)
 	Args          []string
-	surfaceMu     sync.Mutex
 	inputReader   terminalReader
+	surfaceMu     sync.Mutex
 	closed        bool
 }
 
@@ -54,11 +54,11 @@ func (pc *PipeContext) Reader() io.Reader {
 // Multiple dispatcher workers may read from the same port. Serialize one
 // command at a time and deliver bytes before a simultaneous terminal error.
 type terminalReader struct {
+	reader  *bufio.Reader
+	input   io.Reader
+	pending error
 	once    sync.Once
 	mu      sync.Mutex
-	input   io.Reader
-	reader  *bufio.Reader
-	pending error
 }
 
 func (r *terminalReader) Read(p []byte) (int, error) {
