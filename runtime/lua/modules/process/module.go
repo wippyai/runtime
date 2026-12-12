@@ -650,6 +650,27 @@ func unlink(l *lua.LState) int {
 	return -1
 }
 
+// registryScope defaults only omitted or nil mutation selectors to local.
+// A nil lookup selector uses composed resolution and is handled by the caller.
+func registryScope(raw lua.LValue) (topology.RegistrationMode, bool) {
+	if raw == lua.LNil {
+		return topology.Local, true
+	}
+	if raw.Type() == lua.LTNumber || raw.Type() == lua.LTInteger {
+		switch lua.LVAsNumber(raw) {
+		case lua.LNumber(topology.Local):
+			return topology.Local, true
+		case lua.LNumber(topology.Eventual):
+			return topology.Eventual, true
+		case lua.LNumber(topology.Consistent):
+			return topology.Consistent, true
+		case lua.LNumber(topology.Strong):
+			return topology.Strong, true
+		}
+	}
+	return topology.Local, false
+}
+
 func registryRegister(l *lua.LState) int {
 	reg, ok := getRegistry(l)
 	if !ok {
@@ -669,7 +690,6 @@ func registryRegister(l *lua.LState) int {
 	//   scope: process.registry.LOCAL | EVENTUAL | CONSISTENT | STRONG (default LOCAL)
 	// Foreign PID (pid != self) requires process.registry.foreign on the
 	// target PID in addition to the per-scope register capability on the name.
-	mode := topology.Local
 	p := self
 
 	if l.GetTop() >= 2 && l.Get(2) != lua.LNil {
@@ -684,14 +704,10 @@ func registryRegister(l *lua.LState) int {
 		p = parsed
 	}
 
-	if l.GetTop() >= 3 && l.Get(3) != lua.LNil {
-		num := l.Get(3)
-		if num.Type() != lua.LTNumber && num.Type() != lua.LTInteger {
-			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be a number (process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG)"))
-		}
-		mode = topology.RegistrationMode(int(lua.LVAsNumber(num)))
+	mode, valid := registryScope(l.Get(3))
+	if !valid {
+		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
 	}
-
 	// Mounting a name on a foreign PID is gated by an explicit second-axis
 	// capability — the per-scope register permission gates the NAME, this
 	// gates the TARGET PID. Default policy should deny; operators grant
@@ -817,20 +833,15 @@ func registryLookup(l *lua.LState) int {
 
 	name := l.CheckString(1)
 	if l.GetTop() >= 2 && l.Get(2) != lua.LNil {
-		raw := l.Get(2)
-		if raw.Type() != lua.LTNumber && raw.Type() != lua.LTInteger {
+		mode, valid := registryScope(l.Get(2))
+		if !valid {
 			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
 		}
-		number := lua.LVAsNumber(raw)
-		if number != lua.LNumber(topology.Local) && number != lua.LNumber(topology.Eventual) &&
-			number != lua.LNumber(topology.Consistent) && number != lua.LNumber(topology.Strong) {
-			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
-		}
-		timeout, invalid := lookupTimeout(l, topology.RegistrationMode(number))
+		timeout, invalid := lookupTimeout(l, mode)
 		if invalid != "" {
 			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, invalid))
 		}
-		p, found, err := topology.LookupScopedPID(ctx, name, topology.RegistrationMode(number))
+		p, found, err := topology.LookupScopedPID(ctx, name, mode)
 		if err != nil {
 			kind := lua.Internal
 			if errors.Is(err, topology.ErrNameRegistryUnavailable) {
@@ -942,14 +953,10 @@ func registryUnregister(l *lua.LState) int {
 	name := l.CheckString(1)
 	secAttrs := map[string]any{"pid": self.String()}
 
-	// Check for mode argument.
-	mode := topology.Local
-	if l.GetTop() >= 2 {
-		if modeVal := l.Get(2); modeVal.Type() == lua.LTNumber || modeVal.Type() == lua.LTInteger {
-			mode = topology.RegistrationMode(int(lua.LVAsNumber(modeVal)))
-		}
+	mode, valid := registryScope(l.Get(2))
+	if !valid {
+		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
 	}
-
 	switch mode {
 	case topology.Consistent, topology.Strong:
 		permission := "process.registry.unregister.consistent"
