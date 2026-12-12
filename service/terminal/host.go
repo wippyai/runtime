@@ -253,7 +253,10 @@ func (h *Host) Run(ctx context.Context, start *process.Start) (pid.PID, error) {
 // Terminate implements process.Host.
 func (h *Host) Terminate(_ context.Context, processID pid.PID) error {
 	h.log.Debug("process terminate requested", zap.String("pid", processID.String()))
-	return nil
+	if h.scheduler == nil {
+		return ErrHostNotRunning
+	}
+	return h.scheduler.Terminate(processID)
 }
 
 func (h *Host) AcceptsFrameAttachments() bool { return true }
