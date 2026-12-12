@@ -258,10 +258,11 @@ Returns current process options.
 | Field | Type | Notes |
 |-------|------|-------|
 | trap_links | boolean | Whether LINK_DOWN events are delivered |
+| upgradable | boolean | Whether OUTDATED delivery is enabled |
 
 ### set_options(options: table) -> boolean, error
 
-Sets process options.
+Updates only the supplied flags. Invalid updates leave both flags unchanged. An empty table is a successful no-op.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -272,6 +273,7 @@ Sets process options.
 | Field | Type | Notes |
 |-------|------|-------|
 | trap_links | boolean | Enable/disable LINK_DOWN event delivery |
+| upgradable | boolean | Enable/disable OUTDATED delivery |
 
 **Returns:** `true, nil` on success, or `false, error` on failure
 
@@ -279,6 +281,8 @@ Sets process options.
 - `"options parameter must be a table"`
 - `"no process context"`
 - `"trap_links must be a boolean"`
+- `"upgradable must be a boolean"`
+- `"option keys must be strings"`
 - `"option <name> is not supported"`
 
 ### inbox() -> channel
@@ -384,9 +388,9 @@ Creates a Spawner with custom spawn options for child processes.
 **Returns:** `Spawner` object
 
 **Notes:**
-- Options are opaque in this module and are forwarded unchanged to the host/runtime.
-- Host implementations may interpret specific option keys (for example lifecycle, routing, or transport options).
-- Validation of host-specific keys happens at the target host layer, not in `process` Lua module.
+- Use string keys. The `network` and `terminal` selectors require string values.
+- A nonempty network selector requires `network.select` on the chosen network ID.
+- The host and frame resolvers interpret additional options during launch.
 
 ## process.registry
 

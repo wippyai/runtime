@@ -511,42 +511,41 @@ func setOptions(l *lua.LState) int {
 	}
 
 	options := l.CheckTable(1)
-	var unsupportedOption string
-
-	options.ForEach(func(k lua.LValue, v lua.LValue) {
-		if k.Type() != lua.LTString {
+	// Stage partial updates so validation failures leave both flags intact.
+	trapLinks, upgradable := proc.IsTrapLinks(), proc.IsUpgradable()
+	var invalid string
+	options.ForEach(func(k, v lua.LValue) {
+		if invalid != "" {
 			return
 		}
-		key := string(k.(lua.LString))
-
+		key, ok := k.(lua.LString)
+		if !ok {
+			invalid = "option keys must be strings"
+			return
+		}
 		switch key {
-		case "trap_links":
-			if v.Type() != lua.LTBool {
-				unsupportedOption = "trap_links must be a boolean"
+		case "trap_links", "upgradable":
+			flag, ok := v.(lua.LBool)
+			if !ok {
+				invalid = string(key) + " must be a boolean"
 				return
 			}
-			proc.SetTrapLinks(bool(v.(lua.LBool)))
-		case "upgradable":
-			if v.Type() != lua.LTBool {
-				unsupportedOption = "upgradable must be a boolean"
-				return
+			if key == "trap_links" {
+				trapLinks = bool(flag)
+			} else {
+				upgradable = bool(flag)
 			}
-			proc.SetUpgradable(bool(v.(lua.LBool)))
 		default:
-			if unsupportedOption == "" {
-				unsupportedOption = fmt.Sprintf("option %s is not supported", key)
-			}
+			invalid = fmt.Sprintf("option %s is not supported", key)
 		}
 	})
-
-	if unsupportedOption != "" {
-		l.Push(lua.LBool(false))
-		l.Push(newProcessError(l, lua.Invalid, unsupportedOption))
-	} else {
-		l.Push(lua.LBool(true))
-		l.Push(lua.LNil)
+	if invalid != "" {
+		return pushProcessError(l, lua.LFalse, newProcessError(l, lua.Invalid, invalid))
 	}
-
+	proc.SetTrapLinks(trapLinks)
+	proc.SetUpgradable(upgradable)
+	l.Push(lua.LTrue)
+	l.Push(lua.LNil)
 	return 2
 }
 
