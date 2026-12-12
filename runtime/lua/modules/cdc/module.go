@@ -417,6 +417,15 @@ func streamOptionsFromLua(l *lua.LState, idx int) (cdcapi.StreamOptions, *lua.Er
 	if opts.Ops, errMsg = stringArrayField(table, "ops"); errMsg != "" {
 		return opts, invalidStreamOption(l, errMsg)
 	}
+	// An unknown operation silently drops matching work even if other
+	// operations in the same list are valid. Snapshot uses a separate option.
+	for i, op := range opts.Ops {
+		switch strings.ToLower(strings.TrimSpace(op)) {
+		case "insert", "update", "delete", "truncate":
+		default:
+			return opts, invalidStreamOption(l, fmt.Sprintf("ops[%d] must be insert, update, delete or truncate", i+1))
+		}
+	}
 	if v := table.RawGetString("buffer"); v != lua.LNil {
 		if v.Type() != lua.LTNumber && v.Type() != lua.LTInteger {
 			return opts, invalidStreamOption(l, "buffer must be a number")

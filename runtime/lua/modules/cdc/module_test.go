@@ -269,25 +269,38 @@ func TestStreamRejectsInvalidBuffer(t *testing.T) {
 	`))
 }
 
+func TestLiveOperationFilters(t *testing.T) {
+	l := newStateWithInspector(t, &fakeInspector{})
+	require.NoError(t, l.DoString(`
+ for _,ops in ipairs({{}, {" INSERT ", "Update", "delete", "TRUNCATE", "insert"}}) do
+  local stream, err = cdc.stream("source", {ops=ops})
+  assert(stream and not err)
+  stream:close()
+ end
+ `))
+}
+
 func TestStreamRejectsMalformedOptions(t *testing.T) {
 	cases := map[string]string{
-		"tables type":          `{ tables = "accounts" }`,
-		"tables element":       `{ tables = { 1 } }`,
-		"ops element":          `{ ops = { "insert", 2 } }`,
-		"fractional buffer":    `{ buffer = 1.5 }`,
-		"zero buffer":          `{ buffer = 0 }`,
-		"oversized buffer":     `{ buffer = 65537 }`,
-		"max bytes type":       `{ max_bytes = "4096" }`,
-		"fractional max bytes": `{ max_bytes = 1.5 }`,
-		"zero max bytes":       `{ max_bytes = 0 }`,
-		"negative max bytes":   `{ max_bytes = -1 }`,
-		"infinite max bytes":   `{ max_bytes = math.huge }`,
-		"snapshot type":        `{ snapshot = "true" }`,
-		"after type":           `{ after = 42 }`,
-		"empty after":          `{ after = "" }`,
-		"whitespace after":     `{ after = " \t\n" }`,
-		"unknown field":        `{ unsupported = true }`,
-		"numeric field":        `{ [1] = "unsupported" }`,
+		"tables type":                `{ tables = "accounts" }`,
+		"tables element":             `{ tables = { 1 } }`,
+		"operation typo":             `{ops = {"insert", "udpate"}}`,
+		"snapshot as live operation": `{ops = {"snapshot"}}`,
+		"ops element":                `{ ops = { "insert", 2 } }`,
+		"fractional buffer":          `{ buffer = 1.5 }`,
+		"zero buffer":                `{ buffer = 0 }`,
+		"oversized buffer":           `{ buffer = 65537 }`,
+		"max bytes type":             `{ max_bytes = "4096" }`,
+		"fractional max bytes":       `{ max_bytes = 1.5 }`,
+		"zero max bytes":             `{ max_bytes = 0 }`,
+		"negative max bytes":         `{ max_bytes = -1 }`,
+		"infinite max bytes":         `{ max_bytes = math.huge }`,
+		"snapshot type":              `{ snapshot = "true" }`,
+		"after type":                 `{ after = 42 }`,
+		"empty after":                `{ after = "" }`,
+		"whitespace after":           `{ after = " \t\n" }`,
+		"unknown field":              `{ unsupported = true }`,
+		"numeric field":              `{ [1] = "unsupported" }`,
 	}
 	for name, options := range cases {
 		t.Run(name, func(t *testing.T) {
