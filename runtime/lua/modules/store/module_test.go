@@ -4,8 +4,10 @@ package store
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
+	"time"
 
 	lua "github.com/wippyai/go-lua"
 	ctxapi "github.com/wippyai/runtime/api/context"
@@ -666,5 +668,61 @@ func TestRichYieldErrorKinds(t *testing.T) {
 				t.Fatalf("kind = %s, want %s", luaErr.Kind(), tt.kind)
 			}
 		})
+	}
+}
+
+func TestStoreTTLBounds(t *testing.T) {
+	l := setupStateWithContext(nil)
+	defer l.Close()
+	for _, tc := range []struct {
+		v    lua.LValue
+		want time.Duration
+	}{
+		{lua.LString("1"), -1}, {lua.LNumber(-1), -1}, {lua.LNumber(math.NaN()), -1}, {lua.LNumber(math.Inf(1)), -1}, {lua.LNumber(1e12), -1}, {lua.LNumber(1e-12), -1},
+		{lua.LNil, 0}, {lua.LNumber(0), 0}, {lua.LNumber(0.25), 250 * time.Millisecond}, {lua.LInteger(3), 3 * time.Second},
+	} {
+		for _, op := range []string{"set", "put"} {
+			l.SetTop(0)
+			ud := l.NewUserData()
+			ud.Value = NewStore(l.Context(), "app:cache", nil, newMemoryStore())
+			l.Push(ud)
+			l.Push(lua.LString("k"))
+			l.Push(lua.LTrue)
+			if op == "set" {
+				l.Push(tc.v)
+			} else {
+				opts := l.NewTable()
+				opts.RawSetString("ttl", tc.v)
+				l.Push(opts)
+			}
+			n := storeMethods[op](l)
+			if n == 2 {
+				e, ok := l.Get(-1).(*lua.Error)
+				if tc.want >= 0 || !ok || e.Kind() != lua.Invalid || l.Get(-2) != lua.LNil {
+					t.Errorf("%s(%v) unexpected error %v", op, tc.v, e)
+				}
+				continue
+			}
+			var got time.Duration
+			switch y := l.Get(-1).(type) {
+			case *SetYield:
+				got = y.Entry.TTL
+				y.Release()
+			case *PutYield:
+				got = y.Opts.TTL
+				y.Release()
+			default:
+				t.Fatalf("unexpected result %v", l.Get(-1))
+			}
+			if tc.want < 0 || got != tc.want {
+				t.Errorf("%s(%v) dispatched with %v", op, tc.v, got)
+			}
+		}
+	}
+}
+
+func TestListLimitIntOverflow(t *testing.T) {
+	if n, ok := nonNegativeIntFromLua(lua.LNumber(0x1p63)); ok {
+		t.Fatalf("accepted out-of-range list limit as %d", n)
 	}
 }
