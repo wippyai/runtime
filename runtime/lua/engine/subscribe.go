@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
@@ -33,20 +34,48 @@ type subscribeContext struct {
 	mu        sync.RWMutex
 }
 
+// ListenerContract describes the values process.listen promises to its reader.
+// A channel may already contain values decoded under the original contract.
+type ListenerContract struct {
+	Message bool
+	Type    *lua.LType
+}
+
+func (c *ListenerContract) matches(other *ListenerContract) bool {
+	if c == nil || other == nil {
+		return c == other
+	}
+	if c.Message != other.Message {
+		return false
+	}
+	if c.Type == nil || other.Type == nil {
+		return c.Type == other.Type
+	}
+	return typ.TypeEquals(c.Type.Inner(), other.Type.Inner())
+}
+
 // add creates or returns an existing subscription for a topic.
 // If the topic is already subscribed, returns the existing subscription.
 // The bufSize parameter is only used when creating a new subscription.
 // Subscription owns the channel - callers should not create channels.
 func (m *subscribeContext) add(topic string, bufSize int) (*subscription, error) {
+	return m.addWithContract(topic, bufSize, nil)
+}
+
+func (m *subscribeContext) addWithContract(topic string, bufSize int, contract *ListenerContract) (*subscription, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if existing, exists := m.byTopic[topic]; exists {
+		if !existing.contract.matches(contract) {
+			return nil, runtimelua.NewTopicAlreadySubscribedError(topic)
+		}
 		return existing, nil
 	}
 
 	ch := NewChannel(bufSize)
 	sub := m.newSubscriptionLocked(topic, ch)
+	sub.contract = contract
 	m.byTopic[topic] = sub
 	m.byChannel[ch] = topic
 	return sub, nil
@@ -163,7 +192,8 @@ func (m *subscribeContext) snapshotSubscriptions() []*subscription {
 
 // subscription links a topic to a channel.
 type subscription struct {
-	channel *Channel
+	contract *ListenerContract
+	channel  *Channel
 	// Cleanup can be requested before the producer has finished registering
 	// its hook (for example when a bounded relay overflows during startup).
 	// Keep that request pending until the hook is installed instead of
@@ -249,6 +279,7 @@ func subscriptionFrameFromPayloads(payloads payload.Payloads) (*SubscriptionFram
 // If ExistingChannel is nil, subscription creates the channel.
 // If ExistingChannel is set, it is used instead (for externally-owned channels).
 type SubscribeRequest struct {
+	Contract        *ListenerContract
 	Handler         TopicHandler
 	ExistingChannel *Channel
 	Topic           string

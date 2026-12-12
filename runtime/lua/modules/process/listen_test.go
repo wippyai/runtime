@@ -12,6 +12,7 @@ import (
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
+	"github.com/wippyai/runtime/runtime/lua/engine"
 	luapayload "github.com/wippyai/runtime/runtime/lua/engine/payload"
 	systempayload "github.com/wippyai/runtime/system/payload"
 )
@@ -28,7 +29,7 @@ func TestTypedListenFiltersDecodedMapsAndRetainsSender(t *testing.T) {
 			options := l.NewTable()
 			options.RawSetString("message", lua.LBool(message))
 			options.RawSetString("type", lua.NewLType(typ.NewRecord().Field("count", typ.Integer).Build()))
-			handler, err := listenHandler(options)
+			handler, err := listenHandler(options, &engine.ListenerContract{})
 			require.NoError(t, err)
 			source := pid.PID{Node: "remote-node", Host: "supervisor", UniqID: "actor-17"}
 			for _, bad := range []payload.Payload{
@@ -57,7 +58,7 @@ func TestTypedListenDecodeFailureDoesNotBecomeOptionalNil(t *testing.T) {
 	defer l.Close()
 	options := l.NewTable()
 	options.RawSetString("type", lua.NewLType(typ.NewOptional(typ.String)))
-	handler, err := listenHandler(options)
+	handler, err := listenHandler(options, &engine.ListenerContract{})
 	require.NoError(t, err)
 	require.Nil(t, handler(context.Background(), l, pid.PID{}, "request",
 		[]payload.Payload{payload.NewPayload([]byte("{broken"), payload.JSON)}))
@@ -78,9 +79,9 @@ func TestListenRejectsInvalidOptions(t *testing.T) {
 	} {
 		options := l.NewTable()
 		options.RawSetString(test.key, test.value)
-		_, err := listenHandler(options)
+		_, err := listenHandler(options, &engine.ListenerContract{})
 		require.Error(t, err)
 	}
-	_, err := listenHandler(lua.LTrue)
+	_, err := listenHandler(lua.LTrue, &engine.ListenerContract{})
 	require.Error(t, err)
 }

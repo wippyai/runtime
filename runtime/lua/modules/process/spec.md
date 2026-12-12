@@ -306,42 +306,27 @@ Returns channel for receiving lifecycle events (CANCEL, EXIT, LINK_DOWN, MONITOR
 | result | table? | For EXIT: `{value: any}` or `{error: string}` |
 | deadline | string? | For CANCEL: deadline timestamp |
 
-### listen(topic: string, options?: table) -> channel
+### listen(topic: string, options?: table) -> channel?, error?
 
-Subscribes to a custom topic.
+Subscribe to a nonempty application topic. The `@` prefix is reserved.
+Check for `nil, error` before receiving. Unknown options fail validation.
 
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| topic | string | yes | - | Topic name (cannot start with `@`) |
-| options | table | no | nil | Subscription options |
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| message | boolean | false | Wrap the decoded value in a Message when true |
+| type | Lua type value | absent | Filter out inputs that fail decoding or receiver validation |
 
-**options fields:**
+Repeated calls in one process with the same topic, message mode and equivalent
+type reuse one channel. Readers compete for deliveries. A conflicting request
+returns an error and leaves the existing listener intact. To change modes,
+coordinate the readers and unsubscribe first.
 
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| message | boolean | false | If true, receive Message objects; if false, receive raw payloads |
+### unlisten(channel: channel) -> boolean, error?
 
-**Returns:** `channel` - yields until subscribed
-
-**Yields:** until subscription established
-
-**Errors (strings):**
-- `"topic cannot be empty"`
-- `"cannot listen to @ topics"` - reserved prefix
-
-**Notes:**
-- Default: receives raw Lua values (tables, strings, etc.)
-- With `{message = true}`: receives Message objects with `:topic()`, `:payload()`, `:from()` methods
-
-### unlisten(channel: channel) -> nil
-
-Unsubscribes from a topic.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| channel | channel | yes | - | Channel returned by `listen()` |
-
-**Yields:** until unsubscription complete
+Pass the channel returned by `listen()`. Successful teardown returns true
+and closes the channel. Already buffered values can still be drained through
+that handle. A second teardown returns false and an error. Passing a topic
+string raises an argument error.
 
 ### upgrade(id?: string, ...)
 
@@ -589,8 +574,9 @@ Returned by `process.inbox()` receive or `process.listen()` with `{message = tru
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | topic | () | string | Topic the message was sent to |
-| payload | () | any | Message payload(s) - single value or table of values |
-| from | () | string? | Sender PID, or nil if unknown |
+| payload | () | any | nil, one payload wrapper, or an ordered table of wrappers |
+| data | () | any | Decoded value, nil for no body, or an indexed table for multiple arguments |
+| from | () | string | Sender PID, or an empty string if unknown |
 
 ### Spawner
 
