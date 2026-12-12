@@ -273,6 +273,10 @@ func placedImagesFromLua(v lua.LValue) ([]ttyapi.PlacedImage, error) {
 				}
 				*f.dest = n
 			}
+			// Only an omitted crop may use the native full-image sentinel.
+			if p.Source.Width == 0 || p.Source.Height == 0 {
+				return nil, ttyapi.ErrImageInvalid
+			}
 		}
 		images = append(images, ttyapi.PlacedImage{Resource: img.image, Placement: p})
 	}
