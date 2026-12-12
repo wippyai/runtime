@@ -37,3 +37,19 @@ func BenchmarkExporterRecord(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkExporterSeriesEviction(b *testing.B) {
+	e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 32})
+	b.Cleanup(func() { _ = e.Close() })
+	var labels [64]api.Labels
+	for i := range labels {
+		labels[i] = api.Labels{"worker": strconv.Itoa(i)}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := e.Record("jobs_total", api.TypeCounter, 1, labels[i%len(labels)]); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -18,9 +18,7 @@ func TestNewExporter(t *testing.T) {
 	e := NewExporter()
 	require.NotNil(t, e)
 	assert.NotNil(t, e.registry)
-	assert.NotNil(t, e.counters)
-	assert.NotNil(t, e.gauges)
-	assert.NotNil(t, e.histograms)
+	assert.NotNil(t, e.families)
 }
 
 func TestExporter_Name(t *testing.T) {
@@ -37,7 +35,7 @@ func TestExporter_RecordCounter(t *testing.T) {
 	err = e.Record("test_counter", api.TypeCounter, 2.0, nil)
 	require.NoError(t, err)
 
-	assert.Len(t, e.counters, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordCounterWithLabels(t *testing.T) {
@@ -47,7 +45,7 @@ func TestExporter_RecordCounterWithLabels(t *testing.T) {
 	err := e.Record("requests_total", api.TypeCounter, 1.0, labels)
 	require.NoError(t, err)
 
-	assert.Len(t, e.counters, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordGauge(t *testing.T) {
@@ -59,7 +57,7 @@ func TestExporter_RecordGauge(t *testing.T) {
 	err = e.Record("test_gauge", api.TypeGauge, 100.0, nil)
 	require.NoError(t, err)
 
-	assert.Len(t, e.gauges, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordGaugeWithLabels(t *testing.T) {
@@ -69,7 +67,7 @@ func TestExporter_RecordGaugeWithLabels(t *testing.T) {
 	err := e.Record("memory_usage", api.TypeGauge, 1024.0, labels)
 	require.NoError(t, err)
 
-	assert.Len(t, e.gauges, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordHistogram(t *testing.T) {
@@ -81,7 +79,7 @@ func TestExporter_RecordHistogram(t *testing.T) {
 	err = e.Record("request_duration", api.TypeHistogram, 1.2, nil)
 	require.NoError(t, err)
 
-	assert.Len(t, e.histograms, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordHistogramWithLabels(t *testing.T) {
@@ -91,7 +89,7 @@ func TestExporter_RecordHistogramWithLabels(t *testing.T) {
 	err := e.Record("http_duration", api.TypeHistogram, 0.05, labels)
 	require.NoError(t, err)
 
-	assert.Len(t, e.histograms, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_Handler(t *testing.T) {
@@ -147,27 +145,6 @@ func TestExporter_ConcurrentRecords(t *testing.T) {
 	body := rec.Body.String()
 	assert.Contains(t, body, "concurrent_counter")
 	assert.Contains(t, body, "concurrent_gauge")
-}
-
-func TestBuildMetricKey(t *testing.T) {
-	tests := []struct {
-		name       string
-		metricName string
-		expected   string
-		labels     []string
-	}{
-		{"no labels", "metric", "metric", nil},
-		{"empty labels", "metric", "metric", []string{}},
-		{"one label", "metric", "metric{env}", []string{"env"}},
-		{"multiple labels", "metric", "metric{env,host}", []string{"env", "host"}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := buildMetricKey(tt.metricName, tt.labels)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
 }
 
 func TestAcquireSortedLabelKeys(t *testing.T) {
@@ -235,7 +212,7 @@ func TestExporter_SameLabelsDifferentValues(t *testing.T) {
 	err = e.Record("metric", api.TypeCounter, 1.0, api.Labels{"env": "staging"})
 	require.NoError(t, err)
 
-	assert.Len(t, e.counters, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_HandlerOutputFormat(t *testing.T) {
@@ -300,8 +277,7 @@ func TestRecordRejectsInvalidObservationAndKeepsOriginalSeries(t *testing.T) {
 		typ    api.MetricType
 		value  float64
 	}{
-		{api.Labels{"stage": "parse"}, "infinite counter", api.TypeCounter, math.Inf(1)},
-		{api.Labels{"stage": "parse"}, "nan counter", api.TypeCounter, math.NaN()},
+		{api.Labels{"stage": "parse"}, "negative infinite counter", api.TypeCounter, math.Inf(-1)},
 		{api.Labels{"stage": "parse"}, "negative counter", api.TypeCounter, -1},
 		{api.Labels{"step": "parse"}, "changed labels", api.TypeCounter, 1},
 		{api.Labels{"stage": "parse"}, "changed type", api.TypeGauge, 1},
@@ -347,4 +323,21 @@ func TestRecordAfterCloseKeepsLastObservation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, families, 1)
 	require.Equal(t, 2.0, families[0].Metric[0].GetCounter().GetValue())
+}
+
+func TestCounterSpecialValues(t *testing.T) {
+	for _, v := range []float64{math.Inf(1), math.NaN()} {
+		e := NewExporter()
+		require.NoError(t, e.Record("counter_total", api.TypeCounter, v, nil))
+		families, err := e.registry.Gather()
+		require.NoError(t, err)
+		require.Len(t, families, 1)
+		got := families[0].Metric[0].GetCounter().GetValue()
+		if math.IsNaN(v) {
+			require.True(t, math.IsNaN(got))
+		} else {
+			require.Equal(t, v, got)
+		}
+		require.NoError(t, e.Close())
+	}
 }

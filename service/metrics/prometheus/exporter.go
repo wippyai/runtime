@@ -5,8 +5,8 @@ package prometheus
 import (
 	"encoding/binary"
 	"errors"
-	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,12 +26,6 @@ var (
 			return &s
 		},
 	}
-	// Pool for strings.Builder used in metricKey
-	builderPool = sync.Pool{
-		New: func() any {
-			return &strings.Builder{}
-		},
-	}
 )
 
 const defaultMaxCardinality = 1024
@@ -41,22 +35,23 @@ type seriesKey struct {
 	labels string
 }
 
+type metricFamily struct {
+	vector *prometheus.MetricVec
+	kind   api.MetricType
+	names  []string
+}
+
 type seriesEntry struct {
-	kind      api.MetricType
-	observe   func(float64)
-	setGauge  func(float64)
-	deleteFn  func(lvs ...string) bool
+	family    *metricFamily
+	metric    prometheus.Metric
 	labelVals []string
 }
 
 type Exporter struct {
-	registry       *prometheus.Registry
-	counters       map[string]*prometheus.CounterVec
-	gauges         map[string]*prometheus.GaugeVec
-	histograms     map[string]*prometheus.HistogramVec
-	series         *lru.Cache[seriesKey, *seriesEntry]
-	maxCardinality int
-	mu             sync.Mutex
+	registry *prometheus.Registry
+	families map[string]*metricFamily
+	series   *lru.Cache[seriesKey, *seriesEntry]
+	mu       sync.Mutex
 }
 
 type ExporterConfig struct {
@@ -72,18 +67,13 @@ func NewExporterWithConfig(cfg ExporterConfig) *Exporter {
 		cfg.MaxCardinality = defaultMaxCardinality
 	}
 	e := &Exporter{
-		registry:       prometheus.NewRegistry(),
-		counters:       make(map[string]*prometheus.CounterVec),
-		gauges:         make(map[string]*prometheus.GaugeVec),
-		histograms:     make(map[string]*prometheus.HistogramVec),
-		maxCardinality: cfg.MaxCardinality,
+		registry: prometheus.NewRegistry(),
+		families: make(map[string]*metricFamily),
 	}
 	e.series = lru.New[seriesKey, *seriesEntry](
 		lru.WithCapacity(cfg.MaxCardinality),
 		lru.WithOnEvict(func(_ seriesKey, entry *seriesEntry) {
-			if entry != nil && entry.deleteFn != nil {
-				entry.deleteFn(entry.labelVals...)
-			}
+			entry.family.vector.DeleteLabelValues(entry.labelVals...)
 		}),
 	)
 	return e
@@ -95,20 +85,60 @@ func (e *Exporter) Name() string {
 
 // record updates the child retained by its vector until this series is evicted.
 func (s *seriesEntry) record(kind api.MetricType, value float64) error {
-	if kind == api.TypeGauge && s.setGauge != nil {
-		s.setGauge(value)
-		return nil
-	}
-	if kind != s.kind {
+	if s.family.kind != familyKind(kind) {
 		return errors.New("metric type conflicts with registered series")
 	}
-	s.observe(value)
+	switch kind {
+	case api.TypeCounter:
+		s.metric.(prometheus.Counter).Add(value)
+	case api.TypeGauge:
+		s.metric.(prometheus.Gauge).Set(value)
+	case api.TypeGaugeAdd:
+		s.metric.(prometheus.Gauge).Add(value)
+	case api.TypeHistogram:
+		s.metric.(prometheus.Observer).Observe(value)
+	}
 	return nil
 }
 
+func familyKind(kind api.MetricType) api.MetricType {
+	if kind == api.TypeGaugeAdd {
+		return api.TypeGauge
+	}
+	return kind
+}
+
+// family runs under the exporter lock. Prometheus fixes the type and label
+// names of a metric family when its vector is first registered.
+func (e *Exporter) family(name string, kind api.MetricType, names []string) (*metricFamily, error) {
+	kind = familyKind(kind)
+	if f := e.families[name]; f != nil {
+		if f.kind != kind || !slices.Equal(f.names, names) {
+			return nil, errors.New("metric type or labels conflict with registered family")
+		}
+		return f, nil
+	}
+	f := &metricFamily{kind: kind, names: slices.Clone(names)}
+	switch kind {
+	case api.TypeCounter:
+		f.vector = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, f.names).MetricVec
+	case api.TypeGauge:
+		f.vector = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, f.names).MetricVec
+	case api.TypeHistogram:
+		f.vector = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: name, Buckets: prometheus.DefBuckets}, f.names).MetricVec
+	default:
+		return nil, errors.New("unsupported metric type")
+	}
+	if err := e.registry.Register(f.vector); err != nil {
+		return nil, err
+	}
+	e.families[name] = f
+	return f, nil
+}
+
 func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels api.Labels) error {
-	if typ == api.TypeCounter && (value < 0 || math.IsNaN(value) || math.IsInf(value, 0)) {
-		return errors.New("counter delta must be finite and nonnegative")
+	if typ == api.TypeCounter && value < 0 {
+		return errors.New("counter cannot decrease in value")
 	}
 	var names []string
 	sig := seriesKey{name: name}
@@ -134,65 +164,21 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 			return errors.New("invalid UTF-8 in metric label value")
 		}
 	}
-	key := buildMetricKey(name, names)
+	family, err := e.family(name, typ, names)
+	if err != nil {
+		return err
+	}
 	vals := make([]string, len(names))
 	for i, name := range names {
 		vals[i] = labels[name]
 	}
-	entry := &seriesEntry{kind: typ, labelVals: vals}
-	switch typ {
-	case api.TypeCounter:
-		c := e.counters[key]
-		if c == nil {
-			c = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, append([]string(nil), names...))
-			if err := e.registry.Register(c); err != nil {
-				return err
-			}
-			e.counters[key] = c
-		}
-		metric, err := c.GetMetricWithLabelValues(vals...)
-		if err != nil {
-			return err
-		}
-		entry.observe = metric.Add
-		entry.deleteFn = c.DeleteLabelValues
-	case api.TypeGauge, api.TypeGaugeAdd:
-		g := e.gauges[key]
-		if g == nil {
-			g = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, append([]string(nil), names...))
-			if err := e.registry.Register(g); err != nil {
-				return err
-			}
-			e.gauges[key] = g
-		}
-		metric, err := g.GetMetricWithLabelValues(vals...)
-		if err != nil {
-			return err
-		}
-		entry.kind = api.TypeGaugeAdd
-		entry.observe = metric.Add
-		entry.setGauge = metric.Set
-		entry.deleteFn = g.DeleteLabelValues
-	case api.TypeHistogram:
-		h := e.histograms[key]
-		if h == nil {
-			h = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: name, Buckets: prometheus.DefBuckets}, append([]string(nil), names...))
-			if err := e.registry.Register(h); err != nil {
-				return err
-			}
-			e.histograms[key] = h
-		}
-		metric, err := h.GetMetricWithLabelValues(vals...)
-		if err != nil {
-			return err
-		}
-		entry.observe = metric.Observe
-		entry.deleteFn = h.DeleteLabelValues
-	default:
-		return errors.New("unsupported metric type")
+	metric, err := family.vector.GetMetricWithLabelValues(vals...)
+	if err != nil {
+		return err
 	}
+	entry := &seriesEntry{family: family, metric: metric, labelVals: vals}
 	if err := e.series.Set(sig, entry); err != nil {
-		entry.deleteFn(entry.labelVals...)
+		family.vector.DeleteLabelValues(vals...)
 		return err
 	}
 	return entry.record(typ, value)
@@ -234,38 +220,6 @@ func releaseLabelSlice(s *[]string) {
 		*s = (*s)[:0]
 		labelKeysPool.Put(s)
 	}
-}
-
-// Escape delimiters inside components so distinct label tuples cannot
-// share a cache entry (for example, ["a,b", "c"] and ["a", "b,c"]).
-var keyEscaper = strings.NewReplacer("%", "%25", "{", "%7B", "}", "%7D", "|", "%7C", ",", "%2C")
-
-func escapeKeyPart(s string) string {
-	if !strings.ContainsAny(s, "%{}|,") {
-		return s
-	}
-	return keyEscaper.Replace(s)
-}
-
-func buildMetricKey(name string, labelNames []string) string {
-	name = escapeKeyPart(name)
-	if len(labelNames) == 0 {
-		return name
-	}
-	b := builderPool.Get().(*strings.Builder)
-	b.Reset()
-	b.WriteString(name)
-	b.WriteByte('{')
-	for i, ln := range labelNames {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(escapeKeyPart(ln))
-	}
-	b.WriteByte('}')
-	key := b.String()
-	builderPool.Put(b)
-	return key
 }
 
 // Length prefixes distinguish every name/value pair, including empty strings
