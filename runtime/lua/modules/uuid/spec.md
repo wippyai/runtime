@@ -124,15 +124,15 @@ Generates a version 7 (Unix timestamp-based) UUID.
 local id, err = uuid.v7()
 ```
 
-### validate(input: any) → boolean
+### validate(input: any) → boolean, nil
 
-Checks if input is a valid UUID string.
+Accepts standard, compact hexadecimal, brace-enclosed and UUID URN forms.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | input | any | yes | - | Value to validate |
 
-**Returns:** `boolean` - true if valid UUID, false otherwise (never returns error)
+**Returns:** `boolean, nil` - true for valid input and false otherwise
 
 ```lua
 local valid = uuid.validate("550e8400-e29b-41d4-a716-446655440000")
@@ -184,8 +184,8 @@ Returns the variant of a UUID.
 **Variant values:**
 - `"RFC4122"` - Standard RFC 4122 variant
 - `"Microsoft"` - Microsoft reserved variant
-- `"NCS"` - NCS backward compatibility variant
-- `"Invalid"` - Invalid variant
+- `"Reserved"` - NCS backward compatibility variant
+- `"Future"` - Reserved for future definition
 
 **Errors (structured):**
 
@@ -218,7 +218,7 @@ Parses a UUID and returns detailed information.
 | version | integer | always | UUID version number |
 | variant | string | always | Variant name (same as `variant()`) |
 | timestamp | integer | v1, v7 only | Unix timestamp in seconds |
-| node | string | v1 only | Node ID (MAC address) |
+| node | string | v1 only | Six raw node ID bytes |
 
 **Errors (structured):**
 
