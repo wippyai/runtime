@@ -34,7 +34,7 @@ type workflowTimeRef struct {
 }
 
 func (r *workflowTimeRef) Now() time.Time       { return r.env.Now() }
-func (r *workflowTimeRef) StartTime() time.Time { return r.env.Now() }
+func (r *workflowTimeRef) StartTime() time.Time { return r.env.WorkflowInfo().WorkflowStartTime }
 
 // DefinitionFactory creates workflow definition instances.
 type DefinitionFactory struct {
