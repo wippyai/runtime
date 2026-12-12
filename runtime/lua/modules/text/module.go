@@ -273,12 +273,12 @@ func regexpFindString(l *lua.LState) int {
 		return 0
 	}
 	content := l.CheckString(2)
-	match := wrapper.re.FindString(content)
+	span := wrapper.re.FindStringIndex(content)
 
-	if match == "" {
+	if span == nil {
 		l.Push(lua.LNil)
 	} else {
-		l.Push(lua.LString(match))
+		l.Push(lua.LString(content[span[0]:span[1]]))
 	}
 	return 1
 }
@@ -534,16 +534,31 @@ func differPatchApply(l *lua.LState) int {
 	patchesTable := l.CheckTable(2)
 	text := l.CheckString(3)
 
+	// Decode the entire sequence before applying any edits. Skipping a bad
+	// record would let a partial transformation report success.
+	reject := func() int {
+		l.Push(lua.LString(text))
+		l.Push(lua.LFalse)
+		return 2
+	}
+	count := 0
+	patchesTable.ForEach(func(_, _ lua.LValue) { count++ })
 	var patches []diffmatchpatch.Patch
-	patchesTable.ForEach(func(_, value lua.LValue) {
-		if patchTable, ok := value.(*lua.LTable); ok {
-			patchText := patchTable.RawGetString("text").String()
-			patchObjects, err := wrapper.dmp.PatchFromText(patchText)
-			if err == nil {
-				patches = append(patches, patchObjects...)
-			}
+	for i := 1; i <= count; i++ {
+		row, ok := patchesTable.RawGetInt(i).(*lua.LTable)
+		if !ok {
+			return reject()
 		}
-	})
+		encoded, ok := row.RawGetString("text").(lua.LString)
+		if !ok {
+			return reject()
+		}
+		decoded, err := wrapper.dmp.PatchFromText(string(encoded))
+		if err != nil || len(decoded) == 0 {
+			return reject()
+		}
+		patches = append(patches, decoded...)
+	}
 
 	results, success := wrapper.dmp.PatchApply(patches, text)
 
