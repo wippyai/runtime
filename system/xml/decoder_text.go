@@ -65,6 +65,12 @@ func (d *Decoder) normalize(p []byte, attribute, entities bool, base int) ([]byt
 	return d.scratch[begin:], nil
 }
 
+// Only CDATA can begin with "<![" inside an element. Leave full validation to
+// NextEvent so the whitespace scan needs only three bytes of lookahead.
+func (d *Decoder) startsCDATA(n int) bool {
+	return d.ensure(n+2) && d.buf[d.lo+n+1] == '!' && d.ensure(n+3) && d.buf[d.lo+n+2] == '['
+}
+
 func (d *Decoder) text() (Event, error) {
 	pos := d.pos
 	if d.opts.strip && !d.cdata && !d.runContent && !d.stack[len(d.stack)-1].preserve {
@@ -72,7 +78,7 @@ func (d *Decoder) text() (Event, error) {
 		for n <= d.opts.MaxTokenBytes && d.ensure(n+1) && space(d.buf[d.lo+n]) {
 			n++
 		}
-		if n <= d.opts.MaxTokenBytes && d.ensure(n+1) && d.buf[d.lo+n] == '<' {
+		if n <= d.opts.MaxTokenBytes && d.ensure(n+1) && d.buf[d.lo+n] == '<' && !d.startsCDATA(n) {
 			if err := d.consume(n); err != nil {
 				return Event{}, err
 			}
