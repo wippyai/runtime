@@ -37,8 +37,8 @@ type subscribeContext struct {
 // ListenerContract describes the values process.listen promises to its reader.
 // A channel may already contain values decoded under the original contract.
 type ListenerContract struct {
-	Message bool
 	Type    *lua.LType
+	Message bool
 }
 
 func (c *ListenerContract) matches(other *ListenerContract) bool {
