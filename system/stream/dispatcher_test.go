@@ -853,3 +853,29 @@ func BenchmarkStreamWrite(b *testing.B) {
 		_, _ = Write(table, id, data)
 	}
 }
+
+type finalizationFailure struct {
+	calls int
+	err   error
+}
+
+func (c *finalizationFailure) Close() error {
+	c.calls++
+	return c.err
+}
+
+func TestClosePreservesFinalizationFailure(t *testing.T) {
+	table := resource.NewTable()
+	c := &finalizationFailure{err: errors.New("final write failed")}
+	id := Insert(table, c)
+	if err := Close(table, id); !errors.Is(err, c.err) {
+		t.Fatalf("expected original close error, got %v", err)
+	}
+	if err := Close(table, id); !errors.Is(err, streamapi.ErrNotFound) {
+		t.Fatalf("expected removed handle, got %v", err)
+	}
+	table.Close()
+	if c.calls != 1 {
+		t.Fatalf("underlying closes = %d, want 1", c.calls)
+	}
+}

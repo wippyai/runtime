@@ -34,25 +34,26 @@ type Capabilities struct {
 
 // Entry holds an active stream with its capabilities.
 type Entry struct {
-	closer  io.Closer
-	reader  io.Reader
-	writer  io.Writer
-	seeker  io.Seeker
-	flusher Flusher
-	stater  Stater
-	size    int64
-	caps    Capabilities
-	closed  atomic.Bool
+	closer    io.Closer
+	reader    io.Reader
+	writer    io.Writer
+	seeker    io.Seeker
+	flusher   Flusher
+	stater    Stater
+	size      int64
+	caps      Capabilities
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // Drop implements resource.Dropper for automatic cleanup.
 func (e *Entry) Drop() {
-	if !e.closed.CompareAndSwap(false, true) {
-		return
-	}
-	if e.closer != nil {
-		_ = e.closer.Close()
-	}
+	e.closeOnce.Do(func() {
+		if !e.closed.Swap(true) && e.closer != nil {
+			e.closeErr = e.closer.Close()
+		}
+	})
 }
 
 // Caps returns the stream capabilities.
@@ -268,14 +269,9 @@ func Close(table *resource.Table, id uint64) error {
 	if !ok {
 		return streamapi.ErrNotFound
 	}
-	entry := val.(*Entry)
-	if !entry.closed.CompareAndSwap(false, true) {
-		return nil
-	}
-	if entry.closer != nil {
-		return entry.closer.Close()
-	}
-	return nil
+	// Remove calls Drop synchronously. The handle stays retired even if
+	// finalizing the underlying writer failed.
+	return val.(*Entry).closeErr
 }
 
 // CreateScanner creates a scanner from a stream.
