@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -1333,13 +1334,17 @@ func tableInt32(l *lua.LState, tbl *lua.LTable, key string) (int32, bool, *lua.E
 	if val == lua.LNil {
 		return 0, false, nil
 	}
-	if num, ok := val.(lua.LNumber); ok {
-		return int32(num), true, nil
+	switch n := val.(type) {
+	case lua.LNumber:
+		if n >= math.MinInt32 && n <= math.MaxInt32 && math.Trunc(float64(n)) == float64(n) {
+			return int32(n), true, nil
+		}
+	case lua.LInteger:
+		if n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true, nil
+		}
 	}
-	if num, ok := val.(lua.LInteger); ok {
-		return int32(num), true, nil
-	}
-	return 0, false, invalidOptionError(l, key, "number", val)
+	return 0, false, invalidOptionError(l, key, "32-bit integer", val)
 }
 
 func tableDuration(l *lua.LState, tbl *lua.LTable, key string) (time.Duration, bool, *lua.Error) {
@@ -1517,8 +1522,15 @@ func parseDuration(val lua.LValue) (time.Duration, bool) {
 		}
 		return d, true
 	case lua.LNumber:
-		return time.Duration(v) * time.Second, true
+		ns := float64(v) * float64(time.Second)
+		if math.IsNaN(ns) || ns < math.MinInt64 || ns >= 1<<63 || (v != 0 && math.Abs(ns) < 1) {
+			return 0, false
+		}
+		return time.Duration(ns), true
 	case lua.LInteger:
+		if int64(v) < math.MinInt64/int64(time.Second) || int64(v) > math.MaxInt64/int64(time.Second) {
+			return 0, false
+		}
 		return time.Duration(v) * time.Second, true
 	default:
 		return 0, false

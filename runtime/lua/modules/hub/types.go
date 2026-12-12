@@ -32,7 +32,7 @@ func ModuleTypes() *io.Manifest {
 	baseOpts := typ.NewRecord().
 		OptField("registry", typ.String).
 		OptField("token", typ.String).
-		OptField("timeout", typ.Number).
+		OptField("timeout", typ.NewUnion(typ.Number, typ.String)).
 		Build()
 
 	// meta and data carry decoded config verbatim; their leaf values are
