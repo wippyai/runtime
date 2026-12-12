@@ -31,6 +31,9 @@ const (
 
 func wrapFilesystemError(l *lua.LState, err error, message string, fallback lua.Kind) *lua.Error {
 	kind := fallback
+	if errors.Is(err, iofs.ErrExist) {
+		kind = lua.AlreadyExists
+	}
 	if errors.Is(err, fsapi.ErrReadOnly) ||
 		errors.Is(err, fsapi.ErrPermissionDenied) ||
 		errors.Is(err, iofs.ErrPermission) {
@@ -504,14 +507,7 @@ func fsWritefile(l *lua.LState) int {
 		return writefileAtomic(l, fs, resolved, v)
 	}
 
-	dstFile, err := fs.fs.OpenFile(resolved, flag, 0644)
-	if err != nil {
-		l.Push(lua.LFalse)
-		l.Push(wrapFilesystemError(l, err, "failed to open destination", lua.NotFound))
-		return 2
-	}
-	defer func() { _ = dstFile.Close() }()
-
+	// Resolve the source before opening a destination that may truncate.
 	var reader io.Reader
 	switch v := v.(type) {
 	case lua.LString:
@@ -521,6 +517,9 @@ func fsWritefile(l *lua.LState) int {
 			reader = r
 		} else if rp, ok := v.Value.(resource.ReaderProvider); ok {
 			r, err := rp.GetReader(l.Context())
+			if err == nil && r == nil {
+				err = errors.New("provider returned no reader")
+			}
 			if err != nil {
 				l.Push(lua.LFalse)
 				l.Push(lua.WrapErrorWithLua(l, err, "failed to get reader").WithKind(lua.Internal))
@@ -538,15 +537,32 @@ func fsWritefile(l *lua.LState) int {
 		return 2
 	}
 
-	if _, err := io.Copy(dstFile, reader); err != nil {
+	dstFile, err := fs.fs.OpenFile(resolved, flag, 0644)
+	if err != nil {
 		l.Push(lua.LFalse)
-		l.Push(wrapFilesystemError(l, err, "copy failed", lua.Internal))
+		l.Push(wrapFilesystemError(l, err, "failed to open destination", lua.NotFound))
+		return 2
+	}
+	if err := copyAndClose(dstFile, reader); err != nil {
+		l.Push(lua.LFalse)
+		l.Push(wrapFilesystemError(l, err, "writefile failed", lua.Internal))
 		return 2
 	}
 
 	l.Push(lua.LTrue)
 	l.Push(lua.LNil)
 	return 2
+}
+
+// copyAndClose preserves the copy error when closing also fails.
+func copyAndClose(dst io.WriteCloser, src io.Reader) (err error) {
+	defer func() {
+		if closeErr := dst.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	_, err = io.Copy(dst, src)
+	return err
 }
 
 // writefileOptions reads the fourth writefile argument, which is either the
