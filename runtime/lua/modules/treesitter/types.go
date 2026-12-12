@@ -5,6 +5,8 @@
 package treesitter
 
 import (
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 )
@@ -114,7 +116,8 @@ func init() {
 	parserType = typ.NewInterface("treesitter.Parser", []typ.Method{
 		{Name: "parse", Type: typ.Func().Param("self", typ.Self).Param("text", typ.String).OptParam("old_tree", treeType).Returns(treeType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "set_language", Type: typ.Func().Param("self", typ.Self).Param("language", typ.String).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "get_language", Type: typ.Func().Param("self", typ.Self).Returns(typ.String, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "get_language", Type: typ.Func().Param("self", typ.Self).Returns(typ.NewOptional(typ.String), typ.NewOptional(typ.LuaError)).
+			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()},
 		{Name: "reset", Type: typ.Func().Param("self", typ.Self).Build()},
 		{Name: "close", Type: typ.Func().Param("self", typ.Self).Build()},
 		{Name: "set_timeout", Type: typ.Func().Param("self", typ.Self).Param("timeout", typ.Any).Build()},
@@ -169,7 +172,8 @@ func ModuleTypes() *io.Manifest {
 	moduleType := typ.NewInterface("treesitter", []typ.Method{
 		{Name: "supported_languages", Type: typ.Func().Returns(typ.NewMap(typ.String, typ.Boolean)).Build()},
 		{Name: "language", Type: typ.Func().Param("name", typ.String).Returns(languageType, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "parser", Type: typ.Func().Returns(parserType, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "parser", Type: typ.Func().Returns(typ.NewOptional(parserType), typ.NewOptional(typ.LuaError)).
+			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()},
 		{Name: "parse", Type: typ.Func().Param("language", typ.String).Param("text", typ.String).Returns(treeType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "query", Type: typ.Func().Param("language", typ.String).Param("query", typ.String).Returns(queryType, typ.NewOptional(typ.LuaError)).Build()},
 	})

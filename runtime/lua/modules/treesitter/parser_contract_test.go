@@ -10,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
+	"github.com/wippyai/runtime/runtime/lua/code"
 )
 
 func TestParserContracts(t *testing.T) {
@@ -83,14 +85,57 @@ func TestParserContracts(t *testing.T) {
 }
 
 func TestParserMethodResultTypes(t *testing.T) {
-	want := map[string]typ.Type{"set_language": typ.Boolean, "get_language": typ.String, "set_ranges": typ.Boolean}
+	want := map[string]typ.Type{"set_language": typ.Boolean, "get_language": typ.NewOptional(typ.String), "set_ranges": typ.Boolean}
 	for _, m := range parserType.(*typ.Interface).Methods {
 		if first, ok := want[m.Name]; ok {
 			require.Len(t, m.Type.Returns, 2, m.Name)
-			require.Equal(t, first, m.Type.Returns[0])
+			require.True(t, typ.TypeEquals(first, m.Type.Returns[0]), m.Name)
 			require.Equal(t, typ.NewOptional(typ.LuaError), m.Type.Returns[1])
 			delete(want, m.Name)
 		}
 	}
 	require.Empty(t, want)
+}
+
+func TestParserRequiresContext(t *testing.T) {
+	l := lua.NewState()
+	l.RemoveContext()
+	defer l.Close()
+	require.Equal(t, 2, newParser(l))
+	require.Equal(t, lua.LNil, l.Get(-2))
+	err, ok := l.Get(-1).(*lua.Error)
+	require.True(t, ok)
+	require.Equal(t, lua.Internal, err.Kind())
+}
+
+func TestParserResultErrorGuards(t *testing.T) {
+	config := code.DefaultTypeCheckConfig()
+	config.Enabled = true
+	config.SkipUntyped = false
+	checker := code.NewTypeChecker(config, nil)
+	const setup = `local ts = require("treesitter")
+local p, err = ts.parser()
+`
+	for _, tc := range []struct {
+		name           string
+		source         string
+		wantDiagnostic bool
+	}{
+		{"unchecked parser", "return p:get_language()", true},
+		{"unchecked language", `if err then return nil, err end
+local name = p:get_language()
+local checked: string = name
+return checked`, true},
+		{"guarded results", `if err then return nil, err end
+local name, language_err = p:get_language()
+if language_err then return nil, language_err end
+local checked: string = name
+return checked`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diagnostics, err := checker.Check(setup+tc.source, "parser.lua", map[string]*io.Manifest{"treesitter": ModuleTypes()})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantDiagnostic, code.HasErrors(diagnostics), "%v", diagnostics)
+		})
+	}
 }
