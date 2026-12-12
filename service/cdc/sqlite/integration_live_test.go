@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,4 +219,34 @@ func TestIntegrationSnapshotHandoffIsPerSubscriber(t *testing.T) {
 	live := receiveChange(t, stream)
 	assert.Equal(t, "insert", live.Op)
 	assert.Equal(t, int64(2), live.After["id"])
+}
+
+func TestIntegrationQualifiedTableFilters(t *testing.T) {
+	for _, source := range [][]string{nil, {"items"}, {"main.items"}} {
+		t.Run("source="+strings.Join(source, ","), func(t *testing.T) {
+			db := openIntegrationDB(t, sourceOptions{tables: source})
+			_, err := db.db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY)")
+			require.NoError(t, err)
+			_, err = db.db.Exec("INSERT INTO items VALUES (1)")
+			require.NoError(t, err)
+			require.NoError(t, startSourceForIntegration(db.source))
+			live, err := db.source.Subscribe(t.Context(), cdcapi.StreamOptions{Tables: []string{"main.items"}})
+			require.NoError(t, err)
+			defer live.Close()
+			snap, err := db.source.Subscribe(t.Context(), cdcapi.StreamOptions{Snapshot: true, Tables: []string{" MAIN.Items ", "main.items"}})
+			require.NoError(t, err)
+			defer snap.Close()
+			first := receiveChange(t, snap)
+			require.Equal(t, "snapshot", first.Op)
+			require.Equal(t, "items", first.Relation)
+			require.Equal(t, "main", first.Schema)
+			_, err = db.db.Exec("INSERT INTO items VALUES (2)")
+			require.NoError(t, err)
+			for _, stream := range []cdcapi.Stream{live, snap} {
+				next := receiveChange(t, stream)
+				require.Equal(t, "insert", next.Op)
+				require.Equal(t, int64(2), next.After["id"])
+			}
+		})
+	}
 }
