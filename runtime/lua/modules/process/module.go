@@ -1076,8 +1076,13 @@ func upgrade(l *lua.LState) int {
 	req := &engine.UpgradeRequest{}
 
 	// arg 1: optional registry ID string (nil or empty = same definition)
-	if l.GetTop() >= 1 && l.Get(1).Type() == lua.LTString {
-		req.Source = registry.ParseID(l.CheckString(1))
+	if l.GetTop() >= 1 && l.Get(1) != lua.LNil {
+		source, ok := l.Get(1).(lua.LString)
+		if !ok {
+			l.ArgError(1, "upgrade source must be a string or nil")
+			return 0
+		}
+		req.Source = registry.ParseID(string(source))
 	}
 
 	// args 2+: payloads for new process
