@@ -181,7 +181,18 @@ func (c *canvasWrapper) put(x, y int, text string, limit int) {
 		limit -= sourceX
 	}
 	available := min(limit, c.width-x)
-	covered := min(available, termtext.Width(text)-sourceX)
+	// Measure the same prefix DrawRow decodes. Later lines must not
+	// clear cells next to the visible text.
+	width := 0
+	for rest := text; len(rest) > 0 && width < sourceX+available; {
+		token := termtext.Next(rest)
+		if token.Kind == termtext.Control && token.Text == "\n" {
+			break
+		}
+		width += token.Width
+		rest = rest[len(token.Text):]
+	}
+	covered := min(available, width-sourceX)
 	if covered <= 0 {
 		return
 	}
