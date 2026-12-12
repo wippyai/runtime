@@ -356,6 +356,9 @@ Replaces the running code while keeping the process PID. An omitted, empty or
 `nil` ID reloads the current definition. Remaining arguments initialize the
 replacement's entry method. A successful upgrade does not return to the old code.
 
+Links follow the PID. The Lua replacement inherits `trap_links` before
+processing pending failures. Configure `upgradable` in each new execution.
+
 Unread ordinary process messages survive the upgrade in admission order,
 including messages buffered by `listen()` and messages awaiting `inbox()`.
 Messages already consumed by Lua are not replayed. The replacement recreates its
