@@ -154,7 +154,7 @@ Returns number of allocated heap objects.
 
 ### set_limit(limit: integer) → number, error
 
-Sets memory limit and returns previous limit.
+Sets the Go runtime soft memory limit in bytes and returns the previous limit as an exact Lua integer. Passing -1 sets the limit to the maximum signed 64-bit value.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -174,7 +174,7 @@ Sets memory limit and returns previous limit.
 
 ### get_limit() → number, error
 
-Returns current memory limit.
+Returns the current Go runtime soft memory limit in bytes as an exact Lua integer.
 
 **Returns:** `number, error` - limit in bytes or nil + structured error
 
@@ -223,11 +223,11 @@ Sets GC target percentage and returns previous value.
 
 **Permissions:** Requires `system.gc` on `gc_percent`.
 
-**Notes:** If previous value was negative, returns 100 (default).
+**Notes:** A negative target disables percentage-based collection. The previous disabled setting is returned as -1 so it can be restored. The soft memory limit still applies.
 
 ### get_percent() → number, error
 
-Returns current GC target percentage.
+Returns the configured GC target percentage, or -1 when percentage-based collection is disabled.
 
 **Returns:** `number, error` - percentage or nil + structured error
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	goruntime "runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"sync"
 
 	lua "github.com/wippyai/go-lua"
@@ -21,7 +22,6 @@ import (
 var (
 	moduleTable *lua.LTable
 	initOnce    sync.Once
-	settingsMu  sync.Mutex
 )
 
 func initModuleTable() {
@@ -242,11 +242,9 @@ func setMemoryLimit(l *lua.LState) int {
 		}
 	}
 
-	settingsMu.Lock()
 	prev := debug.SetMemoryLimit(limit)
-	settingsMu.Unlock()
 
-	l.Push(lua.LNumber(prev))
+	l.Push(lua.LInteger(prev))
 	l.Push(lua.LNil)
 	return 2
 }
@@ -258,12 +256,9 @@ func getMemoryLimit(l *lua.LState) int {
 		return 2
 	}
 
-	settingsMu.Lock()
 	current := debug.SetMemoryLimit(-1)
-	debug.SetMemoryLimit(current)
-	settingsMu.Unlock()
 
-	l.Push(lua.LNumber(current))
+	l.Push(lua.LInteger(current))
 	l.Push(lua.LNil)
 	return 2
 }
@@ -297,13 +292,7 @@ func setGCPercent(l *lua.LState) int {
 
 	percent := l.CheckInt(1)
 
-	settingsMu.Lock()
 	old := debug.SetGCPercent(percent)
-	settingsMu.Unlock()
-
-	if old < 0 {
-		old = 100
-	}
 
 	l.Push(lua.LNumber(old))
 	l.Push(lua.LNil)
@@ -317,16 +306,17 @@ func getGCPercent(l *lua.LState) int {
 		return 2
 	}
 
-	settingsMu.Lock()
-	orig := debug.SetGCPercent(-1)
-	debug.SetGCPercent(orig)
-	settingsMu.Unlock()
-
-	if orig < 0 {
-		orig = 100
+	// Read without temporarily disabling percentage-based collection.
+	samples := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	metrics.Read(samples)
+	percent := samples[0].Value.Uint64()
+	// Go exports its disabled value (-1) as an unsigned metric.
+	if percent == math.MaxUint64 {
+		l.Push(lua.LNumber(-1))
+	} else {
+		l.Push(lua.LNumber(percent))
 	}
 
-	l.Push(lua.LNumber(orig))
 	l.Push(lua.LNil)
 	return 2
 }
