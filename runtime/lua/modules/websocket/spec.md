@@ -73,7 +73,7 @@ Establishes a WebSocket connection.
 | protocols | string[] | nil | WebSocket subprotocols |
 | dial_timeout | integer\|string | 0 | Milliseconds or Go duration ("5s") |
 | read_timeout | integer\|string | 0 | Milliseconds or Go duration ("5s") |
-| write_timeout | integer\|string | 0 | Milliseconds or Go duration ("5s") |
+| write_timeout | integer\|string | 0 | Per-send timeout in milliseconds or Go duration ("5s"). A shorter caller deadline still applies. |
 | compression | integer\|string | 0 | Mode: 0/"disabled", 1/"context_takeover", 2/"no_context_takeover" |
 | compression_threshold | integer | 0 | Minimum message size for compression (0-104857600 bytes) |
 | read_limit | integer | 0 | Maximum message size in bytes (0-134217728) |
