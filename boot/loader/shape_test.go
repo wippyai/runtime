@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
+	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/boot/loader/interpolate"
 	syspayload "github.com/wippyai/runtime/system/payload"
 	jsoncodec "github.com/wippyai/runtime/system/payload/json"
@@ -112,4 +113,47 @@ func TestSingleEntryWithOnlyUnmarshaler(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, "world", entries[0].Data.Data())
+}
+
+func TestLoadYAMLNumericKinds(t *testing.T) {
+	suite := NewTestSuite()
+	ldr := NewLoader(suite.transcoder, nil, interpolate.NewEntryInterpolator(suite.transcoder))
+	const fields = "small: 1, fractional: 1.0, large: 9007199254740993, nested: [9007199254740993]"
+	for _, doc := range []string{
+		"namespace: app\nname: test\nkind: registry.entry\ndata: {" + fields + "}",
+		"namespace: app\nentries: [{name: test, kind: registry.entry, data: {" + fields + "}}]",
+	} {
+		files := fstest.MapFS{"_index.yaml": {Data: []byte(doc)}}
+		entries, err := ldr.LoadFS(ctxapi.NewRootContext(), files)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		data := entries[0].Data.Data().(map[string]any)
+		require.Equal(t, 1, data["small"])
+		require.Equal(t, 1.0, data["fractional"])
+		switch n := data["large"].(type) {
+		case int:
+			require.Equal(t, int64(9007199254740993), int64(n))
+		case int64:
+			require.Equal(t, int64(9007199254740993), n)
+		default:
+			t.Fatalf("large YAML integer decoded as %T", n)
+		}
+		require.Equal(t, data["large"], data["nested"].([]any)[0])
+	}
+}
+
+func TestYAMLBatchTimestampAndInvalidValues(t *testing.T) {
+	suite := NewTestSuite()
+	ldr := NewLoader(suite.transcoder, nil, interpolate.NewEntryInterpolator(suite.transcoder))
+	load := func(input string) ([]registry.Entry, error) {
+		doc := "namespace: app\nentries: [{name: record, kind: registry.entry, data: " + input + "}]"
+		return ldr.LoadFS(ctxapi.NewRootContext(), fstest.MapFS{"_index.yaml": {Data: []byte(doc)}})
+	}
+	entries, err := load("{day: 2026-12-12}")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"day": "2026-12-12T00:00:00Z"}, entries[0].Data.Data())
+	for _, value := range []string{".inf", ".nan", "{1: text}"} {
+		_, err := load(value)
+		require.Error(t, err, value)
+	}
 }

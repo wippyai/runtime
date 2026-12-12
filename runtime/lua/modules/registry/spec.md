@@ -67,7 +67,7 @@ local id = registry.parse_id("app.lib:assert")
 
 ### get(id: string) → table, error
 
-Retrieves a single entry by ID from the current registry state.
+Retrieves a single entry by ID from the current registry state. In entries loaded from YAML files, integer scalars such as `1` retain their integer type and floating-point scalars such as `1.0` retain their float type. Quote identifiers with leading zeros when their spelling matters.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
