@@ -779,10 +779,14 @@ func splitterSplitBatch(l *lua.LState) int {
 	}
 	pagesTable := l.CheckTable(2)
 
-	var allChunks []lua.LValue
-
-	count := 0
-	pagesTable.ForEach(func(_, _ lua.LValue) { count++ })
+	var result *lua.LTable
+	count := pagesTable.Len()
+	if len(pagesTable.Dict) != 0 || len(pagesTable.Strdict) != 0 {
+		// Hash-backed pages can still form a sequence. Count all live keys
+		// so the indexed walk also detects extra fields and missing pages.
+		count = 0
+		pagesTable.ForEach(func(_, _ lua.LValue) { count++ })
+	}
 	for i := 1; i <= count; i++ {
 		invalid := func(reason string) int {
 			l.Push(lua.LNil)
@@ -812,6 +816,9 @@ func splitterSplitBatch(l *lua.LState) int {
 			return 2
 		}
 
+		if result == nil && len(chunks) > 0 {
+			result = l.CreateTable(len(chunks), 0)
+		}
 		for _, chunkText := range chunks {
 			chunkTable := l.CreateTable(0, 2)
 			chunkTable.RawSetString("content", lua.LString(chunkText))
@@ -822,13 +829,12 @@ func splitterSplitBatch(l *lua.LState) int {
 				chunkTable.RawSetString("metadata", l.CreateTable(0, 0))
 			}
 
-			allChunks = append(allChunks, chunkTable)
+			result.Append(chunkTable)
 		}
 	}
 
-	result := l.CreateTable(len(allChunks), 0)
-	for i, chunk := range allChunks {
-		result.RawSetInt(i+1, chunk)
+	if result == nil {
+		result = l.CreateTable(0, 0)
 	}
 
 	l.Push(result)

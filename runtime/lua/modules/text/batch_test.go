@@ -31,7 +31,7 @@ func TestBatchResults(t *testing.T) {
  `,
 		"shape": `
  local page={content="valid"}
- for _,pages in ipairs({{[2]=page},{first=page},{page,other=page}}) do
+ for _,pages in ipairs({{[2]=page},{first=page},{page,other=page},{page,nil,page},{page,[1000]=page}}) do
    local rows,err=splitter:split_batch(pages)
    assert(rows==nil and err:kind()=="Invalid")
  end
@@ -46,6 +46,10 @@ func TestBatchResults(t *testing.T) {
  local rows,err=splitter:split_batch({{content="first",metadata=meta},{content=""},{content="last"}})
  assert(err==nil and #rows==2 and rows[1].content=="first" and rows[1].metadata==meta)
  assert(rows[2].content=="last" and type(rows[2].metadata)=="table")
+ local shortened = {{content="kept"}, {content="removed"}}
+ shortened[2] = nil
+ local one,short_err=splitter:split_batch(shortened)
+ assert(short_err==nil and #one==1 and one[1].content=="kept")
  local empty,e=splitter:split_batch({})
  assert(e==nil and #empty==0)
  `,
