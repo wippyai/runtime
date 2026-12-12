@@ -444,7 +444,7 @@ process.registry.register("svc", foreign_pid, process.registry.STRONG) -- STRONG
 ```
 
 **Authorization (two axes):**
-- **Per-scope name capability** — `process.registry.register.{local|eventual|consistent|strong}` on the *name* being registered.
+- **Per-scope name capability** — `process.registry.register` for LOCAL and `process.registry.register.{eventual|consistent|strong}` on the *name* being registered.
 - **Foreign-PID capability** — when `pid != self`, also requires `process.registry.foreign` on the *target PID*. Owner registering own PID does not need this. Default policy should deny foreign; operators grant it for supervisors, hot-upgrade flows, etc.
 
 `STRONG` registration blocks the calling process until every registry observer
@@ -457,10 +457,10 @@ so a removed observer does not block Strong names forever.
 
 **Errors (kinds):**
 - `PermissionDenied` — capability gate failed (scope or foreign-pid axis).
-- `AlreadyExists` — name taken by another process.
-- `Invalid` — `scope` was not a number, or `pid` was not a parseable PID string.
+- `AlreadyExists` — a conflicting local or global owner, a conflicting pending reservation, or an EVENTUAL registration error.
+- `Invalid` — `scope` was supplied but did not equal a numeric scope constant, or `pid` was not a parseable PID string.
 - `Internal` — registry not available, raft not ready, or transport error.
-- `StrongRegistrationTimeoutError` / `StrongConflictError` — `STRONG` specifically (observer timeout or an existing global owner).
+- Lua callers should inspect the returned error rather than relying on Go-specific error fields.
 
 ### process.registry.lookup(name: string, scope?: number, options?: table) -> string, error
 
@@ -518,67 +518,24 @@ The PID identifies the resolved process, not a name lease. Sending to it does
 not re-resolve the name or attach its ownership fence; ownership may change
 after lookup. Unqualified `process.send(name, ...)` remains unchanged.
 
-### process.registry.unregister(name: string) -> boolean
+### process.registry.unregister(name: string, scope?: number) -> boolean, error
 
-Removes a name registration.
+Omitting the scope or passing nil selects LOCAL. Use the registration scope
+for release. As with register and lookup, an explicit selector must equal one
+of the four numeric constants. Invalid selectors return `nil, error` of kind
+`Invalid` before changing any binding.
 
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| name | string | yes | - | Name to unregister |
+LOCAL checks `process.registry.unregister` on the name. Cluster scopes append
+`.eventual`, `.consistent` or `.strong` to that action. For CONSISTENT and
+STRONG the caller must also own the name.
 
-**Returns:** `true` if name was registered and removed, `false` if not registered
+Returns true on removal, false when nothing was removed (including a global
+owner mismatch), or `nil, error` on failure. Check the error before interpreting
+the boolean. Removing a higher-priority binding can reveal another binding
+to unscoped lookup.
 
-**Errors (strings):**
-- `"not allowed to unregister name: <name>"` - permission denied
-
-## process.registry.debug
-
-> Diagnostic / low-level only. **Prefer `process.send(name, ...)` for normal
-> sends** — fences are attached and validated automatically by the runtime.
-> These functions exist so operators can inspect the strongly consistent
-> global registry directly; calling them from app code is a smell and emits a
-> one-shot deprecation banner on stderr.
-
-### process.registry.debug.lookup_with_fence(name: string) -> table, error
-
-Looks up a globally registered name and returns both the PID and the
-current fence (Raft log index of the registration). Used by chaos
-probes and admin tools; **not** required for normal sends.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| name | string | yes | - | Globally registered name |
-
-**Returns:** table `{ pid = "<pid-string>", fence_token = <number> }`, or `nil, error` if not found.
-
-**Errors (strings):**
-- `"name not registered"`
-- `"global registry not available"`
-
-### process.registry.debug.validate_fence(name: string, token: integer) -> boolean, error
-
-Verifies that the supplied fence token still matches the current
-registration of `name`. Used by chaos probes and admin tools.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| name | string | yes | - | Globally registered name |
-| token | integer | yes | - | Fence token previously obtained from `debug.lookup_with_fence` |
-
-**Returns:** `true` if the token is still current; `false, error` if the
-registration changed or the name is no longer registered.
-
-**Errors (strings):**
-- `"stale fence"` - registration superseded since the token was issued
-- `"global registry not available"`
-
-### Deprecated top-level aliases
-
-`process.registry.lookup_with_fence` and `process.registry.validate_fence`
-are still callable for compatibility but emit a one-shot deprecation
-warning on stderr. They will be removed in a future cycle — point
-callers at `process.send(name, ...)` for normal use and
-`process.registry.debug.*` for diagnostics.
+The Lua registry exposes register, lookup, unregister and the four scope
+constants. It does not expose fence inspection or validation methods.
 
 ## Types
 
