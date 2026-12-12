@@ -82,3 +82,28 @@ end
 	require.NoError(t, err)
 	require.False(t, code.HasErrors(diagnostics), "native select types lost their value contract: %v", diagnostics)
 }
+
+func TestViewportUpdateReceiveCanEndWithoutRevision(t *testing.T) {
+	config := code.DefaultTypeCheckConfig()
+	config.Enabled = true
+	config.SkipUntyped = false
+	checker := code.NewTypeChecker(config, []*luaapi.ModuleDef{Module})
+	const setup = `
+local tty = require("tty")
+local view = tty.viewport()
+local updates = view:updates()
+local revision, open = updates:receive()
+`
+	_, diagnostics, err := checker.Check(setup+`
+local n: integer = revision
+`, "unconditional_revision.lua", nil)
+	require.NoError(t, err)
+	require.True(t, code.HasErrors(diagnostics), "a closed stream has no integer revision")
+	_, diagnostics, err = checker.Check(setup+`
+if open and revision ~= nil then
+    local n: integer = revision
+end
+`, "guarded_revision.lua", nil)
+	require.NoError(t, err)
+	require.False(t, code.HasErrors(diagnostics), "guarded revision should be an integer: %v", diagnostics)
+}

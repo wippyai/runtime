@@ -164,7 +164,7 @@ var eventChannelType = typ.NewInterface("tty.EventChannel", []typ.Method{
 })
 
 var viewportUpdateChannelType = typ.NewInterface("tty.ViewportUpdateChannel", []typ.Method{
-	{Name: "receive", Type: typ.Func().Param("self", typ.Self).Returns(typ.Integer, typ.Boolean).Build()},
+	{Name: "receive", Type: typ.Func().Param("self", typ.Self).Returns(typ.NewOptional(typ.Integer), typ.Boolean).Build()},
 	{Name: "case_receive", Type: typ.Func().Param("self", typ.Self).
 		Returns(engine.ChannelSelectCaseType(typ.Self, typ.Integer)).Build()},
 })
