@@ -265,8 +265,11 @@ func yieldRequest(l *lua.LState, method, urlStr string, opts *requestOptions) in
 		if f.reader == nil {
 			continue
 		}
-		reader, ok := f.reader.Value.(io.Reader)
-		if !ok {
+		var reader io.Reader
+		if ud, ok := f.reader.(*lua.LUserData); ok {
+			reader, _ = ud.Value.(io.Reader)
+		}
+		if reader == nil {
 			l.Push(lua.LNil)
 			l.Push(lua.NewLuaError(l, fmt.Sprintf("file %d: reader must implement io.Reader", i+1)).WithKind(lua.Invalid).WithRetryable(false))
 			return 2
@@ -339,11 +342,45 @@ type requestOptions struct {
 }
 
 type fileUpload struct {
-	reader      *lua.LUserData
+	reader      lua.LValue
 	fieldName   string
 	fileName    string
 	contentType string
 	data        []byte
+}
+
+func parseFiles(tbl *lua.LTable) []fileUpload {
+	var uploads []fileUpload
+	if files := tbl.RawGetString("files"); files.Type() == lua.LTTable {
+		files.(*lua.LTable).ForEach(func(_, v lua.LValue) {
+			if ft, ok := v.(*lua.LTable); ok {
+				f := fileUpload{}
+				if name := ft.RawGetString("name"); name.Type() == lua.LTString {
+					f.fieldName = name.String()
+				}
+				if filename := ft.RawGetString("filename"); filename.Type() == lua.LTString {
+					f.fileName = filename.String()
+				}
+				if contentType := ft.RawGetString("content_type"); contentType.Type() == lua.LTString {
+					f.contentType = contentType.String()
+				} else {
+					f.contentType = "application/octet-stream"
+				}
+
+				// Support both content (string) and reader (io.Reader)
+				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
+					f.data = []byte(content.String())
+				} else if reader := ft.RawGetString("reader"); reader != lua.LNil {
+					f.reader = reader
+				}
+
+				if f.fieldName != "" && (f.data != nil || f.reader != nil) {
+					uploads = append(uploads, f)
+				}
+			}
+		})
+	}
+	return uploads
 }
 
 func parseOptions(l *lua.LState, idx int) *requestOptions {
@@ -412,35 +449,7 @@ func parseOptions(l *lua.LState, idx int) *requestOptions {
 	}
 
 	// Files (array of {name, filename, content_type?, content?, reader?})
-	if files := tbl.RawGetString("files"); files.Type() == lua.LTTable {
-		files.(*lua.LTable).ForEach(func(_, v lua.LValue) {
-			if ft, ok := v.(*lua.LTable); ok {
-				f := fileUpload{}
-				if name := ft.RawGetString("name"); name.Type() == lua.LTString {
-					f.fieldName = name.String()
-				}
-				if filename := ft.RawGetString("filename"); filename.Type() == lua.LTString {
-					f.fileName = filename.String()
-				}
-				if contentType := ft.RawGetString("content_type"); contentType.Type() == lua.LTString {
-					f.contentType = contentType.String()
-				} else {
-					f.contentType = "application/octet-stream"
-				}
-
-				// Support both content (string) and reader (io.Reader)
-				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
-					f.data = []byte(content.String())
-				} else if reader := ft.RawGetString("reader"); reader.Type() == lua.LTUserData {
-					f.reader = reader.(*lua.LUserData)
-				}
-
-				if f.fieldName != "" && (f.data != nil || f.reader != nil) {
-					opts.files = append(opts.files, f)
-				}
-			}
-		})
-	}
+	opts.files = parseFiles(tbl)
 
 	// Basic auth
 	if auth := tbl.RawGetString("auth"); auth.Type() == lua.LTTable {
@@ -729,35 +738,7 @@ func parseOptionsFromTable(tbl *lua.LTable) *requestOptions {
 		})
 	}
 
-	if files := tbl.RawGetString("files"); files.Type() == lua.LTTable {
-		files.(*lua.LTable).ForEach(func(_, v lua.LValue) {
-			if ft, ok := v.(*lua.LTable); ok {
-				f := fileUpload{}
-				if name := ft.RawGetString("name"); name.Type() == lua.LTString {
-					f.fieldName = name.String()
-				}
-				if filename := ft.RawGetString("filename"); filename.Type() == lua.LTString {
-					f.fileName = filename.String()
-				}
-				if contentType := ft.RawGetString("content_type"); contentType.Type() == lua.LTString {
-					f.contentType = contentType.String()
-				} else {
-					f.contentType = "application/octet-stream"
-				}
-
-				// Support both content (string) and reader (io.Reader)
-				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
-					f.data = []byte(content.String())
-				} else if reader := ft.RawGetString("reader"); reader.Type() == lua.LTUserData {
-					f.reader = reader.(*lua.LUserData)
-				}
-
-				if f.fieldName != "" && (f.data != nil || f.reader != nil) {
-					opts.files = append(opts.files, f)
-				}
-			}
-		})
-	}
+	opts.files = parseFiles(tbl)
 
 	if auth := tbl.RawGetString("auth"); auth.Type() == lua.LTTable {
 		authTbl := auth.(*lua.LTable)

@@ -38,6 +38,8 @@ func TestUploadDispatch(t *testing.T) {
 		want, problem      string
 	}{
 		{"partial read", "http_client.post(url,opts)", "reader=src", interruptedUpload{}, "", "unexpected EOF"},
+		{"string reader", "http_client.post(url,opts)", "reader='oops'", nil, "", "reader"},
+		{"batch string reader", "http_client.request_batch({{'POST',url,opts}})", "reader='oops'", nil, "", "reader"},
 		{"invalid reader", "http_client.request('post',url,opts)", "reader=src", struct{}{}, "", "reader"},
 		{"empty userdata", "http_client.post(url,opts)", "reader=src", nil, "", "reader"},
 		{"batch reader", "http_client.request_batch({{'GET',url},{'POST',url,opts}})", "reader=src", strings.NewReader("contents"), "", "reader"},
