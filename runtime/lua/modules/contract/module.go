@@ -60,9 +60,6 @@ func init() {
 		nil,
 	)
 
-	// Set cancel function for Future type
-	future.CancelFunc = futureCancelImpl
-
 	moduleTable = lua.CreateTable(0, 4)
 	moduleTable.RawSetString("get", lua.LGoFunc(getContract))
 	moduleTable.RawSetString("open", lua.LGoFunc(openBinding))
@@ -777,7 +774,7 @@ func callMethodAsync(l *lua.LState, wrapper *InstanceWrapper, method string, arg
 		return 2
 	}
 
-	f := future.New(topic, ch)
+	f := newFuture(topic, ch)
 	proc.SetTopicHandler(topic, f.CreateHandler())
 
 	yield := AcquireAsyncCallYield()
@@ -792,6 +789,10 @@ func callMethodAsync(l *lua.LState, wrapper *InstanceWrapper, method string, arg
 
 	l.Push(yield)
 	return -1
+}
+
+func newFuture(topic string, ch *engine.Channel) *future.Future {
+	return future.NewWithCancel(topic, ch, futureCancelImpl)
 }
 
 func futureCancelImpl(l *lua.LState) int {

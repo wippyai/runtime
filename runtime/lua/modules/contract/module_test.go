@@ -438,12 +438,12 @@ func TestFutureCancelImplMarksFutureCanceled(t *testing.T) {
 	l := lua.NewState()
 	defer l.Close()
 
-	f := future.New("@future:test", engine.NewChannel(1))
+	f := newFuture("@future:test", engine.NewChannel(1))
 	ud := l.NewUserData()
 	ud.Value = f
 	l.Push(ud)
 
-	require.Equal(t, -1, futureCancelImpl(l))
+	require.Equal(t, -1, future.Methods["cancel"](l))
 	require.True(t, f.IsCanceled())
 	yield, ok := l.Get(-1).(*AsyncCancelYield)
 	require.True(t, ok)
