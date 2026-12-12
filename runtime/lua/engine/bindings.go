@@ -35,6 +35,19 @@ func checkChannel(l *lua.LState, idx int) *Channel {
 // channelNewFunc creates a new channel with optional buffer size.
 func channelNewFunc(l *lua.LState) int {
 	bufSize := l.OptInt(1, 0)
+	// OptInt converts numeric values to a native int. Require an exact
+	// nonnegative capacity so invalid input cannot become a rendezvous.
+	valid := bufSize >= 0
+	switch n := l.Get(1).(type) {
+	case lua.LNumber:
+		valid = valid && lua.LNumber(bufSize) == n
+	case lua.LInteger:
+		valid = valid && lua.LInteger(bufSize) == n
+	}
+	if !valid {
+		l.ArgError(1, "nonnegative integer capacity expected")
+		return 0
+	}
 	ch := NewChannel(bufSize)
 	PushChannel(l, ch)
 	return 1
@@ -120,6 +133,11 @@ func channelSelectFunc(l *lua.LState) int {
 			}
 			appendCase(value)
 		})
+	}
+
+	if len(selectOp.Cases) == 0 && !selectOp.HasDefault {
+		l.ArgError(1, "select requires at least one channel case or a default")
+		return 0
 	}
 
 	for _, caseOp := range selectOp.Cases {
