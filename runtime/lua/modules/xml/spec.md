@@ -300,9 +300,13 @@ remainder of the document.
 
 #### records:read(n?: integer) → {Element}?, error — yields
 
-Returns up to `n` records (default 64). A batch also ends once its records span
-`max_node_bytes` of source. Returns `nil, nil` when the document ends. An error is
-sticky: every later call returns it.
+Returns up to `n` records (default 64). On an open, healthy selection an invalid
+count returns an argument error before reading. Retry with a positive integer.
+Each individual element must fit `max_node_bytes`. After each complete record,
+the batch ends if the source span from the first match plus the carried namespace
+prefix and URI bytes reaches or exceeds that limit. A short batch can be followed
+by more records. Only `nil, nil` indicates end of input. A failure while reading
+returns no batch and persists on subsequent calls.
 
 #### records:close() → boolean
 
@@ -386,7 +390,7 @@ an unsupported encoding and malformed input are errors. Malformed bytes are neve
 A method of a reader, records or writer reports, in this order: the failure that made the
 handle terminal, which every later method returns unchanged; that the handle is closed;
 for a reader, that a record selection owns it; then problems with its own arguments and
-state. A failed `next`, `node`, `skip`, `copy` or `records:read` and every writer failure are
+state. Failures during input processing by `next`, `node`, `skip`, `copy` or `records:read` and every writer failure are
 terminal; a `copy` that fails on its first event or later, on the reader's side or the
 writer's, makes the reader terminal with that error. A `copy` into a writer that is already
 closed or failed reports the writer's error without touching the reader. Calling a cursor
@@ -415,7 +419,7 @@ local function each_item(feed, process)
     local reader, err = xml.reader(feed, {whitespace = "strip"})
     if err then return nil, err end
     local records, serr = reader:select("s:catalog/s:item", {ns = {s = "urn:shop"}})
-    if serr then return nil, serr end
+    if serr then reader:close() return nil, serr end
     while true do
         local batch, rerr = records:read(100)
         if rerr then
