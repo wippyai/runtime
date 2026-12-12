@@ -457,10 +457,10 @@ so a removed observer does not block Strong names forever.
 
 **Errors (kinds):**
 - `PermissionDenied` — capability gate failed (scope or foreign-pid axis).
-- `AlreadyExists` — EVENTUAL registration failed. LOCAL and global backend errors surface as `Internal`.
+- `AlreadyExists` — a conflicting local or global owner, a conflicting pending reservation, or an EVENTUAL registration error.
 - `Invalid` — `scope` was supplied but did not equal a numeric scope constant, or `pid` was not a parseable PID string.
 - `Internal` — registry not available, raft not ready, or transport error.
-- STRONG observer timeouts and conflicts are wrapped as `Internal` in Lua.
+- Lua callers should inspect the returned error rather than relying on Go-specific error fields.
 
 ### process.registry.lookup(name: string, scope?: number, options?: table) -> string, error
 

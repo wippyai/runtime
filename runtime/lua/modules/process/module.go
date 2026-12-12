@@ -735,6 +735,9 @@ func registryRegister(l *lua.LState) int {
 
 		_, err := globalReg.RegisterScope(l.Context(), name, p, global.RegistrationMode(mode))
 		if err != nil {
+			if errors.Is(err, global.ErrNameAlreadyRegistered) || errors.Is(err, global.ErrPendingConflict) {
+				return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.AlreadyExists))
+			}
 			return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.Internal))
 		}
 
@@ -764,6 +767,9 @@ func registryRegister(l *lua.LState) int {
 
 	_, err := reg.Register(name, p)
 	if err != nil {
+		if errors.Is(err, topology.ErrNameAlreadyRegistered) {
+			return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.AlreadyExists))
+		}
 		return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.Internal))
 	}
 
