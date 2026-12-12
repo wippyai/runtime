@@ -48,6 +48,32 @@ func ExportPayload(value lua.LValue) payload.Payload {
 	return payload.NewPayload(processedValue, payload.Lua)
 }
 
+// ExportPayloads snapshots one argument list. Aliased and cyclic tables in
+// different arguments belong to the same graph in the receiving process.
+func ExportPayloads(values []lua.LValue) payload.Payloads {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make(payload.Payloads, len(values))
+	if !UseDeepCopy {
+		for i, v := range values {
+			out[i] = ExportPayload(v)
+		}
+		return out
+	}
+	visited := visitedMapPool.Get().(map[*lua.LTable]*lua.LTable)
+	defer releaseVisited(visited)
+	for i, v := range values {
+		out[i] = payload.NewPayload(copyValue(v, visited), payload.Lua)
+	}
+	return out
+}
+
+func releaseVisited(visited map[*lua.LTable]*lua.LTable) {
+	clear(visited)
+	visitedMapPool.Put(visited)
+}
+
 // processAndImmutabilize processes a Lua value, making tables immutable in-place.
 func processAndImmutabilize(value lua.LValue) lua.LValue {
 	// Get a map from the pool.
@@ -66,10 +92,7 @@ func processAndImmutabilize(value lua.LValue) lua.LValue {
 func processAndDeepCopy(value lua.LValue) lua.LValue {
 	// Get a map from the pool instead of allocating a new one every time.
 	visited := visitedMapPool.Get().(map[*lua.LTable]*lua.LTable)
-	defer func() {
-		clear(visited)
-		visitedMapPool.Put(visited)
-	}()
+	defer releaseVisited(visited)
 
 	return copyValue(value, visited)
 }

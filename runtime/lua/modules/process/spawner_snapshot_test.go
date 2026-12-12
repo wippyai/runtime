@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/relay"
 )
@@ -95,4 +96,44 @@ func TestSpawnerOverlayRejectsInvalidKey(t *testing.T) {
 	value, ok := l.GetGlobal("base").(*lua.LUserData).Value.(*Spawner).values.Get("label")
 	require.True(t, ok)
 	require.Equal(t, "original", value)
+}
+
+func TestSpawnerPreservesAliasedArguments(t *testing.T) {
+	l, _ := newLuaWithPID(t)
+	require.NoError(t, l.DoString(`
+		child = {}
+		child.self = child
+		record = {child = child}
+		builder = process.with_context({}):with_message("job", record, child)
+	`))
+	prepare := func() {
+		l.SetTop(0)
+		l.Push(l.GetGlobal("builder"))
+		l.Push(lua.LString("app:worker"))
+		l.Push(lua.LString("app:host"))
+		l.Push(l.GetGlobal("record"))
+		l.Push(l.GetGlobal("child"))
+	}
+	check := func(t *testing.T, values payload.Payloads) {
+		t.Helper()
+		require.Len(t, values, 2)
+		root := values[0].Data().(*lua.LTable)
+		child := values[1].Data().(*lua.LTable)
+		require.Same(t, child, root.RawGetString("child"))
+		require.Same(t, child, child.RawGetString("self"))
+		require.NotSame(t, l.GetGlobal("child"), child)
+	}
+	prepare()
+	require.Equal(t, -1, spawnerSpawn(l))
+	spawn := l.Get(-1).(*SpawnYield)
+	defer spawn.Release()
+	defer relay.ReleaseMessage(spawn.Start.Messages[0])
+	t.Run("spawn", func(t *testing.T) { check(t, spawn.Start.Input) })
+	t.Run("message", func(t *testing.T) { check(t, spawn.Start.Messages[0].Payloads) })
+	require.NoError(t, l.DoString("builder = process.with_context({})"))
+	prepare()
+	require.Equal(t, -1, spawnerExec(l))
+	exec := l.Get(-1).(*ExecYield)
+	defer exec.Release()
+	t.Run("exec", func(t *testing.T) { check(t, exec.Input) })
 }

@@ -238,6 +238,14 @@ type startupMessage struct {
 	values []lua.LValue
 }
 
+func spawnerArguments(l *lua.LState) payload.Payloads {
+	args := make([]lua.LValue, l.GetTop()-3)
+	for i := range args {
+		args[i] = l.Get(4 + i)
+	}
+	return luaconv.ExportPayloads(args)
+}
+
 func (s *Spawner) launchMessages() []*relay.Message {
 	if len(s.messages) == 0 {
 		return nil
@@ -246,9 +254,7 @@ func (s *Spawner) launchMessages() []*relay.Message {
 	for i, template := range s.messages {
 		msg := relay.AcquireMessage()
 		msg.Topic = template.topic
-		for _, v := range template.values {
-			msg.Payloads = append(msg.Payloads, luaconv.ExportPayload(v))
-		}
+		msg.Payloads = luaconv.ExportPayloads(template.values)
 		out[i] = msg
 	}
 	return out
@@ -537,10 +543,7 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		return 0
 	}
 
-	var payloads payload.Payloads
-	for i := 4; i <= l.GetTop(); i++ {
-		payloads = append(payloads, luaconv.ExportPayload(l.Get(i)))
-	}
+	payloads := spawnerArguments(l)
 
 	options := attrs.NewBag()
 	if spawner.hasOpts && spawner.options != nil {
@@ -618,10 +621,7 @@ func spawnerExec(l *lua.LState) int {
 		return 0
 	}
 
-	var payloads payload.Payloads
-	for i := 4; i <= l.GetTop(); i++ {
-		payloads = append(payloads, luaconv.ExportPayload(l.Get(i)))
-	}
+	payloads := spawnerArguments(l)
 
 	yield := AcquireExecYield()
 	yield.Source = regID
