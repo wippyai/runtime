@@ -634,8 +634,8 @@ func (j *jsonValue) writeValueOptimized(buf *bytes.Buffer, value lua.LValue) err
 		if math.IsInf(f, 0) || math.IsNaN(f) {
 			buf.WriteString("null")
 		} else {
-			// Check if it's an integer to avoid scientific notation
-			if f == math.Floor(f) && f >= math.MinInt64 && f <= math.MaxInt64 {
+			// The upper bound is exclusive: float64(math.MaxInt64) rounds up to 2^63.
+			if f == math.Floor(f) && f >= math.MinInt64 && f < 0x1p63 {
 				// Format as integer to avoid scientific notation
 				buf.WriteString(strconv.FormatInt(int64(f), 10))
 			} else {

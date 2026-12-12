@@ -50,6 +50,8 @@ func TestDecodeNullableRootSuccessIsNonNil(t *testing.T) {
 		assert(value == nil, "failed decode must return nil")
 		assert(read("null") == nil, "root null must take the error branch")
 		assert(read('{"id":"ok","nickname":null}') == "ok", "nested null must remain valid")
+		local extra, extraErr = json.decode('{"id":"ok"} {}', MaybeUser)
+		assert(extra == nil and extraErr ~= nil, "typed decode must reject a second document")
 		local untyped, untypedErr = json.decode("null")
 		assert(untyped == nil and untypedErr == nil, "untyped null must remain valid")
 	`

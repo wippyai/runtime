@@ -3,6 +3,7 @@
 package json
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 
@@ -71,5 +72,40 @@ func TestDecodeNumberRepresentation(t *testing.T) {
 func TestDecodeRejectsUnrepresentableNumber(t *testing.T) {
 	if _, err := Decode([]byte("1e400")); err == nil {
 		t.Fatal("expected an error for a number outside float64 range")
+	}
+}
+
+func TestDecodeOneDocument(t *testing.T) {
+	for name, decode := range map[string]func([]byte) (lua.LValue, error){"ordinary": Decode, "preserve nulls": DecodeWithNulls} {
+		t.Run(name, func(t *testing.T) {
+			for _, input := range []string{"{} []", "null false", "1 garbage", "true ]", "[] 1e"} {
+				if _, err := decode([]byte(input)); err == nil {
+					t.Errorf("accepted %q", input)
+				}
+			}
+			if _, err := decode([]byte("null \t\r\n")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestNestedFloatInt64Boundary(t *testing.T) {
+	for _, input := range []string{"[9223372036854775808]", "[9223372036854775808.0]", "[-9223372036854775808.0]"} {
+		v, err := Decode([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Encode(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var round []float64
+		if err := json.Unmarshal(b, &round); err != nil {
+			t.Fatal(err)
+		}
+		if len(round) != 1 || round[0] != float64(v.(*lua.LTable).RawGetInt(1).(lua.LNumber)) {
+			t.Errorf("%s became %s", input, b)
+		}
 	}
 }

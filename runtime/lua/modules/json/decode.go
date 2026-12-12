@@ -5,6 +5,7 @@ package json
 import (
 	"bytes"
 	"errors"
+	"io"
 	"sync"
 
 	"github.com/go-json-experiment/json/jsontext"
@@ -46,7 +47,18 @@ func decode(data []byte, null lua.LValue) (lua.LValue, error) {
 	defer readerPool.Put(reader)
 
 	dec := jsontext.NewDecoder(reader)
-	return decodeValueWithDepth(dec, null, 0)
+	v, err := decodeValueWithDepth(dec, null, 0)
+	if err != nil {
+		return nil, err
+	}
+	// A decoder accepts a stream. The Lua API expects exactly one document.
+	if _, err = dec.ReadToken(); err != io.EOF {
+		if err == nil {
+			err = errors.New("json: unexpected value after document")
+		}
+		return nil, err
+	}
+	return v, nil
 }
 
 // decodeValueWithDepth decodes the next JSON value with depth tracking. null
