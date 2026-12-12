@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -590,4 +591,31 @@ func TestInterceptor_ParsePolicy(t *testing.T) {
 			assert.Equal(t, tt.expected.jitter, policy.Jitter)
 		})
 	}
+}
+
+func TestRetrySchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		task := makeTask(runtime.Bag{"retry": map[string]any{"max_attempts": 4, "initial_delay": "50ms", "backoff_factor": 2, "max_delay": "150ms", "jitter": 0}})
+		start := time.Now()
+		var calls []time.Duration
+		_, _ = New().Handle(t.Context(), task, func(context.Context, runtime.Task) (*runtime.Result, error) {
+			calls = append(calls, time.Since(start))
+			return nil, &testError{kind: apierror.Unavailable}
+		})
+		assert.Equal(t, []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond}, calls)
+	})
+}
+
+func TestFirstRetryDelayCapped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		task := makeTask(runtime.Bag{"retry": map[string]any{"max_attempts": 2, "initial_delay": 500, "max_delay": 50, "jitter": 0}})
+		start := time.Now()
+		calls := 0
+		_, _ = New().Handle(t.Context(), task, func(context.Context, runtime.Task) (*runtime.Result, error) {
+			calls++
+			return nil, &testError{kind: apierror.Unavailable}
+		})
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, 50*time.Millisecond, time.Since(start))
+	})
 }
