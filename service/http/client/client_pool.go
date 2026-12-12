@@ -210,15 +210,19 @@ func closeIdle(co *clientOnce) {
 	closeClientIdle(c)
 }
 
+func (p *Pool) effectiveTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return p.defaultClient.Timeout
+	}
+	return timeout
+}
+
 // GetClient returns a pooled client for the given configuration.
 // Uses default client when possible to maximize connection reuse.
 func (p *Pool) GetClient(timeout time.Duration, unixSocket string) *gohttp.Client {
-	if unixSocket == "" && (timeout <= 0 || timeout == defaultTimeout) {
+	timeout = p.effectiveTimeout(timeout)
+	if unixSocket == "" && timeout == p.defaultClient.Timeout {
 		return p.defaultClient
-	}
-
-	if timeout <= 0 {
-		timeout = defaultTimeout
 	}
 
 	key := clientKey{timeout: timeout, unixSocket: unixSocket}
@@ -237,9 +241,7 @@ func (p *Pool) GetClient(timeout time.Duration, unixSocket string) *gohttp.Clien
 // the miss path, which keeps the cache bounded to one live client per
 // networkID after any number of hot-swaps.
 func (p *Pool) GetClientWithDialer(timeout time.Duration, networkID string, svc netapi.Service) *gohttp.Client {
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
+	timeout = p.effectiveTimeout(timeout)
 
 	key := clientKey{
 		timeout:         timeout,
@@ -277,9 +279,7 @@ func (p *Pool) GetClientWithTLS(timeout time.Duration, unixSocket string, cfg *h
 		return p.GetClient(timeout, unixSocket), nil
 	}
 
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
+	timeout = p.effectiveTimeout(timeout)
 
 	fp := tlsFingerprint(cfg)
 	key := clientKey{timeout: timeout, unixSocket: unixSocket, tlsFingerprint: fp}
