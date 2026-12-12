@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 
@@ -281,77 +282,36 @@ func treeEdit(l *lua.LState) int {
 		return 2
 	}
 
-	// Validate edit parameters
-	startByteVal, ok := toNumber(editTable.RawGetString("start_byte"))
-	if !ok {
-		return validationErr("start_byte must be a number")
+	// Native edit coordinates are unsigned 32-bit values. Validate before
+	// conversion so invalid input cannot silently move the edit.
+	edit := &treesitter.InputEdit{}
+	for _, field := range []struct {
+		name string
+		dst  *uint
+	}{
+		{"start_byte", &edit.StartByte},
+		{"old_end_byte", &edit.OldEndByte},
+		{"new_end_byte", &edit.NewEndByte},
+		{"start_row", &edit.StartPosition.Row},
+		{"start_column", &edit.StartPosition.Column},
+		{"old_end_row", &edit.OldEndPosition.Row},
+		{"old_end_column", &edit.OldEndPosition.Column},
+		{"new_end_row", &edit.NewEndPosition.Row},
+		{"new_end_column", &edit.NewEndPosition.Column},
+	} {
+		n, ok := toNumber(editTable.RawGetString(field.name))
+		if !ok || n < 0 || n > math.MaxUint32 || math.Trunc(n) != n {
+			return validationErr(field.name + " must be an integer between 0 and 4294967295")
+		}
+		*field.dst = uint(n)
 	}
-	oldEndByteVal, ok := toNumber(editTable.RawGetString("old_end_byte"))
-	if !ok {
-		return validationErr("old_end_byte must be a number")
-	}
-	newEndByteVal, ok := toNumber(editTable.RawGetString("new_end_byte"))
-	if !ok {
-		return validationErr("new_end_byte must be a number")
-	}
-
-	// Basic validation of byte positions
-	if startByteVal < 0 || oldEndByteVal < startByteVal || newEndByteVal < 0 {
+	if edit.OldEndByte < edit.StartByte || edit.NewEndByte < edit.StartByte {
 		return validationErr("invalid byte position")
 	}
-
-	// Validate row/column positions
-	startRowVal, ok := toNumber(editTable.RawGetString("start_row"))
-	if !ok {
-		return validationErr("start_row must be a number")
-	}
-	startColVal, ok := toNumber(editTable.RawGetString("start_column"))
-	if !ok {
-		return validationErr("start_column must be a number")
-	}
-	oldEndRowVal, ok := toNumber(editTable.RawGetString("old_end_row"))
-	if !ok {
-		return validationErr("old_end_row must be a number")
-	}
-	oldEndColVal, ok := toNumber(editTable.RawGetString("old_end_column"))
-	if !ok {
-		return validationErr("old_end_column must be a number")
-	}
-	newEndRowVal, ok := toNumber(editTable.RawGetString("new_end_row"))
-	if !ok {
-		return validationErr("new_end_row must be a number")
-	}
-	newEndColVal, ok := toNumber(editTable.RawGetString("new_end_column"))
-	if !ok {
-		return validationErr("new_end_column must be a number")
-	}
-
-	if startRowVal < 0 || startColVal < 0 || oldEndRowVal < startRowVal ||
-		(oldEndRowVal == startRowVal && oldEndColVal < startColVal) ||
-		newEndRowVal < 0 || newEndColVal < 0 {
-		return validationErr("invalid point position")
-	}
-
-	startPoint := treesitter.Point{
-		Row:    uint(startRowVal),
-		Column: uint(startColVal),
-	}
-	oldEndPoint := treesitter.Point{
-		Row:    uint(oldEndRowVal),
-		Column: uint(oldEndColVal),
-	}
-	newEndPoint := treesitter.Point{
-		Row:    uint(newEndRowVal),
-		Column: uint(newEndColVal),
-	}
-
-	edit := &treesitter.InputEdit{
-		StartByte:      uint(startByteVal),
-		OldEndByte:     uint(oldEndByteVal),
-		NewEndByte:     uint(newEndByteVal),
-		StartPosition:  startPoint,
-		OldEndPosition: oldEndPoint,
-		NewEndPosition: newEndPoint,
+	for _, end := range []treesitter.Point{edit.OldEndPosition, edit.NewEndPosition} {
+		if end.Row < edit.StartPosition.Row || (end.Row == edit.StartPosition.Row && end.Column < edit.StartPosition.Column) {
+			return validationErr("invalid point position")
+		}
 	}
 
 	if editErr := tree.edit(edit); editErr != nil {
