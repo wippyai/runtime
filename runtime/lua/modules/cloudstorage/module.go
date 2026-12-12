@@ -452,17 +452,21 @@ func storageCopyObject(l *lua.LState) int {
 	return -1
 }
 
-// Do not silently drop entries outside the sequence when dispatching a batch.
-func denseArray(t *lua.LTable) bool {
-	n := int64(t.Len())
-	var count int64
-	valid := true
-	t.ForEach(func(k, _ lua.LValue) {
-		_, ok := boundedInteger(k, 1, n)
-		valid = valid && ok
-		count++
-	})
-	return valid && count == n
+// A batch must contain exactly the keys 1..n. Count live fields for tables
+// with a hash part so named fields and sparse integer keys cannot be lost.
+func denseArrayLength(t *lua.LTable) (int, bool) {
+	var n int
+	if len(t.Strdict) == 0 && len(t.Dict) == 0 {
+		n = t.Len()
+	} else {
+		t.ForEach(func(_, _ lua.LValue) { n++ })
+	}
+	for i := 1; i <= n; i++ {
+		if t.RawGetInt(i) == lua.LNil {
+			return 0, false
+		}
+	}
+	return n, true
 }
 
 func storageDeleteObjects(l *lua.LState) int {
@@ -478,10 +482,11 @@ func storageDeleteObjects(l *lua.LState) int {
 	}
 
 	keysTable := l.CheckTable(2)
-	if !denseArray(keysTable) {
+	n, dense := denseArrayLength(keysTable)
+	if !dense {
 		return pushInvalid(l, "keys must be a dense array")
 	}
-	keys := make([]string, keysTable.Len())
+	keys := make([]string, n)
 	for i := range keys {
 		key, ok := keysTable.RawGetInt(i + 1).(lua.LString)
 		if !ok || key == "" {
@@ -702,17 +707,20 @@ func storagePresignedPartURLs(l *lua.LState) int {
 
 	var partNumbers []int32
 	if partsValue != lua.LNil {
-		v := partsValue
-		pt, tok := v.(*lua.LTable)
-		if !tok || !denseArray(pt) {
+		pt, ok := partsValue.(*lua.LTable)
+		if !ok {
 			return pushInvalid(l, "parts must be an array of part numbers")
 		}
-		if pt.Len() == 0 || pt.Len() > csapi.MaxPresignPartBatch {
+		n, dense := denseArrayLength(pt)
+		if !dense {
+			return pushInvalid(l, "parts must be an array of part numbers")
+		}
+		if n == 0 || n > csapi.MaxPresignPartBatch {
 			return pushInvalid(l, "parts must contain between 1 and 1000 part numbers")
 		}
-		partNumbers = make([]int32, 0, pt.Len())
-		seen := make(map[int32]struct{}, pt.Len())
-		for i := 1; i <= pt.Len(); i++ {
+		partNumbers = make([]int32, 0, n)
+		seen := make(map[int32]struct{}, n)
+		for i := 1; i <= n; i++ {
 			part, valid := boundedInteger(pt.RawGetInt(i), 1, csapi.MaxPartNumber)
 			if !valid {
 				return pushInvalid(l, "parts must contain integer part numbers from 1 to 10000")
@@ -777,15 +785,16 @@ func storageCompleteMultipartUpload(l *lua.LState) int {
 	}
 
 	partsTable := l.CheckTable(4)
-	if !denseArray(partsTable) {
+	n, dense := denseArrayLength(partsTable)
+	if !dense {
 		return pushInvalid(l, "parts must be a dense array")
 	}
-	if partsTable.Len() > csapi.MaxPartNumber {
+	if n > csapi.MaxPartNumber {
 		return pushInvalid(l, "at most 10000 completed parts are allowed")
 	}
-	parts := make([]csapi.CompletedPart, 0, partsTable.Len())
-	seen := make(map[int32]struct{}, partsTable.Len())
-	for i := 1; i <= partsTable.Len(); i++ {
+	parts := make([]csapi.CompletedPart, 0, n)
+	seen := make(map[int32]struct{}, n)
+	for i := 1; i <= n; i++ {
 		entry, tok := partsTable.RawGetInt(i).(*lua.LTable)
 		if !tok {
 			return pushInvalid(l, "parts must be an array of {part_number, etag} tables")

@@ -990,7 +990,7 @@ func TestMultipartYields_UnsupportedError(t *testing.T) {
 	}
 }
 
-func newStorageCallState(t *testing.T) (*lua.LState, *lua.LUserData) {
+func newStorageCallState(t testing.TB) (*lua.LState, *lua.LUserData) {
 	t.Helper()
 	l := lua.NewState()
 	t.Cleanup(l.Close)
@@ -1311,5 +1311,59 @@ func TestMultipartCreationRejectsUploadConditions(t *testing.T) {
 		l.Push(lua.LString("object"))
 		l.Push(opts)
 		assertInvalidLuaResult(t, l, storageCreateMultipartUpload(l))
+	}
+}
+
+func TestBatchLengthUsesLiveIntegerKeys(t *testing.T) {
+	l, _ := newStorageCallState(t)
+	parts := l.CreateTable(0, 0)
+	parts.RawSetH(lua.LNumber(1), lua.LString("first"))
+	parts.RawSetH(lua.LNumber(2), lua.LString("second"))
+	if n, dense := denseArrayLength(parts); !dense || n != 2 {
+		t.Fatalf("two contiguous integer keys: length %d, dense %v", n, dense)
+	}
+	parts.RawSetH(lua.LNumber(1), lua.LNil)
+	if _, dense := denseArrayLength(parts); dense {
+		t.Fatal("a missing first part must be rejected")
+	}
+}
+
+func BenchmarkPresignedPartBatch(b *testing.B) {
+	const size = 512
+	for _, tc := range []struct {
+		name     string
+		trailing int
+	}{
+		{"dense", 0},
+		{"cleared_tail", 4096},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			l, storage := newStorageCallState(b)
+			parts := l.CreateTable(size+tc.trailing, 0)
+			for i := 1; i <= size+tc.trailing; i++ {
+				parts.RawSetInt(i, lua.LInteger(i))
+			}
+			for i := size + 1; i <= size+tc.trailing; i++ {
+				parts.RawSetInt(i, lua.LNil)
+			}
+			opts := l.CreateTable(0, 1)
+			opts.RawSetString("parts", parts)
+			l.Push(storage)
+			l.Push(lua.LString("key"))
+			l.Push(lua.LString("upload"))
+			l.Push(opts)
+			b.ReportAllocs()
+			for b.Loop() {
+				if storagePresignedPartURLs(l) != -1 {
+					b.Fatalf("expected a presign command, got %v", l.Get(-1))
+				}
+				y := l.Get(-1).(*PresignedPartURLsYield)
+				if len(y.Options.PartNumbers) != size {
+					b.Fatalf("got %d parts", len(y.Options.PartNumbers))
+				}
+				y.Release()
+				l.Pop(1)
+			}
+		})
 	}
 }
