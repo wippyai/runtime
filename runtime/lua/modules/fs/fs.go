@@ -31,6 +31,9 @@ const (
 
 func wrapFilesystemError(l *lua.LState, err error, message string, fallback lua.Kind) *lua.Error {
 	kind := fallback
+	if errors.Is(err, iofs.ErrExist) {
+		kind = lua.AlreadyExists
+	}
 	if errors.Is(err, fsapi.ErrReadOnly) ||
 		errors.Is(err, fsapi.ErrPermissionDenied) ||
 		errors.Is(err, iofs.ErrPermission) {

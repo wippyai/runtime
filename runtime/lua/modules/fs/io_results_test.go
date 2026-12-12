@@ -123,3 +123,30 @@ func TestWritefileReaderAcquisitionBeforeTruncate(t *testing.T) {
 		require.Equal(t, "old", string(data))
 	}
 }
+
+func TestExclusiveCollisionKind(t *testing.T) {
+	filesystem, backend, cleanup := newAtomicTestFS(t, nil)
+	defer cleanup()
+	path := filepath.Join(backend.root, "out")
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
+	for _, operation := range []string{"open", "writefile"} {
+		t.Run(operation, func(t *testing.T) {
+			l := lua.NewState()
+			defer l.Close()
+			l.SetContext(t.Context())
+			ud := l.NewUserData()
+			ud.Value = filesystem
+			l.Push(ud)
+			l.Push(lua.LString("out"))
+			if operation == "writefile" {
+				l.Push(lua.LString("new"))
+			}
+			l.Push(lua.LString("wx"))
+			require.Equal(t, 2, fsMethods[operation](l))
+			require.Equal(t, lua.AlreadyExists, requireLuaError(t, l.Get(-1)).Kind())
+		})
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "old", string(data))
+}
