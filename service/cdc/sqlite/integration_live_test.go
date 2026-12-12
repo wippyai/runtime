@@ -198,6 +198,35 @@ func TestIntegrationSQLGenerationCloseFaultsSource(t *testing.T) {
 	assert.Equal(t, cdcapi.SourceStateFaulted, db.source.Info().State)
 }
 
+func TestIntegrationSnapshotCursorAcrossTables(t *testing.T) {
+	db := openIntegrationDB(t, sourceOptions{})
+	for _, stmt := range []string{
+		"CREATE TABLE items(id INTEGER PRIMARY KEY)",
+		"CREATE TABLE orders(id INTEGER PRIMARY KEY)",
+		"INSERT INTO items VALUES (1)",
+		"INSERT INTO orders VALUES (1)",
+	} {
+		_, err := db.db.Exec(stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, startSourceForIntegration(db.source))
+	stream, err := db.source.Subscribe(t.Context(), cdcapi.StreamOptions{Snapshot: true})
+	require.NoError(t, err)
+	defer stream.Close()
+	first, second := receiveChange(t, stream), receiveChange(t, stream)
+	require.Equal(t, "snapshot", first.Op)
+	require.Equal(t, "snapshot", second.Op)
+	require.NotEqual(t, first.Table, second.Table)
+	require.Equal(t, first.Transaction, second.Transaction)
+	require.NotEmpty(t, first.Cursor)
+	require.NotEqual(t, first.Cursor, second.Cursor)
+	_, err = db.db.Exec("INSERT INTO items VALUES (2)")
+	require.NoError(t, err)
+	live := receiveChange(t, stream)
+	require.Equal(t, "insert", live.Op)
+	require.NotEqual(t, second.Cursor, live.Cursor)
+}
+
 func TestIntegrationSnapshotHandoffIsPerSubscriber(t *testing.T) {
 	db := openIntegrationDB(t, sourceOptions{})
 	_, err := db.db.Exec(`CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT)`)
