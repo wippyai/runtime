@@ -298,17 +298,17 @@ func TestExporter_RegressionCardinalityDoesNotGrowUnbounded(t *testing.T) {
 
 func TestRecordRejectsInvalidObservationAndKeepsOriginalSeries(t *testing.T) {
 	for _, tc := range []struct {
+		labels api.Labels
 		name   string
 		typ    api.MetricType
 		value  float64
-		labels api.Labels
 	}{
-		{"infinite counter", api.TypeCounter, math.Inf(1), api.Labels{"stage": "parse"}},
-		{"nan counter", api.TypeCounter, math.NaN(), api.Labels{"stage": "parse"}},
-		{"negative counter", api.TypeCounter, -1, api.Labels{"stage": "parse"}},
-		{"changed labels", api.TypeCounter, 1, api.Labels{"step": "parse"}},
-		{"changed type", api.TypeGauge, 1, api.Labels{"stage": "parse"}},
-		{"invalid text", api.TypeCounter, 1, api.Labels{"stage": "\xff"}},
+		{api.Labels{"stage": "parse"}, "infinite counter", api.TypeCounter, math.Inf(1)},
+		{api.Labels{"stage": "parse"}, "nan counter", api.TypeCounter, math.NaN()},
+		{api.Labels{"stage": "parse"}, "negative counter", api.TypeCounter, -1},
+		{api.Labels{"step": "parse"}, "changed labels", api.TypeCounter, 1},
+		{api.Labels{"stage": "parse"}, "changed type", api.TypeGauge, 1},
+		{api.Labels{"stage": "\xff"}, "invalid text", api.TypeCounter, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 1})
