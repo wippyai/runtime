@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/typ"
 )
 
 func newTestContext() (context.Context, ctxapi.FrameContext) {
@@ -507,6 +508,17 @@ func TestRequest_Stream(t *testing.T) {
 	})
 }
 
+func TestMultipartFormValueTypes(t *testing.T) {
+	form, ok := ModuleTypes().LookupType("MultipartForm")
+	require.True(t, ok)
+	record, ok := form.(*typ.Record)
+	require.True(t, ok)
+	values := record.GetField("values")
+	require.NotNil(t, values)
+	expected := typ.NewMap(typ.String, typ.NewUnion(typ.String, typ.NewArray(typ.String)))
+	require.True(t, values.Type.Equals(expected), "expected %s, got %s", expected, values.Type)
+}
+
 func TestRequest_Multipart(t *testing.T) {
 	t.Run("parse multipart form", func(t *testing.T) {
 		l := lua.NewState()
@@ -522,6 +534,8 @@ func TestRequest_Multipart(t *testing.T) {
 		writer := multipart.NewWriter(&buf)
 		_ = writer.WriteField("name", "test")
 		_ = writer.WriteField("value", "123")
+		_ = writer.WriteField("tag", "red")
+		_ = writer.WriteField("tag", "blue")
 		fileWriter, _ := writer.CreateFormFile("file", "test.txt")
 		_, _ = fileWriter.Write([]byte("file content"))
 		_ = writer.Close()
@@ -540,6 +554,8 @@ func TestRequest_Multipart(t *testing.T) {
 			assert(form ~= nil, "form should not be nil")
 			assert(form.values.name == "test", "name should be test")
 			assert(form.values.value == "123", "value should be 123")
+			assert(type(form.values.tag) == "table" and #form.values.tag == 2)
+			assert(form.values.tag[1] == "red" and form.values.tag[2] == "blue")
 			assert(form.files.file ~= nil, "file should exist")
 			assert(#form.files.file == 1, "should have one file")
 			local file = form.files.file[1]

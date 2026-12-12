@@ -35,7 +35,7 @@ func init() {
 	})
 
 	multipartFormType = typ.NewRecord().
-		OptField("values", typ.NewMap(typ.String, typ.NewArray(typ.String))).
+		OptField("values", typ.NewMap(typ.String, typ.NewUnion(typ.String, typ.NewArray(typ.String)))).
 		OptField("files", typ.NewMap(typ.String, typ.NewArray(multipartFileType))).
 		Build()
 
