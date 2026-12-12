@@ -77,7 +77,7 @@ Establishes a WebSocket connection.
 | compression | integer\|string | 0 | Mode: 0/"disabled", 1/"context_takeover", 2/"no_context_takeover" |
 | compression_threshold | integer | 0 | Minimum message size for compression (0-104857600 bytes) |
 | read_limit | integer | 0 | Maximum message size in bytes (0-134217728) |
-| channel_capacity | integer | 32 | Channel buffer size (1-10000) |
+| channel_capacity | integer | 16 | Service receive queue size (1-10000). The Lua channel has its own buffer. |
 
 **Returns:**
 - Success: `Client, nil` - Client userdata
@@ -108,8 +108,8 @@ Returned by `websocket.connect()`.
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | send | (data: string, type?: integer) | boolean, error? | Yields until sent. type: websocket.TEXT (1) or websocket.BINARY (2) |
-| channel | () | channel | First call yields to subscribe, subsequent calls return same channel |
-| receive | () | channel | Alias for channel() |
+| channel | () | channel?, error? | First call yields to subscribe, subsequent calls return same channel |
+| receive | () | channel?, error? | Alias for channel() |
 | ping | () | boolean, error? | Yields until ping sent |
 | close | (code?: integer, reason?: string) | - | Yields until close sent. code default 1000 |
 
@@ -183,6 +183,8 @@ Closes the WebSocket connection.
 | reason | string | no | "" | Close reason |
 
 **Yields:** until close sent
+
+Success returns no values. Failure returns `nil, error`. Check the second result for a close failure.
 
 ```lua
 client:close(websocket.CLOSE_CODES.NORMAL, "done")
