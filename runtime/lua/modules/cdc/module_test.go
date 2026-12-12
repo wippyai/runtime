@@ -477,7 +477,7 @@ func TestStreamAcquisitionTypes(t *testing.T) {
 		ch, ok := m.Type.Returns[0].(*typ.Instantiated)
 		require.True(t, ok)
 		require.Len(t, ch.TypeArgs, 1)
-		require.True(t, typ.TypeEquals(ch.TypeArgs[0], typ.NewUnion(changeType, typ.LuaError)))
+		require.True(t, typ.TypeEquals(ch.TypeArgs[0], changeType))
 	}
 	require.True(t, found["channel"] && found["receive"])
 }
@@ -496,9 +496,7 @@ end
 local change, ok = ch:receive()
 stream:close()
 if not ok then return nil end
-if type(change) ~= "table" then return nil, change end
-local row = change :: cdc.Change
-local op: string = row.op
+local op: string = change.op
 return op
 `, "cdc_checked_read.lua", map[string]*io.Manifest{"cdc": ModuleTypes()})
 	require.NoError(t, err)
