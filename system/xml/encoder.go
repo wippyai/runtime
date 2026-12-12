@@ -32,13 +32,14 @@ type EncodeOptions struct {
 }
 
 type outputFrame struct {
-	name    string
-	ns      string
-	prefix  string
-	scope   int
-	tag     int64
-	pending bool
-	text    bool
+	name     string
+	ns       string
+	prefix   string
+	scope    int
+	tag      int64
+	pending  bool
+	text     bool
+	preserve bool
 }
 
 // AttrValue is an attribute keyed as in Element.Attrs.
@@ -187,6 +188,10 @@ func (w *Encoder) openTag() {
 	}
 }
 
+func (w *Encoder) indentInside(f *outputFrame) bool {
+	return w.opts.Indent != "" && !f.text && !f.preserve
+}
+
 // contentBytes returns the bytes content would write: the parent's pending bracket and,
 // before a child element, the indentation.
 func (w *Encoder) contentBytes(text bool) int64 {
@@ -198,7 +203,7 @@ func (w *Encoder) contentBytes(text bool) int64 {
 	if f.pending {
 		n = 1
 	}
-	if !text && !f.text && w.opts.Indent != "" {
+	if !text && w.indentInside(f) {
 		n += 1 + int64(len(w.stack))*int64(len(w.opts.Indent))
 	}
 	return n
@@ -221,7 +226,7 @@ func (w *Encoder) content(text bool) {
 	f := &w.stack[len(w.stack)-1]
 	if text {
 		f.text = true
-	} else if !f.text && w.opts.Indent != "" {
+	} else if w.indentInside(f) {
 		w.newline(len(w.stack))
 	}
 }
@@ -323,9 +328,23 @@ func (w *Encoder) startPrepared(name, ns string, scope int, as []outputAttribute
 		slices.SortFunc(as, less)
 	}
 	w.attributes = as
+	// xml:space is inherited, unlike the mixed-content decision for this element.
+	preserve := len(w.stack) > 0 && w.stack[len(w.stack)-1].preserve
 	for i := range as {
 		a := &as[i]
 		a.prefix = ""
+		if a.ns == XMLNamespace && a.name == "space" {
+			mode := a.value
+			if trusted {
+				mode = string(a.data)
+			}
+			switch mode {
+			case "preserve":
+				preserve = true
+			case "default":
+				preserve = false
+			}
+		}
 		if a.ns != "" {
 			if a.prefix, err = w.prefix(a.ns, true, scope); err != nil {
 				return err
@@ -414,7 +433,7 @@ func (w *Encoder) startPrepared(name, ns string, scope int, as []outputAttribute
 	}
 	clear(w.attributes)
 	w.root = true
-	w.stack = append(w.stack, outputFrame{name: name, ns: ns, prefix: prefix, scope: scope, tag: int64(len(w.buf) - tag), pending: true, text: text})
+	w.stack = append(w.stack, outputFrame{name: name, ns: ns, prefix: prefix, scope: scope, tag: int64(len(w.buf) - tag), pending: true, text: text, preserve: preserve})
 	return nil
 }
 
@@ -436,7 +455,7 @@ func (w *Encoder) EndElement() error {
 		}
 		w.buf = append(w.buf, "/>"...)
 	} else {
-		indent := !f.text && w.opts.Indent != ""
+		indent := w.indentInside(&f)
 		if w.treeStart >= 0 {
 			n := int64(len("</>")) + qualifiedLen(f.prefix, f.name)
 			if indent {
