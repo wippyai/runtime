@@ -63,7 +63,7 @@ type Export struct {
 // metadata that can be applied to all entries in a file.
 type FileContent struct {
 	Meta       attrs.Bag        `json:"meta,omitempty" yaml:"meta,omitempty"`
-	Data       map[string]any   `json:",inline"`
+	Data       map[string]any   `json:"data,omitempty" yaml:"data,omitempty"`
 	Version    string           `json:"version,omitempty" yaml:"version,omitempty"`
 	Namespace  string           `json:"namespace"`
 	Name       string           `json:"name,omitempty" yaml:"name,omitempty"`
@@ -87,8 +87,11 @@ func NewEntryProcessor(transcoder payload.Transcoder) *EntryProcessor {
 
 // ExtractDependenciesToEntries extracts and processes dependencies to registry entries
 func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p payload.Payload) ([]registry.Entry, error) {
-	candidate, err := ep.isEntryFileCandidate(p)
-	if err == nil && !candidate {
+	raw, err := ep.entryFileCandidate(p)
+	if err != nil {
+		return nil, NewUnmarshalContentError(err)
+	}
+	if raw == nil {
 		return []registry.Entry{}, nil
 	}
 
@@ -116,7 +119,7 @@ func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p pa
 	entries = append(entries, batchEntries...)
 
 	// Process single entry if applicable
-	singleEntry, err := ep.processSingleEntry(ctx, content)
+	singleEntry, err := ep.processSingleEntry(ctx, content, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -127,23 +130,25 @@ func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p pa
 	return entries, nil
 }
 
-// isEntryFileCandidate cheaply separates Wippy entry manifests from arbitrary
+// entryFileCandidate cheaply separates Wippy entry manifests from arbitrary
 // JSON/YAML files that may live in packaged assets. Only manifest-shaped objects
 // should reach the strict FileContent unmarshal; arrays/scalars and ordinary
 // objects without a namespace are not registry entry files.
-func (ep *EntryProcessor) isEntryFileCandidate(p payload.Payload) (bool, error) {
+func (ep *EntryProcessor) entryFileCandidate(p payload.Payload) (map[string]any, error) {
 	decoded, err := ep.transcoder.Transcode(p, payload.Golang)
 	if err != nil {
-		return true, err
+		return nil, err
 	}
 
 	obj, ok := decoded.Data().(map[string]any)
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
 
-	_, hasNamespace := obj["namespace"]
-	return hasNamespace, nil
+	if _, ok := obj["namespace"]; !ok {
+		return nil, nil
+	}
+	return obj, nil
 }
 
 // unmarshalContent unmarshals the payload into FileContent
@@ -218,9 +223,9 @@ func rawEntryName(rawEntry map[string]any) string {
 
 // processSingleEntry processes a single entry format if applicable.
 // Returns nil, nil when the content is not a single entry format.
-func (ep *EntryProcessor) processSingleEntry(_ context.Context, content *FileContent) (*registry.Entry, error) {
+func (ep *EntryProcessor) processSingleEntry(_ context.Context, content *FileContent, raw map[string]any) (*registry.Entry, error) {
 	// Only process if no batch entries and single entry fields are present
-	if len(content.RawEntries) > 0 || content.Name == "" || content.Kind == "" {
+	if len(content.RawEntries) > 0 || (content.Name == "" && content.Kind == "") {
 		return nil, nil //nolint:nilnil // intentional: nil means not applicable
 	}
 
@@ -232,7 +237,13 @@ func (ep *EntryProcessor) processSingleEntry(_ context.Context, content *FileCon
 	// Merge metadata
 	mergedMeta := ep.mergeMetadata(content.Meta, nil)
 
-	dataContent := ep.extractCustomFields(content.Data)
+	// Preserve the complete explicit payload, including keys that would be
+	// structural at document level. Otherwise collect the flattened fields
+	// from the original object, since struct decoding discards unknown fields.
+	dataContent, explicit := raw["data"]
+	if !explicit {
+		dataContent = ep.extractCustomFields(raw)
+	}
 
 	entry := registry.Entry{
 		ID:   registry.NewID(content.Namespace, content.Name),
