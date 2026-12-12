@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/go-lua/types/typ"
+	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/runtime/lua/code"
 )
 
 func TestBlockedChannelSendErrorResult(t *testing.T) {
@@ -34,4 +36,32 @@ func TestBlockedChannelSendErrorResult(t *testing.T) {
 		}
 	}
 	t.Fatal("missing channel send method")
+}
+
+func TestChannelSendResultNarrowing(t *testing.T) {
+	cfg := code.DefaultTypeCheckConfig()
+	cfg.Enabled = true
+	cfg.SkipUntyped = false
+	checker := code.NewTypeChecker(cfg, []*luaapi.ModuleDef{ChannelModule})
+	const setup = `
+local channel = require("channel")
+local ch = channel.new(1)
+local accepted, err = ch:send(42)
+`
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantError bool
+	}{
+		{"unconditional", "local ok: boolean = accepted", true},
+		{"successful send", "if err then return end local ok: boolean = accepted", false},
+		{"failed send", "if err then local ok: boolean = accepted end", true},
+		{"value guard", "if accepted then local ok: boolean = accepted end", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diagnostics, err := checker.Check(setup+tc.body, "send.lua", nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantError, code.HasErrors(diagnostics), "%v", diagnostics)
+		})
+	}
 }
