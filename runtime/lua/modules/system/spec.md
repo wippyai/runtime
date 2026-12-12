@@ -152,7 +152,7 @@ Returns number of allocated heap objects.
 
 **Permissions:** Requires `system.read` on `memory`.
 
-### set_limit(limit: integer) → number, error
+### set_limit(limit: integer) → integer, error
 
 Sets the Go runtime soft memory limit in bytes and returns the previous limit as an exact Lua integer. Passing -1 sets the limit to the maximum signed 64-bit value.
 
@@ -160,7 +160,7 @@ Sets the Go runtime soft memory limit in bytes and returns the previous limit as
 |-------|------|----------|---------|-------|
 | limit | integer | yes | - | Memory limit in bytes, -1 for unlimited |
 
-**Returns:** `number, error` - previous limit in bytes or nil + structured error
+**Returns:** `integer, error` - previous limit in bytes or nil + structured error
 
 **Errors (structured):**
 
@@ -172,11 +172,11 @@ Sets the Go runtime soft memory limit in bytes and returns the previous limit as
 
 **Permissions:** Requires `system.control` on `memory_limit`.
 
-### get_limit() → number, error
+### get_limit() → integer, error
 
 Returns the current Go runtime soft memory limit in bytes as an exact Lua integer.
 
-**Returns:** `number, error` - limit in bytes or nil + structured error
+**Returns:** `integer, error` - limit in bytes or nil + structured error
 
 **Errors (structured):**
 
@@ -238,8 +238,6 @@ Returns the configured GC target percentage, or -1 when percentage-based collect
 | permission denied | errors.PERMISSION_DENIED | no |
 
 **Permissions:** Requires `system.read` on `gc_percent`.
-
-**Notes:** If value is negative, returns 100 (default).
 
 ## system.runtime
 
