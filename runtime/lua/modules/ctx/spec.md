@@ -12,13 +12,13 @@ local ctx = require("ctx")
 
 ## Functions
 
-### get(key: string) → any, error
+### get(key: string | number | error) → any, error
 
 Retrieves a single value from the execution context by key.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| key | string | yes | - | Context key to retrieve |
+| key | string, number or error | yes | - | Numbers and errors use their Lua string representation. |
 
 **Returns:** Value of any type (string, number, boolean, table) and nil error on success, or `nil, error` on failure
 

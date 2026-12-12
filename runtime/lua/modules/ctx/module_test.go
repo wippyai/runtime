@@ -326,6 +326,23 @@ func TestMissingExecutionContext(t *testing.T) {
 	}
 }
 
+func TestContextKeyConversions(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	keyErr := lua.NewLuaError(l, "some key")
+	l.SetGlobal("key_err", keyErr)
+	l.SetContext(setupContextWithValues(map[string]any{"7": "integer", "1.5": "float", keyErr.String(): "error"}))
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+		assert(ctx.get(7) == "integer")
+		assert(ctx.get(1.5) == "float")
+		assert(ctx.get(key_err) == "error")
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestContextAccessTypes(t *testing.T) {
 	opts := []testutil.Option{testutil.WithStdlib(), testutil.WithManifest("ctx", ModuleTypes())}
 	for _, tc := range []struct {
@@ -333,10 +350,18 @@ func TestContextAccessTypes(t *testing.T) {
 		invalid bool
 	}{
 		{`local v, err = ctx.get("key")`, false},
+		{`local v, err = ctx.get(7)`, false},
+		{`local v, err = ctx.get(1.5)`, false},
+		{`local _, err = ctx.get("missing")
+ if err then ctx.get(err) end`, false},
+		{`local v, err = ctx.get(false)`, true},
+		{`local values = ctx.all()
+ local required: {[string]: any} = values`, true},
 		{`local v, err = ctx.get({})`, true},
 		{`local values, err = ctx.all()
  if err then return end
- local v = values["key"]`, false},
+ local required: {[string]: any} = values
+ local v = required["key"]`, false},
 		{`local values, err = ctx.all()
  if err then return end
  local v: string = values`, true},
