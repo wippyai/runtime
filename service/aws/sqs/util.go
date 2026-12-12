@@ -3,7 +3,9 @@
 package sqs
 
 import (
+	"encoding/base64"
 	"fmt"
+	"strings"
 
 	"github.com/wippyai/runtime/api/payload"
 )
@@ -27,4 +29,28 @@ func marshalBody(tc payload.Transcoder, codec string, p payload.Payload) ([]byte
 	default:
 		return nil, fmt.Errorf("codec %s: expected []byte or string, got %T", codec, v)
 	}
+}
+
+// SQS message bodies are Unicode text. A multi-byte ASCII prefix cannot
+// be a single MessagePack value, since its first byte is a positive fixint.
+const msgpackNamespace = "wippy:msgpack:"
+const msgpackPrefix = msgpackNamespace + "v1:"
+
+func encodeBody(codec string, body []byte) string {
+	if codec == payload.MsgPack {
+		return msgpackPrefix + base64.StdEncoding.EncodeToString(body)
+	}
+	return string(body)
+}
+
+func decodeBody(codec, body string) ([]byte, error) {
+	if codec == payload.MsgPack && strings.HasPrefix(body, msgpackNamespace) {
+		encoded, ok := strings.CutPrefix(body, msgpackPrefix)
+		if !ok || encoded == "" || strings.ContainsAny(encoded, "\r\n") {
+			return nil, fmt.Errorf("invalid MessagePack envelope")
+		}
+		return base64.StdEncoding.Strict().DecodeString(encoded)
+	}
+	// Preserve unmarked payloads from older senders.
+	return []byte(body), nil
 }

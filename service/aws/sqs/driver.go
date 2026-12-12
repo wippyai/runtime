@@ -153,7 +153,7 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 
 		entry := types.SendMessageBatchRequestEntry{
 			Id:          aws.String(strconv.Itoa(i)),
-			MessageBody: aws.String(string(body)),
+			MessageBody: aws.String(encodeBody(codec, body)),
 		}
 		applyHeaders(&entry, msg.Headers)
 		entries = append(entries, entry)
@@ -547,7 +547,13 @@ func (d *Driver) Attach(ctx context.Context, queueID registry.ID, opts *queueapi
 				if sqsMsg.Body == nil {
 					continue
 				}
-				msg := queueapi.AcquireMessage(payload.NewPayload([]byte(*sqsMsg.Body), codec))
+				body, decodeErr := decodeBody(codec, *sqsMsg.Body)
+				if decodeErr != nil {
+					// Leave malformed messages unsettled for the queue's redrive policy.
+					d.logger.Error("invalid sqs message envelope", zap.String("queue", queueID.String()), zap.Error(decodeErr))
+					continue
+				}
+				msg := queueapi.AcquireMessage(payload.NewPayload(body, codec))
 				if sqsMsg.MessageId != nil {
 					msg.ID = *sqsMsg.MessageId
 				}
