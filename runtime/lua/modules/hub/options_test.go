@@ -67,3 +67,21 @@ if not err then pkg:close() end
 	require.NoError(t, err)
 	require.False(t, code.HasErrors(diagnostics), "%v", diagnostics)
 }
+
+func TestListFiltersRejectLossyNumbers(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	opts := l.NewTable()
+	l.Push(opts)
+	for _, key := range []string{"visibility", "type", "sort_order", "sort"} {
+		for _, value := range []lua.LValue{lua.LNumber(1.5), lua.LInteger(1<<32 + 1), lua.LNumber(math.NaN())} {
+			opts.RawSetString(key, value)
+			_, _, err := parseListModulesOptions(l, 1)
+			require.NotNil(t, err, "%s=%s", key, value)
+		}
+		opts.RawSetString(key, lua.LInteger(1))
+		_, _, err := parseListModulesOptions(l, 1)
+		require.Nil(t, err)
+		opts.RawSetString(key, lua.LNil)
+	}
+}

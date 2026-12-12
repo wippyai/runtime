@@ -1394,10 +1394,9 @@ func tableEnumVisibility(l *lua.LState, tbl *lua.LTable, key string) (modulev1.V
 	}
 
 	switch v := val.(type) {
-	case lua.LNumber:
-		return modulev1.Visibility(v), true, nil
-	case lua.LInteger:
-		return modulev1.Visibility(v), true, nil
+	case lua.LNumber, lua.LInteger:
+		n, ok, err := tableInt32(l, tbl, key)
+		return modulev1.Visibility(n), ok, err
 	case lua.LString:
 		visibility, ok := parseVisibility(string(v))
 		if !ok {
@@ -1416,10 +1415,9 @@ func tableEnumModuleType(l *lua.LState, tbl *lua.LTable, key string) (modulev1.M
 	}
 
 	switch v := val.(type) {
-	case lua.LNumber:
-		return modulev1.ModuleType(v), true, nil
-	case lua.LInteger:
-		return modulev1.ModuleType(v), true, nil
+	case lua.LNumber, lua.LInteger:
+		n, ok, err := tableInt32(l, tbl, key)
+		return modulev1.ModuleType(n), ok, err
 	case lua.LString:
 		moduleType, ok := parseModuleType(string(v))
 		if !ok {
@@ -1438,10 +1436,9 @@ func tableEnumSortOrder(l *lua.LState, tbl *lua.LTable, key string) (modulev1.Mo
 	}
 
 	switch v := val.(type) {
-	case lua.LNumber:
-		return modulev1.ModuleSortOrder(v), true, nil
-	case lua.LInteger:
-		return modulev1.ModuleSortOrder(v), true, nil
+	case lua.LNumber, lua.LInteger:
+		n, ok, err := tableInt32(l, tbl, key)
+		return modulev1.ModuleSortOrder(n), ok, err
 	case lua.LString:
 		sortOrder, ok := parseSortOrder(string(v))
 		if !ok {
