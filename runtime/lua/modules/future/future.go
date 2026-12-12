@@ -17,9 +17,8 @@ import (
 
 const TypeName = "Future"
 
-// CancelFunc is the legacy fallback for Futures without a provider handler.
-//
-// Deprecated: use NewWithCancel to bind cancellation to the creating provider.
+// CancelFunc supplies the default cancellation handler for New.
+// A handler supplied to NewWithCancel takes precedence.
 var CancelFunc func(l *lua.LState) int
 
 // Methods is the set of Lua methods registered on the Future type. Exported so

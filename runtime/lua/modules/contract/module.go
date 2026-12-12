@@ -60,6 +60,10 @@ func init() {
 		nil,
 	)
 
+	// Keep cancellation available to Go callers using future.New.
+	// Futures created by this module bind their own handler in newFuture.
+	future.CancelFunc = futureCancelImpl
+
 	moduleTable = lua.CreateTable(0, 4)
 	moduleTable.RawSetString("get", lua.LGoFunc(getContract))
 	moduleTable.RawSetString("open", lua.LGoFunc(openBinding))

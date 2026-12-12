@@ -391,32 +391,39 @@ func TestAsyncCancelYieldToCommand(t *testing.T) {
 }
 
 func TestFutureCancelImplYieldsAsyncCancelCommand(t *testing.T) {
-	l := lua.NewState()
-	defer l.Close()
+	for name, makeFuture := range map[string]func(string, *engine.Channel) *future.Future{
+		"provider":                newFuture,
+		"existing Go constructor": future.New,
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := lua.NewState()
+			defer l.Close()
 
-	f := newFuture("@future:test", engine.NewChannel(1))
-	ud := l.NewUserData()
-	ud.Value = f
-	l.Push(ud)
+			f := makeFuture("@future:test", engine.NewChannel(1))
+			ud := l.NewUserData()
+			ud.Value = f
+			l.Push(ud)
 
-	ret := future.Methods["cancel"](l)
-	if ret != -1 {
-		t.Fatalf("expected Lua yield return -1, got %d", ret)
-	}
-	if !f.IsCanceled() {
-		t.Fatal("future should be marked canceled")
-	}
+			ret := future.Methods["cancel"](l)
+			if ret != -1 {
+				t.Fatalf("expected Lua yield return -1, got %d", ret)
+			}
+			if !f.IsCanceled() {
+				t.Fatal("future should be marked canceled")
+			}
 
-	yieldVal := l.Get(-1)
-	yield, ok := yieldVal.(*AsyncCancelYield)
-	if !ok {
-		t.Fatalf("expected AsyncCancelYield, got %T", yieldVal)
-	}
-	if yield.Topic != "@future:test" {
-		t.Fatalf("expected topic @future:test, got %q", yield.Topic)
-	}
+			yieldVal := l.Get(-1)
+			yield, ok := yieldVal.(*AsyncCancelYield)
+			if !ok {
+				t.Fatalf("expected AsyncCancelYield, got %T", yieldVal)
+			}
+			if yield.Topic != "@future:test" {
+				t.Fatalf("expected topic @future:test, got %q", yield.Topic)
+			}
 
-	ReleaseAsyncCancelYield(yield)
+			ReleaseAsyncCancelYield(yield)
+		})
+	}
 }
 
 func TestExecutorState(t *testing.T) {

@@ -38,6 +38,10 @@ func init() {
 		"async":        executorAsync,
 	})
 
+	// Keep cancellation available to Go callers using future.New.
+	// Futures created by this module bind their own handler in newFuture.
+	future.CancelFunc = futureCancelImpl
+
 	moduleTable = lua.CreateTable(0, 3)
 	moduleTable.RawSetString("new", lua.LGoFunc(executorNew))
 	moduleTable.RawSetString("call", lua.LGoFunc(call))
