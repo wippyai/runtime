@@ -3,10 +3,13 @@
 package prometheus
 
 import (
+	"errors"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -51,7 +54,7 @@ type Exporter struct {
 	histograms     map[string]*prometheus.HistogramVec
 	series         *lru.Cache[string, *seriesEntry]
 	maxCardinality int
-	mu             sync.RWMutex
+	mu             sync.Mutex
 }
 
 type ExporterConfig struct {
@@ -89,140 +92,90 @@ func (e *Exporter) Name() string {
 }
 
 func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels api.Labels) error {
+	if typ == api.TypeCounter && (value < 0 || math.IsNaN(value) || math.IsInf(value, 0)) {
+		return errors.New("counter delta must be finite and nonnegative")
+	}
+	for _, v := range labels {
+		if !utf8.ValidString(v) {
+			return errors.New("invalid UTF-8 in metric label value")
+		}
+	}
 	labelNamesPtr := acquireSortedLabelKeys(labels)
+	defer releaseLabelSlice(labelNamesPtr)
 	labelValsPtr := acquireLabelVals(labels, labelNamesPtr)
-
-	var labelNames, labelVals []string
+	defer releaseLabelValsSlice(labelValsPtr)
+	var names, vals []string
 	if labelNamesPtr != nil {
-		labelNames = *labelNamesPtr
+		names = *labelNamesPtr
 	}
 	if labelValsPtr != nil {
-		labelVals = *labelValsPtr
+		vals = *labelValsPtr
 	}
+	key := buildMetricKey(name, names)
+	sig := buildSeriesSignature(key, vals)
 
-	key := buildMetricKey(name, labelNames)
-	sig := buildSeriesSignature(key, labelVals)
-
-	if _, ok := e.series.Get(sig); ok {
-		switch typ {
-		case api.TypeCounter:
-			e.getOrCreateCounter(key, name, labelNames).WithLabelValues(labelVals...).Add(value)
-		case api.TypeGauge, api.TypeGaugeAdd:
-			g := e.getOrCreateGauge(key, name, labelNames)
-			if typ == api.TypeGaugeAdd {
-				g.WithLabelValues(labelVals...).Add(value)
-			} else {
-				g.WithLabelValues(labelVals...).Set(value)
+	// Keep vector updates and eviction together. A rejected observation must
+	// never evict a valid series or leave an unregistered vector in the cache.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var remove func(...string) bool
+	switch typ {
+	case api.TypeCounter:
+		c := e.counters[key]
+		if c == nil {
+			c = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, append([]string(nil), names...))
+			if err := e.registry.Register(c); err != nil {
+				return err
 			}
-		case api.TypeHistogram:
-			e.getOrCreateHistogram(key, name, labelNames).WithLabelValues(labelVals...).Observe(value)
+			e.counters[key] = c
 		}
-	} else {
-		valsCopy := make([]string, len(labelVals))
-		copy(valsCopy, labelVals)
-
-		switch typ {
-		case api.TypeCounter:
-			c := e.getOrCreateCounter(key, name, labelNames)
-			_ = e.series.Set(sig, &seriesEntry{deleteFn: c.DeleteLabelValues, labelVals: valsCopy})
-			c.WithLabelValues(labelVals...).Add(value)
-		case api.TypeGauge, api.TypeGaugeAdd:
-			g := e.getOrCreateGauge(key, name, labelNames)
-			_ = e.series.Set(sig, &seriesEntry{deleteFn: g.DeleteLabelValues, labelVals: valsCopy})
-			if typ == api.TypeGaugeAdd {
-				g.WithLabelValues(labelVals...).Add(value)
-			} else {
-				g.WithLabelValues(labelVals...).Set(value)
+		metric, err := c.GetMetricWithLabelValues(vals...)
+		if err != nil {
+			return err
+		}
+		metric.Add(value)
+		remove = c.DeleteLabelValues
+	case api.TypeGauge, api.TypeGaugeAdd:
+		g := e.gauges[key]
+		if g == nil {
+			g = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, append([]string(nil), names...))
+			if err := e.registry.Register(g); err != nil {
+				return err
 			}
-		case api.TypeHistogram:
-			h := e.getOrCreateHistogram(key, name, labelNames)
-			_ = e.series.Set(sig, &seriesEntry{deleteFn: h.DeleteLabelValues, labelVals: valsCopy})
-			h.WithLabelValues(labelVals...).Observe(value)
+			e.gauges[key] = g
 		}
+		metric, err := g.GetMetricWithLabelValues(vals...)
+		if err != nil {
+			return err
+		}
+		if typ == api.TypeGaugeAdd {
+			metric.Add(value)
+		} else {
+			metric.Set(value)
+		}
+		remove = g.DeleteLabelValues
+	case api.TypeHistogram:
+		h := e.histograms[key]
+		if h == nil {
+			h = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: name, Buckets: prometheus.DefBuckets}, append([]string(nil), names...))
+			if err := e.registry.Register(h); err != nil {
+				return err
+			}
+			e.histograms[key] = h
+		}
+		metric, err := h.GetMetricWithLabelValues(vals...)
+		if err != nil {
+			return err
+		}
+		metric.Observe(value)
+		remove = h.DeleteLabelValues
+	default:
+		return errors.New("unsupported metric type")
 	}
-
-	releaseLabelSlice(labelNamesPtr)
-	releaseLabelValsSlice(labelValsPtr)
-
+	if _, ok := e.series.Get(sig); !ok {
+		return e.series.Set(sig, &seriesEntry{deleteFn: remove, labelVals: append([]string(nil), vals...)})
+	}
 	return nil
-}
-
-func (e *Exporter) getOrCreateCounter(key, name string, labelNames []string) *prometheus.CounterVec {
-	e.mu.RLock()
-	c, ok := e.counters[key]
-	e.mu.RUnlock()
-	if ok {
-		return c
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if c, ok = e.counters[key]; ok {
-		return c
-	}
-
-	// Copy labelNames since prometheus stores a reference and the original may be pooled
-	names := make([]string, len(labelNames))
-	copy(names, labelNames)
-
-	c = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, names)
-	e.registry.MustRegister(c)
-	e.counters[key] = c
-	return c
-}
-
-func (e *Exporter) getOrCreateGauge(key, name string, labelNames []string) *prometheus.GaugeVec {
-	e.mu.RLock()
-	g, ok := e.gauges[key]
-	e.mu.RUnlock()
-	if ok {
-		return g
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if g, ok = e.gauges[key]; ok {
-		return g
-	}
-
-	// Copy labelNames since prometheus stores a reference and the original may be pooled
-	names := make([]string, len(labelNames))
-	copy(names, labelNames)
-
-	g = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, names)
-	e.registry.MustRegister(g)
-	e.gauges[key] = g
-	return g
-}
-
-func (e *Exporter) getOrCreateHistogram(key, name string, labelNames []string) *prometheus.HistogramVec {
-	e.mu.RLock()
-	h, ok := e.histograms[key]
-	e.mu.RUnlock()
-	if ok {
-		return h
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if h, ok = e.histograms[key]; ok {
-		return h
-	}
-
-	// Copy labelNames since prometheus stores a reference and the original may be pooled
-	names := make([]string, len(labelNames))
-	copy(names, labelNames)
-
-	h = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    name,
-		Buckets: prometheus.DefBuckets,
-	}, names)
-	e.registry.MustRegister(h)
-	e.histograms[key] = h
-	return h
 }
 
 func (e *Exporter) Handler() http.Handler {
@@ -281,7 +234,19 @@ func releaseLabelValsSlice(s *[]string) {
 	}
 }
 
+// Escape delimiters inside components so distinct label tuples cannot
+// share a cache entry (for example, ["a,b", "c"] and ["a", "b,c"]).
+var keyEscaper = strings.NewReplacer("%", "%25", "{", "%7B", "}", "%7D", "|", "%7C", ",", "%2C")
+
+func escapeKeyPart(s string) string {
+	if !strings.ContainsAny(s, "%{}|,") {
+		return s
+	}
+	return keyEscaper.Replace(s)
+}
+
 func buildMetricKey(name string, labelNames []string) string {
+	name = escapeKeyPart(name)
 	if len(labelNames) == 0 {
 		return name
 	}
@@ -293,7 +258,7 @@ func buildMetricKey(name string, labelNames []string) string {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(ln)
+		b.WriteString(escapeKeyPart(ln))
 	}
 	b.WriteByte('}')
 	key := b.String()
@@ -313,7 +278,7 @@ func buildSeriesSignature(metricKey string, labelVals []string) string {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(v)
+		b.WriteString(escapeKeyPart(v))
 	}
 	sig := b.String()
 	builderPool.Put(b)

@@ -4,6 +4,7 @@ package prometheus
 
 import (
 	"context"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -293,4 +294,47 @@ func TestExporter_RegressionCardinalityDoesNotGrowUnbounded(t *testing.T) {
 	assert.LessOrEqualf(t, e.series.Len(), defaultMaxCardinality,
 		"series count must be bounded by defaultMaxCardinality=%d even with %d distinct labels",
 		defaultMaxCardinality, distinctLabels)
+}
+
+func TestRecordRejectsInvalidObservationAndKeepsOriginalSeries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		typ    api.MetricType
+		value  float64
+		labels api.Labels
+	}{
+		{"infinite counter", api.TypeCounter, math.Inf(1), api.Labels{"stage": "parse"}},
+		{"nan counter", api.TypeCounter, math.NaN(), api.Labels{"stage": "parse"}},
+		{"negative counter", api.TypeCounter, -1, api.Labels{"stage": "parse"}},
+		{"changed labels", api.TypeCounter, 1, api.Labels{"step": "parse"}},
+		{"changed type", api.TypeGauge, 1, api.Labels{"stage": "parse"}},
+		{"invalid text", api.TypeCounter, 1, api.Labels{"stage": "\xff"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 1})
+			defer e.Close()
+			labels := api.Labels{"stage": "parse"}
+			require.NoError(t, e.Record("rows_total", api.TypeCounter, 2, labels))
+			require.NotPanics(t, func() { require.Error(t, e.Record("rows_total", tc.typ, tc.value, tc.labels)) })
+			require.NoError(t, e.Record("rows_total", api.TypeCounter, 3, labels))
+			got, err := e.registry.Gather()
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Len(t, got[0].Metric, 1)
+			require.Equal(t, 5.0, got[0].Metric[0].GetCounter().GetValue())
+		})
+	}
+}
+
+func TestSeriesIdentityPreservesLabelBoundaries(t *testing.T) {
+	e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 1})
+	defer e.Close()
+	for _, labels := range []api.Labels{{"a": "one,two", "b": "three"}, {"a": "one", "b": "two,three"}} {
+		require.NoError(t, e.Record("items_total", api.TypeCounter, 1, labels))
+	}
+	got, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Len(t, got[0].Metric, 1)
+	require.Equal(t, "one", got[0].Metric[0].Label[0].GetValue())
 }
