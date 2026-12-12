@@ -27,7 +27,6 @@ type QueryWrapper struct {
 	query         *treesitter.Query
 	cursor        *treesitter.QueryCursor
 	cancelCleanup func()
-	source        string
 	closed        bool
 }
 
@@ -128,13 +127,12 @@ func newQuery(l *lua.LState) int {
 	}
 
 	queryWrapper := NewQuery(ctx, query, treesitter.NewQueryCursor())
-	queryWrapper.source = pattern
 
 	pushQuery(l, queryWrapper)
 	return 1
 }
 
-func matchToLuaTable(l *lua.LState, query *treesitter.Query, match *treesitter.QueryMatch, source *string) *lua.LTable {
+func matchToLuaTable(l *lua.LState, query *treesitter.Query, match *treesitter.QueryMatch, source nodeSource) *lua.LTable {
 	matchTable := l.CreateTable(0, 3)
 	matchTable.RawSetString("id", lua.LNumber(match.Id()))
 	matchTable.RawSetString("pattern", lua.LNumber(match.PatternIndex))
@@ -180,13 +178,12 @@ func queryMatches(l *lua.LState) int {
 		return 2
 	}
 
-	query.source = source
 	matches := query.cursor.Matches(query.query, node.node, []byte(source))
 
 	matchesTable := l.NewTable()
 	for match := matches.Next(); match != nil; match = matches.Next() {
 		if match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			matchTable := matchToLuaTable(l, query.query, match, &query.source)
+			matchTable := matchToLuaTable(l, query.query, match, nodeSource{text: &source})
 			matchesTable.Append(matchTable)
 		}
 	}
@@ -213,7 +210,6 @@ func queryCaptures(l *lua.LState) int {
 		return 2
 	}
 
-	query.source = source
 	captures := query.cursor.Captures(query.query, node.node, []byte(source))
 
 	capturesTable := l.NewTable()
@@ -225,7 +221,7 @@ func queryCaptures(l *lua.LState) int {
 		capture := match.Captures[index]
 		captureTable := l.CreateTable(0, 4)
 
-		pushNode(l, &capture.Node, &query.source)
+		pushNode(l, &capture.Node, nodeSource{text: &source})
 		capturedNodeUD := l.Get(-1)
 		l.Pop(1)
 

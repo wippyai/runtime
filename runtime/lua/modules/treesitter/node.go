@@ -12,14 +12,21 @@ import (
 
 const typeNode = "treesitter.Node"
 
+// nodeSource keeps a node's source and the absolute byte position of its
+// first byte together when navigating an offset subtree.
+type nodeSource struct {
+	text   *string
+	offset uint
+}
+
 // NodeWrapper wraps a tree-sitter Node for Lua integration
 type NodeWrapper struct {
 	node   *treesitter.Node
-	source *string
+	source nodeSource
 }
 
 // pushNode pushes a Node userdata to the stack
-func pushNode(l *lua.LState, node *treesitter.Node, source *string) {
+func pushNode(l *lua.LState, node *treesitter.Node, source nodeSource) {
 	value.PushTypedUserData(l, &NodeWrapper{node: node, source: source}, typeNode)
 }
 
@@ -267,10 +274,11 @@ func nodeText(l *lua.LState) int {
 	}
 
 	var code string
+	var offset uint
 	if l.GetTop() == 2 && l.Get(2).Type() == lua.LTString {
 		code = l.CheckString(2)
 	} else {
-		if node.source == nil {
+		if node.source.text == nil {
 			err := lua.NewLuaError(l, "source reference is empty").
 				WithKind(lua.Invalid).
 				WithRetryable(false)
@@ -279,7 +287,8 @@ func nodeText(l *lua.LState) int {
 			return 2
 		}
 
-		code = *node.source
+		code = *node.source.text
+		offset = node.source.offset
 	}
 
 	start := node.node.StartByte()
@@ -287,7 +296,7 @@ func nodeText(l *lua.LState) int {
 
 	sourceLen := len(code)
 
-	if start > end || end > uint(sourceLen) {
+	if start < offset || start > end || end-offset > uint(sourceLen) {
 		err := lua.NewLuaError(l, "invalid byte range").
 			WithKind(lua.Invalid).
 			WithRetryable(false)
@@ -296,7 +305,7 @@ func nodeText(l *lua.LState) int {
 		return 2
 	}
 
-	text := code[start:end]
+	text := code[start-offset : end-offset]
 	l.Push(lua.LString(text))
 	return 1
 }

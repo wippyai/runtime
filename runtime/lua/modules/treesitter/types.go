@@ -66,7 +66,7 @@ func init() {
 		{Name: "end_byte", Type: typ.Func().Param("self", typ.Self).Returns(typ.Number).Build()},
 		{Name: "start_point", Type: typ.Func().Param("self", typ.Self).Returns(pointType).Build()},
 		{Name: "end_point", Type: typ.Func().Param("self", typ.Self).Returns(pointType).Build()},
-		{Name: "text", Type: typ.Func().Param("self", typ.Self).Returns(typ.String).Build()},
+		{Name: "text", Type: typ.Func().Param("self", typ.Self).OptParam("source", typ.String).Returns(typ.String, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "to_sexp", Type: typ.Func().Param("self", typ.Self).Returns(typ.String).Build()},
 	})
 
