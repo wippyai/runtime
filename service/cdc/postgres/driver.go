@@ -13,6 +13,7 @@ import (
 	config "github.com/wippyai/runtime/api/service/cdc"
 	"github.com/wippyai/runtime/api/supervisor"
 	cdcservice "github.com/wippyai/runtime/service/cdc"
+	"github.com/wippyai/runtime/service/cdc/internal/sqlstream"
 	entryutil "github.com/wippyai/runtime/system/entry"
 	"go.uber.org/zap"
 )
@@ -141,7 +142,7 @@ func (s *sourceAdapter) Subscribe(ctx context.Context, opts config.StreamOptions
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := opts.Validate(); err != nil {
+	if err := sqlstream.Validate(opts); err != nil {
 		return nil, err
 	}
 	if opts.After != "" {

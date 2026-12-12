@@ -14,6 +14,15 @@ import (
 	cdcapi "github.com/wippyai/runtime/api/service/cdc"
 )
 
+func TestSourceRejectsUnknownOperationBeforeSubscribing(t *testing.T) {
+	src := NewSource(SourceOptions{Name: "test:cdc", Slot: "slot_a"})
+	opts := cdcapi.StreamOptions{Ops: []string{"insert", "udpate"}}
+	require.Nil(t, src.Subscribe(opts))
+	stream, err := (&sourceAdapter{source: src}).Subscribe(context.Background(), opts)
+	require.Nil(t, stream)
+	require.ErrorContains(t, err, "ops[2]")
+}
+
 func TestSourceSubscribePublishesMatchingChanges(t *testing.T) {
 	src := NewSource(SourceOptions{Name: "test:cdc", Slot: "slot_a"})
 	stream := src.Subscribe(cdcapi.StreamOptions{

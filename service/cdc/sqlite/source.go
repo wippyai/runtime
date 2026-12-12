@@ -22,6 +22,7 @@ import (
 	config "github.com/wippyai/runtime/api/service/cdc"
 	sqlapi "github.com/wippyai/runtime/api/service/sql"
 	"github.com/wippyai/runtime/api/supervisor"
+	"github.com/wippyai/runtime/service/cdc/internal/sqlstream"
 	sqlservice "github.com/wippyai/runtime/service/sql"
 )
 
@@ -678,7 +679,7 @@ func (s *Source) Subscribe(ctx context.Context, opts config.StreamOptions) (conf
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := opts.Validate(); err != nil {
+	if err := sqlstream.Validate(opts); err != nil {
 		return nil, err
 	}
 	if opts.After != "" {

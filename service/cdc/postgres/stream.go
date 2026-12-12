@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 	config "github.com/wippyai/runtime/api/service/cdc"
+	"github.com/wippyai/runtime/service/cdc/internal/sqlstream"
 )
 
 const (
@@ -51,7 +52,7 @@ type queuedChange struct {
 }
 
 func (s *Source) Subscribe(opts config.StreamOptions) config.Stream {
-	if err := opts.Validate(); err != nil {
+	if err := sqlstream.Validate(opts); err != nil {
 		return nil
 	}
 	s.mu.Lock()
