@@ -3,6 +3,7 @@
 package uuid
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
@@ -60,10 +61,8 @@ func internalError(l *lua.LState, goErr error, context string) int {
 // Parse ignores the outer bytes of 38-byte inputs. Require the brace
 // delimiters for that form across inspection, formatting and namespaces.
 func parseUUID(input string) (uuid.UUID, error) {
-	if len(input) == 38 {
-		if err := uuid.Validate(input); err != nil {
-			return uuid.Nil, err
-		}
+	if len(input) == 38 && (input[0] != '{' || input[37] != '}') {
+		return uuid.Nil, errors.New("invalid bracketed UUID")
 	}
 	return uuid.Parse(input)
 }
@@ -166,7 +165,7 @@ func uuidValidate(l *lua.LState) int {
 		l.Push(lua.LNil)
 		return 2
 	}
-	_, err := parseUUID(l.ToString(1))
+	err := uuid.Validate(l.ToString(1))
 	l.Push(lua.LBool(err == nil))
 	l.Push(lua.LNil)
 	return 2
