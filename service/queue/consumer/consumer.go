@@ -199,6 +199,9 @@ func (c *Consumer) processDelivery(ctx context.Context, delivery *queueapi.Deliv
 		},
 	}
 
+	// Distinguish broker settlement before dispatch from a manual handler decision.
+	settledOnArrival := delivery.Settled()
+
 	// Call function
 	result, err := c.funcReg.Call(ctx, task)
 	if err == nil && result != nil && result.Error != nil {
@@ -230,6 +233,8 @@ func (c *Consumer) processDelivery(ctx context.Context, delivery *queueapi.Deliv
 					zap.String("message_id", msg.ID),
 					zap.Error(nackErr))
 			}
+		} else if settledOnArrival {
+			outcome = "auto_ack_handler_error"
 		} else {
 			outcome = "manual"
 		}
@@ -247,6 +252,8 @@ func (c *Consumer) processDelivery(ctx context.Context, delivery *queueapi.Deliv
 					zap.String("message_id", msg.ID),
 					zap.Error(ackErr))
 			}
+		} else if settledOnArrival {
+			outcome = "auto_ack"
 		} else {
 			outcome = "manual"
 		}

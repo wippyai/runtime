@@ -70,3 +70,26 @@ func TestLuaMessage_AccessorsErrorAfterInvalidate(t *testing.T) {
 		})
 	}
 }
+
+func TestLuaMessage_SettledBeforeInvocation(t *testing.T) {
+	var ack, nack int
+	l := setupStateWithDeliveryCounters(queueapi.NewMessageWithID("work-1", payload.New("work")), &ack, &nack)
+	defer l.Close()
+	d, ok := queueapi.GetDelivery(l.Context())
+	if !ok || !d.MarkSettled() {
+		t.Fatal("expected fresh delivery")
+	}
+	if err := l.DoString(`
+  local msg=assert(queue.message())
+  assert(msg:id()=="work-1")
+  local a,ae=msg:ack()
+  assert(a==nil and ae:kind()==errors.INVALID)
+  local n,ne=msg:nack()
+  assert(n==nil and ne:kind()==errors.INVALID)
+ `); err != nil {
+		t.Fatal(err)
+	}
+	if ack != 0 || nack != 0 {
+		t.Fatal("broker callback invoked on already settled delivery")
+	}
+}
