@@ -7,17 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/runtime/api/payload"
+	"github.com/wippyai/runtime/api/process"
 )
 
 func TestSelectWaitRegistration(t *testing.T) {
 	for name, script := range map[string]string{
-		"send first": `
-  local ch = channel.new()
-  coroutine.spawn(function() ch:send("peer") end)
-  local r = channel.select{ch:case_send("self"), ch:case_receive()}
-  assert(r.channel == ch and r.ok and r.value == "peer")
-  return true
- `,
 		"closed before select": `
   local ch = channel.new()
   ch:close()
@@ -42,6 +37,27 @@ func TestSelectWaitRegistration(t *testing.T) {
 			p := startChannelProcess(t, script)
 			defer p.Close()
 			require.NoError(t, runUntilDone(t, p, 20))
+		})
+	}
+}
+
+func TestSelectWakesWhenPeerArrivesAfterRegistration(t *testing.T) {
+	for _, tc := range []struct{ name, firstCase string }{
+		{"other channel", "other:case_receive()"},
+		{"same channel", "work:case_send('self')"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newChurnProcess(t, `
+				local work, other = channel.new(), channel.new()
+				subscribe("work", work)
+				local selected = channel.select({`+tc.firstCase+`, work:case_receive()})
+				assert(selected.channel == work and selected.ok and selected.value == "peer")
+				return true
+			`)
+			var out process.StepOutput
+			event := churnMessage("work", payload.NewPayload(lua.LString("peer"), payload.Lua))
+			require.NoError(t, p.Step([]process.Event{event}, &out))
+			require.Equal(t, process.StepDone, out.Status())
 		})
 	}
 }
