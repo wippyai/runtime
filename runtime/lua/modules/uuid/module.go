@@ -57,6 +57,17 @@ func internalError(l *lua.LState, goErr error, context string) int {
 	return 2
 }
 
+// Parse ignores the outer bytes of 38-byte inputs. Require the brace
+// delimiters for that form across inspection, formatting and namespaces.
+func parseUUID(input string) (uuid.UUID, error) {
+	if len(input) == 38 {
+		if err := uuid.Validate(input); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	return uuid.Parse(input)
+}
+
 func uuidV1(l *lua.LState) int {
 	if workflow.IsDeterministic(l.Context()) {
 		l.Push(luaworkflow.NewYield(func() (any, error) {
@@ -82,7 +93,7 @@ func uuidV3(l *lua.LState) int {
 		return invalidError(l, "namespace and name must be strings")
 	}
 
-	nsID, err := uuid.Parse(l.ToString(1))
+	nsID, err := parseUUID(l.ToString(1))
 	if err != nil {
 		return invalidError(l, "invalid namespace UUID")
 	}
@@ -118,7 +129,7 @@ func uuidV5(l *lua.LState) int {
 		return invalidError(l, "namespace and name must be strings")
 	}
 
-	nsID, err := uuid.Parse(l.ToString(1))
+	nsID, err := parseUUID(l.ToString(1))
 	if err != nil {
 		return invalidError(l, "invalid namespace UUID")
 	}
@@ -155,7 +166,7 @@ func uuidValidate(l *lua.LState) int {
 		l.Push(lua.LNil)
 		return 2
 	}
-	_, err := uuid.Parse(l.ToString(1))
+	_, err := parseUUID(l.ToString(1))
 	l.Push(lua.LBool(err == nil))
 	l.Push(lua.LNil)
 	return 2
@@ -165,7 +176,7 @@ func uuidVersion(l *lua.LState) int {
 	if l.Get(1).Type() != lua.LTString {
 		return invalidError(l, "input must be a string")
 	}
-	id, err := uuid.Parse(l.ToString(1))
+	id, err := parseUUID(l.ToString(1))
 	if err != nil {
 		return invalidError(l, "invalid UUID format")
 	}
@@ -178,7 +189,7 @@ func uuidVariant(l *lua.LState) int {
 	if l.Get(1).Type() != lua.LTString {
 		return invalidError(l, "input must be a string")
 	}
-	id, err := uuid.Parse(l.ToString(1))
+	id, err := parseUUID(l.ToString(1))
 	if err != nil {
 		return invalidError(l, "invalid UUID format")
 	}
@@ -207,7 +218,7 @@ func uuidParse(l *lua.LState) int {
 	if l.Get(1).Type() != lua.LTString {
 		return invalidError(l, "input must be a string")
 	}
-	id, err := uuid.Parse(l.ToString(1))
+	id, err := parseUUID(l.ToString(1))
 	if err != nil {
 		return invalidError(l, "invalid UUID format")
 	}
@@ -253,11 +264,15 @@ func uuidFormat(l *lua.LState) int {
 	}
 
 	format := "standard"
-	if l.Get(2).Type() == lua.LTString {
+	switch l.Get(2).Type() {
+	case lua.LTNil:
+	case lua.LTString:
 		format = l.ToString(2)
+	default:
+		return invalidError(l, "format must be a string")
 	}
 
-	id, err := uuid.Parse(l.ToString(1))
+	id, err := parseUUID(l.ToString(1))
 	if err != nil {
 		return invalidError(l, "invalid UUID format")
 	}

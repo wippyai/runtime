@@ -40,8 +40,8 @@ func ModuleTypes() *io.Manifest {
 			Returns(typ.String, typ.NewOptional(typ.LuaError)).
 			Build()},
 		{Name: "validate", Type: typ.Func().
-			Param("id", typ.String).
-			Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).
+			Param("id", typ.Any).
+			Returns(typ.Boolean, typ.Nil).
 			Build()},
 		{Name: "version", Type: typ.Func().
 			Param("id", typ.String).
