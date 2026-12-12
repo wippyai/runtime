@@ -4,6 +4,8 @@
 package io
 
 import (
+	"io"
+
 	lua "github.com/wippyai/go-lua"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
 	"github.com/wippyai/runtime/api/service/terminal"
@@ -51,10 +53,7 @@ func ioWrite(l *lua.LState) int {
 		s := l.ToString(i)
 		_, err := tc.Stdout.Write([]byte(s))
 		if err != nil {
-			l.Push(lua.LNil)
-			l.Push(lua.WrapErrorWithLua(l, err, "write stdout").
-				WithKind(lua.Internal))
-			return 2
+			return outputError(l, "write stdout", err)
 		}
 	}
 
@@ -62,7 +61,7 @@ func ioWrite(l *lua.LState) int {
 	return 1
 }
 
-// ioPrint writes strings to stdout with spaces between and newline at end.
+// ioPrint writes strings to stdout with tabs between and newline at end.
 // io.print(val1, val2, ...)
 func ioPrint(l *lua.LState) int {
 	tc := terminal.GetTerminalContext(l.Context())
@@ -74,18 +73,7 @@ func ioPrint(l *lua.LState) int {
 		return 2
 	}
 
-	n := l.GetTop()
-	for i := 1; i <= n; i++ {
-		if i > 1 {
-			_, _ = tc.Stdout.Write([]byte("\t"))
-		}
-		s := l.ToStringMeta(l.Get(i)).String()
-		_, _ = tc.Stdout.Write([]byte(s))
-	}
-	_, _ = tc.Stdout.Write([]byte("\n"))
-
-	l.Push(lua.LTrue)
-	return 1
+	return printLine(l, tc.Stdout, "write stdout")
 }
 
 // ioEprint writes strings to stderr with newline.
@@ -100,18 +88,32 @@ func ioEprint(l *lua.LState) int {
 		return 2
 	}
 
-	n := l.GetTop()
-	for i := 1; i <= n; i++ {
-		if i > 1 {
-			_, _ = tc.Stderr.Write([]byte("\t"))
-		}
-		s := l.ToStringMeta(l.Get(i)).String()
-		_, _ = tc.Stderr.Write([]byte(s))
-	}
-	_, _ = tc.Stderr.Write([]byte("\n"))
+	return printLine(l, tc.Stderr, "write stderr")
+}
 
+func printLine(l *lua.LState, out io.Writer, operation string) int {
+	for i := 1; i <= l.GetTop(); i++ {
+		if i > 1 {
+			if _, err := out.Write([]byte("\t")); err != nil {
+				return outputError(l, operation, err)
+			}
+		}
+		value := l.ToStringMeta(l.Get(i)).String()
+		if _, err := out.Write([]byte(value)); err != nil {
+			return outputError(l, operation, err)
+		}
+	}
+	if _, err := out.Write([]byte("\n")); err != nil {
+		return outputError(l, operation, err)
+	}
 	l.Push(lua.LTrue)
 	return 1
+}
+
+func outputError(l *lua.LState, operation string, err error) int {
+	l.Push(lua.LNil)
+	l.Push(lua.WrapErrorWithLua(l, err, operation).WithKind(lua.Internal))
+	return 2
 }
 
 // Flush flushes stdout if it supports flushing.
