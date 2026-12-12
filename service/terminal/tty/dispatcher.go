@@ -4,10 +4,11 @@
 package tty
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 
 	"github.com/wippyai/runtime/api/dispatcher"
@@ -199,10 +200,9 @@ func (d *Dispatcher) execute(j job) {
 			j.receiver.CompleteYield(j.tag, nil, errNoTerminalContext)
 			return
 		}
-		reader := bufio.NewReader(streams.Reader())
-		line, err := reader.ReadString('\n')
+		line, err := readTerminalLine(streams.Reader())
 		if err != nil {
-			if len(line) > 0 {
+			if len(line) > 0 && errors.Is(err, io.EOF) {
 				j.receiver.CompleteYield(j.tag, trimLine(line), nil)
 				return
 			}
@@ -286,6 +286,32 @@ func (d *Dispatcher) execute(j job) {
 	default:
 		j.receiver.CompleteYield(j.tag, nil, fmt.Errorf("unknown tty command: %T", j.cmd))
 	}
+}
+
+// Prefer the port's persistent buffer. For a reader-only custom port,
+// consume exactly through the delimiter so the next command keeps its input.
+func readTerminalLine(r io.Reader) (string, error) {
+	if lines, ok := r.(interface{ ReadString(byte) (string, error) }); ok {
+		return lines.ReadString('\n')
+	}
+	var line strings.Builder
+	var b [1]byte
+	for empty := 0; empty < 100; {
+		n, err := r.Read(b[:])
+		if n > 0 {
+			empty = 0
+			line.WriteByte(b[0])
+			if b[0] == '\n' {
+				return line.String(), nil
+			}
+		} else {
+			empty++
+		}
+		if err != nil {
+			return line.String(), err
+		}
+	}
+	return line.String(), io.ErrNoProgress
 }
 
 func trimLine(line string) string {

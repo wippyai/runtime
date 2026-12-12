@@ -8,6 +8,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"testing"
 	"time"
 
@@ -456,5 +457,58 @@ func TestDispatcherRawEnableDisable(t *testing.T) {
 	}
 	if raw.disableCalls != 1 {
 		t.Fatalf("expected disable to be called once, got %d", raw.disableCalls)
+	}
+}
+
+func TestDispatcherReadLineKeepsFollowingInput(t *testing.T) {
+	d := NewDispatcher()
+	ctx := withTerminalContext("first\r\n\nnext\nend")
+	for _, want := range []string{"first", "", "next"} {
+		r := &testReceiver{}
+		if err := d.handle(ctx, ttyapi.ReadLineCmd{}, 1, r); err != nil || r.err != nil || r.data != want {
+			t.Fatalf("line %q: got %#v, %v, %v", want, r.data, err, r.err)
+		}
+	}
+	r := &testReceiver{}
+	if err := d.handle(ctx, ttyapi.ReadCmd{Size: 3}, 1, r); err != nil || r.err != nil || string(r.data.([]byte)) != "end" {
+		t.Fatalf("tail: got %#v, %v, %v", r.data, err, r.err)
+	}
+}
+
+type terminalFinalRead struct{ err error }
+
+func (r terminalFinalRead) Read(p []byte) (int, error) { return copy(p, "tail"), r.err }
+
+func TestDispatcherReadBytesBeforeEOF(t *testing.T) {
+	d := NewDispatcher()
+	ctx := withTerminalContext("")
+	terminal.GetTerminalContext(ctx).Stdin = terminalFinalRead{io.EOF}
+	r := &testReceiver{}
+	d.handle(ctx, ttyapi.ReadCmd{Size: 4}, 1, r)
+	if r.err != nil || !bytes.Equal(r.data.([]byte), []byte("tail")) {
+		t.Fatalf("got %#v, %v", r.data, r.err)
+	}
+	d.handle(ctx, ttyapi.ReadLineCmd{}, 2, r)
+	if !errors.Is(r.err, io.EOF) {
+		t.Fatalf("expected deferred EOF, got %v", r.err)
+	}
+}
+
+func TestDispatcherReadLinePartialFailure(t *testing.T) {
+	d := NewDispatcher()
+	ctx := withTerminalContext("")
+	terminal.GetTerminalContext(ctx).Stdin = terminalFinalRead{io.ErrClosedPipe}
+	r := &testReceiver{}
+	d.handle(ctx, ttyapi.ReadLineCmd{}, 1, r)
+	if !errors.Is(r.err, io.ErrClosedPipe) || r.data != nil {
+		t.Fatalf("got %#v, %v", r.data, r.err)
+	}
+}
+
+func TestReadLineReaderOnly(t *testing.T) {
+	input := bytes.NewBufferString("first\ntail")
+	line, err := readTerminalLine(struct{ io.Reader }{input})
+	if err != nil || line != "first\n" || input.String() != "tail" {
+		t.Fatalf("got %q, remaining %q, %v", line, input.String(), err)
 	}
 }
