@@ -25,6 +25,7 @@ import (
 	bootauth "github.com/wippyai/runtime/boot/deps/auth"
 	boothub "github.com/wippyai/runtime/boot/deps/hub"
 	"github.com/wippyai/wapp"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type fakeModuleClient struct {
@@ -749,4 +750,21 @@ func TestHubModule_UsesProvidedAuthStoreLazily(t *testing.T) {
 	got := h.authStore()
 	assert.Same(t, store, got)
 	assert.Same(t, store, h.store)
+}
+
+func TestCatalogTimestampsDistinguishAbsentAndEpoch(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	mod := moduleToTable(l, &modulev1.Module{})
+	version := versionToTable(l, &versionv1.Version{})
+	assert.Equal(t, lua.LString(""), mod.RawGetString("create_time"))
+	assert.Equal(t, lua.LString(""), mod.RawGetString("update_time"))
+	assert.Equal(t, lua.LString(""), version.RawGetString("create_time"))
+
+	mod = moduleToTable(l, &modulev1.Module{
+		CreateTime: &timestamppb.Timestamp{},
+		UpdateTime: &timestamppb.Timestamp{Seconds: 3600},
+	})
+	assert.Equal(t, lua.LString("1970-01-01T00:00:00Z"), mod.RawGetString("create_time"))
+	assert.Equal(t, lua.LString("1970-01-01T01:00:00Z"), mod.RawGetString("update_time"))
 }
