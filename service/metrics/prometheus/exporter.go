@@ -110,13 +110,14 @@ func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels
 	if typ == api.TypeCounter && (value < 0 || math.IsNaN(value) || math.IsInf(value, 0)) {
 		return errors.New("counter delta must be finite and nonnegative")
 	}
-	labelNamesPtr := acquireSortedLabelKeys(labels)
-	defer releaseLabelSlice(labelNamesPtr)
 	var names []string
-	if labelNamesPtr != nil {
+	sig := seriesKey{name: name}
+	if len(labels) != 0 {
+		labelNamesPtr := acquireSortedLabelKeys(labels)
+		defer releaseLabelSlice(labelNamesPtr)
 		names = *labelNamesPtr
+		sig.labels = encodeLabels(names, labels)
 	}
-	sig := seriesKey{name: name, labels: encodeLabels(names, labels)}
 
 	// Keep vector updates and eviction together. A rejected observation must
 	// never evict a valid series or leave an unregistered vector in the cache.
