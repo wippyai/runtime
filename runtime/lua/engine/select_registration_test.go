@@ -123,3 +123,19 @@ func TestSelectClosedSendBeatsDefault(t *testing.T) {
 	defer p.Close()
 	require.NoError(t, runUntilDone(t, p, 20))
 }
+
+func TestNativeSelectReleasesOnlyAcquiredReferences(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	waiting, untouched := NewChannel(0), NewChannel(0)
+	sel := &SelectOp{Cases: []*ChannelOp{{Channel: waiting, Kind: ReceiveOp}, {Channel: untouched, Kind: ReceiveOp}}}
+	// A native caller can register a single wait before registering its other cases.
+	ReleaseResult(untouched.Receive(l, nil))
+	ReleaseResult(waiting.Receive(l, sel))
+	wake, sent := waiting.TrySend(lua.LTrue)
+	require.True(t, sent)
+	defer ReleaseResult(wake)
+	require.Len(t, wake.Release, 1)
+	require.Same(t, waiting, wake.Release[0])
+	require.Equal(t, 1, untouched.recvq.Len())
+}

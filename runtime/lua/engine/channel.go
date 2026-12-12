@@ -222,7 +222,7 @@ func (c *Channel) trySend(value lua.LValue, envelope *queuedMessage, receiving *
 	// Case 1: receiver waiting - direct handoff. External producers do not
 	// have a sender task to wake, so we craft a minimal result that wakes
 	// the receiver and accounts for the channel's block/release bookkeeping
-	// via flushSelect (matches handoff's Release output).
+	// through releaseWaiter (as in handoff).
 	if e := c.recvq.Front(); e != nil {
 		op := c.recvq.Remove(e).(*chanOp)
 		defer releaseChanOp(op)
@@ -512,54 +512,48 @@ func (c *Channel) blockReceiver(task *lua.LState, sel *SelectOp) *ChannelResult 
 	return r
 }
 
-// Only queued operations own block references. For a queued select,
-// flushSelect includes the winning case as well as all its siblings.
-func (c *Channel) releaseWaiter(op *chanOp, releases []*Channel) []*Channel {
-	if op.selectOp == nil {
-		return append(releases, c)
-	}
-	return c.flushSelect(op.selectOp, releases)
-}
-
-// flushSelect removes all ops for a select from their channels, appending the
-// release bookkeeping directly to the caller-owned result storage.
-func (c *Channel) flushSelect(s *SelectOp, releases []*Channel) []*Channel {
-	if s == nil {
+// The winner was removed by the caller. Retire each sibling only if its
+// waiter is actually queued, including for partially registered native selects.
+func (c *Channel) releaseWaiter(winner *chanOp, releases []*Channel) []*Channel {
+	releases = append(releases, c)
+	sel := winner.selectOp
+	if sel == nil {
 		return releases
 	}
-	// Reserve once for a cold large select, rather than growing the result
-	// through several intermediate backing arrays. Warm results already fit.
-	releases = slices.Grow(releases, len(s.Cases))
-	for _, op := range s.Cases {
-		if op.Channel == nil {
+	skippedWinner := false
+	for i, desc := range sel.Cases {
+		if desc == nil || desc.Channel == nil {
 			continue
 		}
-		releases = append(releases, op.Channel)
-		op.Channel.discardSelect(s)
+		send := desc.Kind == SendOp
+		if !skippedWinner && desc.Channel == c && send == winner.isSend {
+			skippedWinner = true
+			continue
+		}
+		if desc.Channel.removeSelectWaiter(sel, send) {
+			if len(releases) == cap(releases) {
+				releases = slices.Grow(releases, len(sel.Cases)-i)
+			}
+			releases = append(releases, desc.Channel)
+		}
 	}
 	return releases
 }
 
-// discardSelect removes ops belonging to a select from this channel's queues
-func (c *Channel) discardSelect(sel *SelectOp) {
-	for e := c.sendq.Front(); e != nil; {
-		next := e.Next()
-		if op := e.Value.(*chanOp); op.selectOp != nil && op.selectOp == sel {
-			c.sendq.Remove(e)
-			releaseChanOp(op)
-			break
-		}
-		e = next
+func (c *Channel) removeSelectWaiter(sel *SelectOp, send bool) bool {
+	queue := c.recvq
+	if send {
+		queue = c.sendq
 	}
-	for e := c.recvq.Front(); e != nil; {
-		next := e.Next()
-		if op := e.Value.(*chanOp); op.selectOp != nil && op.selectOp == sel {
-			c.recvq.Remove(e)
+	for e := queue.Front(); e != nil; e = e.Next() {
+		op := e.Value.(*chanOp)
+		if op.selectOp == sel {
+			queue.Remove(e)
 			releaseChanOp(op)
-			break
+			return true
 		}
-		e = next
 	}
+	return false
 }
 
 func errorResult(task *lua.LState, err error) *ChannelResult {

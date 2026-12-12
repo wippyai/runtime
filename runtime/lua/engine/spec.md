@@ -41,6 +41,8 @@ Waits on multiple channel operations, executes the first one ready.
 - `ok` - true if operation succeeded, false if channel closed
 - `default` - true if default case was taken
 
+A send case on a closed channel is ready. If selected, it returns that channel, `ok = false` and `value = nil`, including when a default is present. A send case already waiting when the channel closes reports the same result.
+
 ```lua
 local ch1 = channel.new(1)
 local ch2 = channel.new(1)
