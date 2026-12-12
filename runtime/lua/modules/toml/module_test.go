@@ -486,3 +486,18 @@ func TestRoundTripProviderConfig(t *testing.T) {
 		t.Errorf("provider config round trip test failed: %v", err)
 	}
 }
+
+func TestEncodeMixedNestedTable(t *testing.T) {
+	l := newState(t)
+	if err := l.DoString(`
+		local output, err = toml.encode({service = {ports = {80, 443, label = "web"}}})
+		assert(output == nil and err ~= nil, "silently dropped the port label")
+		assert(err:kind() == errors.INVALID and not err:retryable())
+		local text, encodeErr = toml.encode({service = {ports = {80, 443}, label = "web"}})
+		assert(not encodeErr)
+		local record, decodeErr = toml.decode(text)
+		assert(not decodeErr and record.service.label == "web" and record.service.ports[2] == 443)
+	`); err != nil {
+		t.Fatal(err)
+	}
+}

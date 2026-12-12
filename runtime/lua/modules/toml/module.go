@@ -46,6 +46,10 @@ func encodeFunc(l *lua.LState) int {
 		return invalidError(l, "table expected")
 	}
 
+	if value.HasMixedTable(luaVal.(*lua.LTable)) {
+		return invalidError(l, "cannot encode a table mixing sequence indices and mapping keys")
+	}
+
 	var buf bytes.Buffer
 	if err := tomllib.NewEncoder(&buf).Encode(value.ToGoAny(luaVal)); err != nil {
 		return internalError(l, err, "encode failed")

@@ -381,3 +381,38 @@ func tableToSlice(tbl *lua.LTable, maxn int, path []*lua.LTable) []any {
 	}
 	return result
 }
+
+// HasMixedTable reports whether ToGoAny would choose a sequence and omit
+// mapping fields in t or any of its nested values. Codecs that must preserve
+// these fields can reject the input before conversion.
+func HasMixedTable(t *lua.LTable) bool {
+	return hasMixedTable(t, make(map[*lua.LTable]bool))
+}
+
+func hasMixedTable(t *lua.LTable, seen map[*lua.LTable]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	maxIndex := t.MaxN()
+	mixed := false
+	t.ForEach(func(key, item lua.LValue) {
+		if mixed {
+			return
+		}
+		if maxIndex > 0 {
+			switch k := key.(type) {
+			case lua.LInteger:
+				mixed = k < 1 || k > lua.LInteger(maxIndex)
+			case lua.LNumber:
+				mixed = k < 1 || k > lua.LNumber(maxIndex) || k != lua.LNumber(int(k))
+			default:
+				mixed = true
+			}
+		}
+		if child, ok := item.(*lua.LTable); ok && !mixed {
+			mixed = hasMixedTable(child, seen)
+		}
+	})
+	return mixed
+}
