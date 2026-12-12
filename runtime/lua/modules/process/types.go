@@ -314,9 +314,9 @@ func ModuleTypes() *io.Manifest {
 			Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).
 			Build()},
 		{Name: "upgrade", Type: typ.Func().
-			OptParam("path", typ.String).
+			OptParam("source", typ.String).
 			Variadic(typ.Any).
-			Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).
+			Returns(typ.Never).
 			Build()},
 		{Name: "exec", Type: typ.Func().
 			Param("module", typ.String).

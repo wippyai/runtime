@@ -92,3 +92,54 @@ func TestLifecycleEventsSurviveUpgradeInOrderExactlyOnce(t *testing.T) {
 	require.Equal(t, processapi.StepIdle, out.Status())
 	require.Equal(t, "3", next.State().GetGlobal("processed").String())
 }
+
+func TestUpgradeRejectsAccidentalStateInSourcePosition(t *testing.T) {
+	for _, source := range []string{`{cursor=17}`, "false", "23"} {
+		proc := newLifecycleUpgradeProcess(t, "process.upgrade("+source+")")
+		var out processapi.StepOutput
+		err := proc.Step(nil, &out)
+		require.ErrorContains(t, err, "upgrade source must be a string or nil")
+		require.NotEqual(t, processapi.StepUpgrade, out.Status())
+	}
+}
+
+func TestUpgradePreservesStateAfterSource(t *testing.T) {
+	for _, source := range []string{`""`, "nil", `"app:next"`} {
+		proc := newLifecycleUpgradeProcess(t, "process.upgrade("+source+", {cursor=17}, false)")
+		var out processapi.StepOutput
+		require.NoError(t, proc.Step(nil, &out))
+		require.Equal(t, processapi.StepUpgrade, out.Status())
+		req := out.Upgrade()
+		require.Len(t, req.Input, 2)
+		require.Equal(t, "17", req.Input[0].Data().(*lua.LTable).RawGetString("cursor").String())
+		require.Equal(t, lua.LFalse, req.Input[1].Data())
+	}
+}
+
+func TestTrappedLinkFailureSurvivesUpgrade(t *testing.T) {
+	old := newLifecycleUpgradeProcess(t, `
+  assert(process.set_options({trap_links=true}))
+  upgrade_gate():receive()
+  process.upgrade()
+ `)
+	var out processapi.StepOutput
+	require.NoError(t, old.Step(nil, &out))
+	require.Equal(t, processapi.StepIdle, out.Status())
+	target := pid.PID{Host: "test", UniqID: "owner"}
+	child := pid.PID{Host: "test", UniqID: "child"}
+	require.NoError(t, old.Step([]processapi.Event{
+		{Type: processapi.EventMessage, Data: relay.NewPackage(topology.SystemPID, target, topology.TopicEvents, payload.New(&topology.ExitEvent{Kind: topology.LinkDown, From: child}))},
+		{Type: processapi.EventMessage, Data: relay.NewPackage(child, target, "upgrade-gate", payload.New("go"))},
+	}, &out))
+	require.Equal(t, processapi.StepUpgrade, out.Status())
+	next := newLifecycleUpgradeProcess(t, `
+  assert(process.set_options({trap_links=true}))
+  local event=process.events():receive()
+  assert(event.kind==process.event.LINK_DOWN)
+  observed=event.from
+  process.events():receive()
+ `)
+	require.NoError(t, old.TransferUpgradeState(next))
+	require.NoError(t, next.Step(nil, &out))
+	require.Equal(t, child.String(), next.State().GetGlobal("observed").String())
+}

@@ -73,3 +73,12 @@ end
 	require.NoError(t, err)
 	require.False(t, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
 }
+
+func TestUpgradeTypeAcceptsExplicitNilSource(t *testing.T) {
+	tc := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+	for _, call := range []string{"process.upgrade()", "process.upgrade(nil, {cursor=17})", `process.upgrade("app:next", false)`} {
+		_, diagnostics, err := tc.Check("local process = require(\"process\")\nreturn "+call, "upgrade.lua", map[string]*io.Manifest{"process": ModuleTypes()})
+		require.NoError(t, err)
+		require.False(t, code.HasErrors(diagnostics), "%s: %v", call, diagnostics)
+	}
+}
