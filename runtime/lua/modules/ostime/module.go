@@ -41,7 +41,12 @@ func getNow(l *lua.LState) time.Time {
 }
 
 func osClock(l *lua.LState) int {
-	elapsed := getNow(l).Sub(startTime).Seconds()
+	var elapsed float64
+	if ref := clockapi.GetTimeReference(l.Context()); ref != nil {
+		elapsed = ref.Now().Sub(ref.StartTime()).Seconds()
+	} else {
+		elapsed = time.Since(startTime).Seconds()
+	}
 	l.Push(lua.LNumber(elapsed))
 	return 1
 }
