@@ -3,6 +3,8 @@
 package engine
 
 import (
+	"math"
+
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/go-lua/inspect"
 	"github.com/wippyai/runtime/runtime/lua/engine/loadlib"
@@ -40,7 +42,9 @@ func channelNewFunc(l *lua.LState) int {
 	valid := bufSize >= 0
 	switch n := l.Get(1).(type) {
 	case lua.LNumber:
-		valid = valid && lua.LNumber(bufSize) == n
+		// On ARM64 an out-of-range conversion can saturate at MaxInt,
+		// which rounds back to 2^63 when converted to a float.
+		valid = valid && n < math.MaxInt+1 && lua.LNumber(bufSize) == n
 	case lua.LInteger:
 		valid = valid && lua.LInteger(bufSize) == n
 	}

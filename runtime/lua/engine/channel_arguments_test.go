@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,6 +25,25 @@ func TestChannelCapacityArguments(t *testing.T) {
   assert(ch:send(false))
   assert(channel.select{ch:case_send(2),default=true}.default)
  `))
+}
+
+func TestChannelCapacityNativeIntBoundary(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	LoadModuleDef(l, ChannelModule)
+
+	const upper = lua.LNumber(math.MaxInt + 1)
+	lower := math.Trunc(math.Nextafter(float64(upper), 0))
+	l.SetGlobal("upper", upper)
+	l.SetGlobal("lower", lua.LNumber(lower))
+	l.SetGlobal("largest", lua.LInteger(math.MaxInt))
+	require.NoError(t, l.DoString(`
+		assert(not pcall(channel.new, upper))
+		a = channel.new(lower)
+		b = channel.new(largest)
+	`))
+	require.Equal(t, int(lower), l.GetGlobal("a").(*lua.LUserData).Value.(*Channel).Slots())
+	require.Equal(t, math.MaxInt, l.GetGlobal("b").(*lua.LUserData).Value.(*Channel).Slots())
 }
 
 func TestChannelSelectRequiresCaseOrDefault(t *testing.T) {
