@@ -3,6 +3,8 @@
 package html
 
 import (
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 )
@@ -14,12 +16,14 @@ var (
 	sanitizeType    typ.Type
 )
 
-func init() {
+// Scoping an attribute returns the owning policy, which can create another builder.
+func buildPolicyType(policy typ.Type) typ.Type {
 	// AttrBuilder methods
 	attrBuilderMethods := []typ.Method{
-		{Name: "on_elements", Type: typ.Func().Param("self", typ.Self).Variadic(typ.String).Returns(typ.Self).Build()},
-		{Name: "globally", Type: typ.Func().Param("self", typ.Self).Returns(typ.Self).Build()},
-		{Name: "matching", Type: typ.Func().Param("self", typ.Self).Param("pattern", typ.String).Returns(typ.Self, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "on_elements", Type: typ.Func().Param("self", typ.Self).Variadic(typ.String).Returns(policy).Build()},
+		{Name: "globally", Type: typ.Func().Param("self", typ.Self).Returns(policy).Build()},
+		{Name: "matching", Type: typ.Func().Param("self", typ.Self).Param("pattern", typ.String).Returns(typ.NewOptional(typ.Self), typ.NewOptional(typ.LuaError)).
+			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()},
 	}
 	attrBuilderType = typ.NewInterface("html.AttrBuilder", attrBuilderMethods)
 
@@ -41,8 +45,11 @@ func init() {
 		{Name: "allow_tables", Type: typ.Func().Param("self", typ.Self).Returns(typ.Self).Build()},
 		{Name: "sanitize", Type: typ.Func().Param("self", typ.Self).Param("html", typ.String).Returns(typ.String).Build()},
 	}
-	policyType = typ.NewInterface("html.Policy", policyMethods)
+	return typ.NewInterface("html.Policy", policyMethods)
+}
 
+func init() {
+	policyType = typ.NewRecursive("html.Policy", buildPolicyType)
 	// sanitize submodule type - must be initialized here after policyType is set
 	sanitizeMethods := []typ.Method{
 		{Name: "new_policy", Type: typ.Func().Returns(policyType, typ.NewOptional(typ.LuaError)).Build()},

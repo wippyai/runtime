@@ -89,10 +89,10 @@ func (m *mockManager) GetQueue(id registry.ID) (*queueapi.Queue, bool) {
 	return nil, false
 }
 
-func (m *mockManager) addQueue(_ string) {
+func (m *mockManager) addQueue(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.queues["test:myqueue"] = true
+	m.queues[id] = true
 }
 
 func (m *mockManager) getPublished() []*publishedMsg {

@@ -452,6 +452,23 @@ func storageCopyObject(l *lua.LState) int {
 	return -1
 }
 
+// A batch must contain exactly the keys 1..n. Count live fields for tables
+// with a hash part so named fields and sparse integer keys cannot be lost.
+func denseArrayLength(t *lua.LTable) (int, bool) {
+	var n int
+	if len(t.Strdict) == 0 && len(t.Dict) == 0 {
+		n = t.Len()
+	} else {
+		t.ForEach(func(_, _ lua.LValue) { n++ })
+	}
+	for i := 1; i <= n; i++ {
+		if t.RawGetInt(i) == lua.LNil {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
 func storageDeleteObjects(l *lua.LState) int {
 	wrapper := checkStorage(l, 1)
 	if wrapper == nil {
@@ -465,15 +482,18 @@ func storageDeleteObjects(l *lua.LState) int {
 	}
 
 	keysTable := l.CheckTable(2)
-	keys := make([]string, keysTable.Len())
-	keysTable.ForEach(func(idx, value lua.LValue) {
-		if idx.Type() == lua.LTNumber {
-			i := int(lua.LVAsNumber(idx)) - 1
-			if i >= 0 && i < len(keys) {
-				keys[i] = value.String()
-			}
+	n, dense := denseArrayLength(keysTable)
+	if !dense {
+		return pushInvalid(l, "keys must be a dense array")
+	}
+	keys := make([]string, n)
+	for i := range keys {
+		key, ok := keysTable.RawGetInt(i + 1).(lua.LString)
+		if !ok || key == "" {
+			return pushInvalid(l, "keys must contain non-empty strings")
 		}
-	})
+		keys[i] = string(key)
+	}
 
 	yield := AcquireDeleteObjectsYield()
 	yield.Storage = wrapper.storage
@@ -611,51 +631,64 @@ func pushInvalid(l *lua.LState, message string) int {
 	return 2
 }
 
+// Empty ETags and an explicitly disabled only_if_absent request an unconditional upload.
+func hasUploadCondition(opts *lua.LTable) bool {
+	for _, key := range [...]string{"if_match", "if_none_match"} {
+		if v := opts.RawGetString(key); v != lua.LNil && v != lua.LString("") {
+			return true
+		}
+	}
+	v := opts.RawGetString("only_if_absent")
+	return v != lua.LNil && v != lua.LFalse
+}
+
 func storageCreateMultipartUpload(l *lua.LState) int {
 	wrapper, key, ok := checkStorageAndKey(l)
 	if !ok {
 		return 2
 	}
 
-	yield := AcquireCreateMultipartUploadYield()
-	yield.Storage = wrapper.storage
-	yield.Key = key
+	var options *csapi.CreateMultipartUploadOptions
 
 	if l.Get(3) != lua.LNil {
 		optsTable := l.CheckTable(3)
-		mo := &csapi.CreateMultipartUploadOptions{}
+		if hasUploadCondition(optsTable) {
+			return pushInvalid(l, "multipart creation does not support conditional writes")
+		}
+		options = &csapi.CreateMultipartUploadOptions{}
 
 		if v := optsTable.RawGetString("content_type"); v != lua.LNil {
-			mo.ContentType = v.String()
+			options.ContentType = v.String()
 		}
 		if v := optsTable.RawGetString("cache_control"); v != lua.LNil {
-			mo.CacheControl = v.String()
+			options.CacheControl = v.String()
 		}
 		if v := optsTable.RawGetString("content_disposition"); v != lua.LNil {
-			mo.ContentDisposition = v.String()
+			options.ContentDisposition = v.String()
 		}
 		if v := optsTable.RawGetString("content_encoding"); v != lua.LNil {
-			mo.ContentEncoding = v.String()
+			options.ContentEncoding = v.String()
 		}
 		if v := optsTable.RawGetString("metadata"); v != lua.LNil {
 			t, tok := v.(*lua.LTable)
 			if !tok {
-				ReleaseCreateMultipartUploadYield(yield)
 				return pushInvalid(l, "metadata must be a table")
 			}
-			mo.Metadata = stringMap(t)
+			options.Metadata = stringMap(t)
 		}
 		if v := optsTable.RawGetString("headers"); v != lua.LNil {
 			t, tok := v.(*lua.LTable)
 			if !tok {
-				ReleaseCreateMultipartUploadYield(yield)
 				return pushInvalid(l, "headers must be a table")
 			}
-			mo.Headers = stringMap(t)
+			options.Headers = stringMap(t)
 		}
-		yield.Options = mo
 	}
 
+	yield := AcquireCreateMultipartUploadYield()
+	yield.Storage = wrapper.storage
+	yield.Key = key
+	yield.Options = options
 	l.Push(yield)
 	return -1
 }
@@ -683,17 +716,20 @@ func storagePresignedPartURLs(l *lua.LState) int {
 
 	var partNumbers []int32
 	if partsValue != lua.LNil {
-		v := partsValue
-		pt, tok := v.(*lua.LTable)
-		if !tok {
+		pt, ok := partsValue.(*lua.LTable)
+		if !ok {
 			return pushInvalid(l, "parts must be an array of part numbers")
 		}
-		if pt.Len() == 0 || pt.Len() > csapi.MaxPresignPartBatch {
+		n, dense := denseArrayLength(pt)
+		if !dense {
+			return pushInvalid(l, "parts must be an array of part numbers")
+		}
+		if n == 0 || n > csapi.MaxPresignPartBatch {
 			return pushInvalid(l, "parts must contain between 1 and 1000 part numbers")
 		}
-		partNumbers = make([]int32, 0, pt.Len())
-		seen := make(map[int32]struct{}, pt.Len())
-		for i := 1; i <= pt.Len(); i++ {
+		partNumbers = make([]int32, 0, n)
+		seen := make(map[int32]struct{}, n)
+		for i := 1; i <= n; i++ {
 			part, valid := boundedInteger(pt.RawGetInt(i), 1, csapi.MaxPartNumber)
 			if !valid {
 				return pushInvalid(l, "parts must contain integer part numbers from 1 to 10000")
@@ -758,12 +794,16 @@ func storageCompleteMultipartUpload(l *lua.LState) int {
 	}
 
 	partsTable := l.CheckTable(4)
-	if partsTable.Len() > csapi.MaxPartNumber {
+	n, dense := denseArrayLength(partsTable)
+	if !dense {
+		return pushInvalid(l, "parts must be a dense array")
+	}
+	if n > csapi.MaxPartNumber {
 		return pushInvalid(l, "at most 10000 completed parts are allowed")
 	}
-	parts := make([]csapi.CompletedPart, 0, partsTable.Len())
-	seen := make(map[int32]struct{}, partsTable.Len())
-	for i := 1; i <= partsTable.Len(); i++ {
+	parts := make([]csapi.CompletedPart, 0, n)
+	seen := make(map[int32]struct{}, n)
+	for i := 1; i <= n; i++ {
 		entry, tok := partsTable.RawGetInt(i).(*lua.LTable)
 		if !tok {
 			return pushInvalid(l, "parts must be an array of {part_number, etag} tables")

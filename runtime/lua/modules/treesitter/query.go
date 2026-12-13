@@ -7,7 +7,9 @@ package treesitter
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
+	"sync"
 
 	treesitter "github.com/tree-sitter/go-tree-sitter"
 	lua "github.com/wippyai/go-lua"
@@ -24,11 +26,12 @@ func pushQuery(l *lua.LState, q *QueryWrapper) {
 
 // QueryWrapper wraps a tree-sitter Query and QueryCursor for Lua integration
 type QueryWrapper struct {
-	query         *treesitter.Query
-	cursor        *treesitter.QueryCursor
-	cancelCleanup func()
-	source        string
-	closed        bool
+	stringCount      lua.LValue
+	query            *treesitter.Query
+	cursor           *treesitter.QueryCursor
+	cancelCleanup    func()
+	countStringsOnce sync.Once
+	closed           bool
 }
 
 // NewQuery creates a new query wrapper with proper resource store integration
@@ -129,13 +132,12 @@ func newQuery(l *lua.LState) int {
 	}
 
 	queryWrapper := NewQuery(ctx, query, treesitter.NewQueryCursor())
-	queryWrapper.source = pattern
 
 	pushQuery(l, queryWrapper)
 	return 1
 }
 
-func matchToLuaTable(l *lua.LState, query *treesitter.Query, match *treesitter.QueryMatch, source *string) *lua.LTable {
+func matchToLuaTable(l *lua.LState, query *treesitter.Query, match *treesitter.QueryMatch, source *nodeSource) *lua.LTable {
 	matchTable := l.CreateTable(0, 3)
 	matchTable.RawSetString("id", lua.LNumber(match.Id()))
 	matchTable.RawSetString("pattern", lua.LNumber(match.PatternIndex))
@@ -181,15 +183,14 @@ func queryMatches(l *lua.LState) int {
 		return 2
 	}
 
-	query.source = source
+	node.source.checkTree(l, 2)
 	matches := query.cursor.Matches(query.query, node.node, []byte(source))
 
+	resultSource := &nodeSource{tree: node.source.tree, text: &source}
 	matchesTable := l.NewTable()
 	for match := matches.Next(); match != nil; match = matches.Next() {
-		if match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			matchTable := matchToLuaTable(l, query.query, match, &query.source)
-			matchesTable.Append(matchTable)
-		}
+		matchTable := matchToLuaTable(l, query.query, match, resultSource)
+		matchesTable.Append(matchTable)
 	}
 
 	l.Push(matchesTable)
@@ -214,19 +215,16 @@ func queryCaptures(l *lua.LState) int {
 		return 2
 	}
 
-	query.source = source
+	node.source.checkTree(l, 2)
 	captures := query.cursor.Captures(query.query, node.node, []byte(source))
 
+	resultSource := &nodeSource{tree: node.source.tree, text: &source}
 	capturesTable := l.NewTable()
 	for match, index := captures.Next(); match != nil; match, index = captures.Next() {
-		if !match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			continue
-		}
-
 		capture := match.Captures[index]
 		captureTable := l.CreateTable(0, 4)
 
-		pushNode(l, &capture.Node, &query.source)
+		pushNode(l, &capture.Node, resultSource)
 		capturedNodeUD := l.Get(-1)
 		l.Pop(1)
 
@@ -348,7 +346,7 @@ func queryDisablePattern(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 	query.query.DisablePattern(pattern)
 	return 0
 }
@@ -368,7 +366,7 @@ func queryIsPatternRooted(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 	l.Push(lua.LBool(query.query.IsPatternRooted(pattern)))
 	return 1
 }
@@ -378,7 +376,7 @@ func queryIsPatternNonLocal(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 	l.Push(lua.LBool(query.query.IsPatternNonLocal(pattern)))
 	return 1
 }
@@ -388,10 +386,10 @@ func queryCaptureNameForID(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	id := uint(l.CheckNumber(2))
+	id := float64(l.CheckNumber(2))
 	names := query.query.CaptureNames()
-	if id < uint(len(names)) {
-		l.Push(lua.LString(names[id]))
+	if validQueryIndex(id, uint(len(names))) {
+		l.Push(lua.LString(names[int(id)]))
 	} else {
 		l.Push(lua.LNil)
 	}
@@ -403,12 +401,12 @@ func queryCaptureQuantifier(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
-	id := uint(l.CheckNumber(3))
+	pattern := checkPatternIndex(l, query)
+	id := float64(l.CheckNumber(3))
 
 	quantifiers := query.query.CaptureQuantifiers(pattern)
-	if id < uint(len(quantifiers)) {
-		l.Push(lua.LNumber(quantifiers[id]))
+	if validQueryIndex(id, uint(len(quantifiers))) {
+		l.Push(lua.LNumber(quantifiers[int(id)]))
 	} else {
 		l.Push(lua.LNil)
 	}
@@ -436,9 +434,80 @@ func queryCaptureCount(l *lua.LState) int {
 }
 
 func queryStringCount(l *lua.LState) int {
-	// Note: This is a placeholder as the upstream API doesn't expose string count
-	l.Push(lua.LNumber(0))
+	q := checkQuery(l)
+	q.countStringsOnce.Do(func() { q.stringCount = lua.LNumber(countPredicateStrings(q.query)) })
+	l.Push(q.stringCount)
 	return 1
+}
+
+// The Go binding exposes the decoded predicates but no StringCount method.
+// Tree-sitter interns operator names and literal operands across all patterns.
+// Capture references belong to a separate table.
+func countPredicateStrings(q *treesitter.Query) int {
+	values := make(map[string]struct{})
+	add := func(value string) { values[value] = struct{}{} }
+	property := func(op string, p treesitter.QueryProperty) {
+		add(op)
+		add(p.Key)
+		if p.Value != nil {
+			add(*p.Value)
+		}
+	}
+	for i := range q.PatternCount() {
+		for _, p := range q.PropertySettings(i) {
+			property("set!", p)
+		}
+		for _, p := range q.PropertyPredicates(i) {
+			if p.Positive {
+				property("is?", p.Property)
+			} else {
+				property("is-not?", p.Property)
+			}
+		}
+		for _, p := range q.GeneralPredicates(i) {
+			add(p.Operator)
+			for _, arg := range p.Args {
+				if arg.String != nil {
+					add(*arg.String)
+				}
+			}
+		}
+		for _, p := range q.TextPredicates[i] {
+			op := "eq?"
+			switch v := p.Value.(type) {
+			case string:
+				add(v)
+			case *regexp.Regexp:
+				op = "match?"
+				add(v.String())
+			case []string:
+				op = "any-of?"
+				for _, s := range v {
+					add(s)
+				}
+			}
+			if !p.Positive {
+				op = "not-" + op
+			}
+			if !p.MatchAllNodes {
+				op = "any-" + op
+			}
+			add(op)
+		}
+	}
+	return len(values)
+}
+
+func validQueryIndex(n float64, count uint) bool {
+	return n >= 0 && n < float64(count) && math.Trunc(n) == n
+}
+
+func checkPatternIndex(l *lua.LState, query *QueryWrapper) uint {
+	n := float64(l.CheckNumber(2))
+	if !validQueryIndex(n, query.query.PatternCount()) {
+		l.ArgError(2, "pattern index out of range")
+	}
+	return uint(n)
 }
 
 func queryStartByteForPattern(l *lua.LState) int {
@@ -446,7 +515,7 @@ func queryStartByteForPattern(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 	l.Push(lua.LNumber(query.query.StartByteForPattern(pattern)))
 	return 1
 }
@@ -477,7 +546,7 @@ func queryGetPropertyPredicates(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 
 	predicates := query.query.PropertyPredicates(pattern)
 	result := l.NewTable()
@@ -505,7 +574,7 @@ func queryGetPropertySettings(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 
 	settings := query.query.PropertySettings(pattern)
 	result := l.NewTable()
@@ -558,7 +627,7 @@ func queryEndByteForPattern(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 	l.Push(lua.LNumber(query.query.EndByteForPattern(pattern)))
 	return 1
 }
@@ -569,7 +638,7 @@ func queryGetTextPredicates(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	pattern := uint(l.CheckNumber(2))
+	pattern := checkPatternIndex(l, query)
 
 	predicates := query.query.TextPredicates[pattern]
 	result := l.NewTable()
