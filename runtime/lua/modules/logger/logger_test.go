@@ -5,7 +5,9 @@ package logger
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -467,6 +469,28 @@ func TestErrorLoggerRetainsStructuredAndBooleanErrorFields(t *testing.T) {
 		"error":     map[string]any{"kind": "format", "retryable": false},
 	}, entries[0].ContextMap())
 	require.Equal(t, false, entries[1].ContextMap()["error"])
+}
+
+func TestStructuredErrorWithNonFiniteNumbers(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	l.SetGlobal("pos_inf", lua.LNumber(math.Inf(1)))
+	l.SetGlobal("neg_inf", lua.LNumber(math.Inf(-1)))
+	l.SetGlobal("nan", lua.LNumber(math.NaN()))
+
+	var output bytes.Buffer
+	encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+	core := zapcore.NewCore(encoder, zapcore.AddSync(&output), zap.ErrorLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	require.NoError(t, l.DoString(`
+		logger:error("sample", {error = {name = "sensor", values = {pos_inf, neg_inf, nan, 1.25}}})
+	`))
+	var entry map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(output.Bytes(), &entry))
+	require.NotContains(t, entry, "errorError")
+	require.JSONEq(t, `{"name":"sensor","values":["+Inf","-Inf","NaN",1.25]}`, string(entry["error"]))
 }
 
 func TestErrorLoggerKeepsSparseDiagnostics(t *testing.T) {

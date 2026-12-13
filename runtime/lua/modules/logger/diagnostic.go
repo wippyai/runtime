@@ -3,7 +3,9 @@
 package logger
 
 import (
+	"math"
 	"slices"
+	"strconv"
 
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
@@ -17,10 +19,19 @@ func diagnosticTable(t *lua.LTable, path []*lua.LTable) any {
 	}
 	path = append(path, t)
 	convert := func(v lua.LValue) any {
-		if nested, ok := v.(*lua.LTable); ok {
-			return diagnosticTable(nested, path)
+		switch v := v.(type) {
+		case *lua.LTable:
+			return diagnosticTable(v, path)
+		case lua.LNumber:
+			// Match Zap's JSON float encoding inside reflected maps and slices.
+			n := float64(v)
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				return strconv.FormatFloat(n, 'g', -1, 64)
+			}
+			return n
+		default:
+			return value.ToGoAny(v)
 		}
-		return value.ToGoAny(v)
 	}
 
 	if n, ok := diagnosticSequenceLength(t); ok {
