@@ -59,21 +59,29 @@ func NewTable() *Table {
 
 // Insert adds a value and returns a reusable one-based handle.
 func (t *Table) Insert(typeID uint32, value any) Handle {
-	return t.insert(typeID, value, false)
+	return t.insert(typeID, value, false, nil)
 }
 
 // InsertVersioned adds a resource whose handle may outlive its slot.
 // Returns zero if closed or full. Callers must retain all 64 bits. Removal retires
 // its handle. The next occupant of the same slot gets a new generation.
-func (t *Table) InsertVersioned(typeID uint32, value any) Handle {
-	return t.insert(typeID, value, true)
+// If required handles are supplied, insertion succeeds only while all of them
+// refer to live versioned resources in this table.
+func (t *Table) InsertVersioned(typeID uint32, value any, required ...Handle) Handle {
+	return t.insert(typeID, value, true, required)
 }
 
-func (t *Table) insert(typeID uint32, value any, versioned bool) Handle {
+func (t *Table) insert(typeID uint32, value any, versioned bool, required []Handle) Handle {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
 		return 0
+	}
+	for _, h := range required {
+		e := t.lookup(h)
+		if e == nil || !e.versioned {
+			return 0
+		}
 	}
 
 	// Ordinary slots can be reused by clients with 32-bit handles. Never

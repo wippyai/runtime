@@ -103,6 +103,21 @@ func TestVersionedHandleRemainsRetiredAfterReopen(t *testing.T) {
 	require.Equal(t, "after", value)
 }
 
+func TestVersionedInsertionRequiresLiveVersionedHandles(t *testing.T) {
+	table := NewTable()
+	defer table.Close()
+	old := table.InsertVersioned(1, "before")
+	require.NotZero(t, table.InsertVersioned(2, "dependent", old))
+	table.Reset()
+	_ = table.InsertVersioned(1, "replacement")
+	live := table.InsertVersioned(1, "live")
+	plain := table.Insert(1, "ordinary")
+	require.Zero(t, table.InsertVersioned(2, "stale", live, old))
+	require.Zero(t, table.InsertVersioned(2, "unversioned", plain))
+	require.Equal(t, 3, table.Len())
+	require.NotZero(t, table.InsertVersioned(2, "dependent", live))
+}
+
 func TestRepeatedRetirementKeepsOneSlotUntilReset(t *testing.T) {
 	table := NewTable()
 	defer table.Close()

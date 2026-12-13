@@ -300,7 +300,9 @@ func CreateScanner(table *resource.Table, streamID uint64, splitType int) (uint6
 		scanner: scanner,
 	}
 
-	id := table.InsertVersioned(TypeScanner, scanEntry)
+	// A reset may retire the source after Get. Validate its generation again
+	// under the lock that publishes the scanner.
+	id := table.InsertVersioned(TypeScanner, scanEntry, resource.Handle(streamID))
 	if id == 0 {
 		return 0, streamapi.ErrScannerNotFound
 	}
