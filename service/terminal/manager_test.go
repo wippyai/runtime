@@ -5,6 +5,8 @@ package terminal
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,6 +152,51 @@ func TestManager_Add_DecodeError(t *testing.T) {
 	require.ErrorAs(t, err, &termErr)
 	assert.Contains(t, termErr.Error(), "failed to decode terminal config")
 	assert.Contains(t, termErr.Details().GetString("cause", ""), assert.AnError.Error())
+}
+
+func TestRedirectedInputSurvivesHostUpdate(t *testing.T) {
+	input, output, err := os.Pipe()
+	require.NoError(t, err)
+	previous := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() {
+		os.Stdin = previous
+		_ = input.Close()
+	})
+	_, err = io.WriteString(output, "first\nsecond\nlast")
+	require.NoError(t, err)
+	require.NoError(t, output.Close())
+
+	manager := NewManager(&mockBus{}, &mockTranscoder{}, &mockCommandRegistry{}, &mockFactory{}, zap.NewNop())
+	entry := registry.Entry{ID: registry.NewID("test", "cli"), Kind: terminal.Host, Data: payload.New(nil)}
+	require.NoError(t, manager.Add(t.Context(), entry))
+	first := manager.hosts[entry.ID].stdin.(interface{ ReadString(byte) (string, error) })
+	line, err := first.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "first\n", line)
+	other := entry
+	other.ID = registry.NewID("test", "another-cli")
+	require.NoError(t, manager.Add(t.Context(), other))
+	second := manager.hosts[other.ID].stdin.(interface{ ReadString(byte) (string, error) })
+	line, err = second.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "second\n", line)
+	require.NoError(t, manager.Update(t.Context(), entry))
+	rest, err := io.ReadAll(manager.hosts[entry.ID].stdin)
+	require.NoError(t, err)
+	require.Equal(t, "last", string(rest))
+
+	replacement, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = replacement.Close() })
+	_, err = io.WriteString(writer, "replacement")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	os.Stdin = replacement
+	require.NoError(t, manager.Update(t.Context(), entry))
+	rest, err = io.ReadAll(manager.hosts[entry.ID].stdin)
+	require.NoError(t, err)
+	require.Equal(t, "replacement", string(rest))
 }
 
 func TestManager_Delete(t *testing.T) {

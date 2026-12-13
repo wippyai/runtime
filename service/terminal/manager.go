@@ -29,6 +29,7 @@ type Manager struct {
 	dtt             payload.Transcoder
 	commandRegistry dispatcherapi.Registry
 	factory         process.Factory
+	redirectedStdin *redirectedInput
 	log             *zap.Logger
 	hosts           map[registry.ID]*Host
 	mu              sync.RWMutex
@@ -80,6 +81,17 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 	h.scheduler = scheduler
 
 	m.mu.Lock()
+	// Read-ahead belongs to the physical input. Another host or a replacement
+	// for this entry must see bytes that have already left the descriptor.
+	if stream, ok := h.stdin.(*redirectedInput); ok {
+		if m.redirectedStdin != nil && m.redirectedStdin.source == h.raw.file {
+			h.stdin = m.redirectedStdin
+		} else {
+			m.redirectedStdin = stream
+		}
+	} else {
+		m.redirectedStdin = nil
+	}
 	m.hosts[entry.ID] = h
 	m.mu.Unlock()
 
