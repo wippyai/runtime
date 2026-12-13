@@ -5,15 +5,17 @@ local assert = require("assert2")
 local time = require("time")
 
 local function main()
+	local ready = process.listen("ready")
 	local events_ch = process.events()
 
 	-- Spawn worker that listens on multiple topics
-	local worker_pid, err = process.spawn_monitored("app.test.process:multi_topic_worker", "app:processes")
+	local worker_pid, err = process.spawn_monitored("app.test.process:multi_topic_worker", "app:processes", process.pid())
 	assert.is_nil(err, "spawn worker no error")
 	assert.not_nil(worker_pid, "got worker pid")
 
-	-- Give worker time to subscribe to both topics
-	time.sleep("10ms")
+	local started = channel.select { ready:case_receive(), time.after("5s"):case_receive() }
+	assert.eq(started.channel, ready, "worker subscribed")
+	assert.eq(started.value, worker_pid, "ready from worker")
 
 	-- Send to topic A
 	local _, send_err = process.send(worker_pid, "topic_a", "msg_a")
@@ -37,11 +39,14 @@ local function main()
 	local event = result.value
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event")
 
-	-- Check worker didn't fail
+	assert.eq(event.from, worker_pid, "exit from worker")
 	if event.result.error then
 		return false, "worker failed: " .. tostring(event.result.error)
 	end
 
+	local received = event.result.value
+	assert.eq(received.topic_a, "msg_a", "payload from topic A")
+	assert.eq(received.topic_b, "msg_b", "payload from topic B")
 	return true
 end
 
