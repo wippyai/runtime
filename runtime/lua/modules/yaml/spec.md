@@ -30,6 +30,7 @@ Encodes a Lua table to YAML format string.
 |-----------|------|-----------|
 | data not table | errors.INVALID | no |
 | data missing | errors.INVALID | no |
+| sequence includes a mapping field, or distinct mapping keys encode to the same string | errors.INVALID | no |
 | encode failed | errors.INTERNAL | no |
 
 ### decode(data: string) → table, error
