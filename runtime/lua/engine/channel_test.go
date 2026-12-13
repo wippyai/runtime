@@ -4188,3 +4188,107 @@ func TestSelectSendWakesOnClose(t *testing.T) {
 
 	t.Fatal("Process did not complete")
 }
+
+// Nested Lua coroutines forward system yields to the task that resumed them.
+// Both the caller update and any peer update must wake the registered tasks.
+func TestNestedCoroutineChannelWaiters(t *testing.T) {
+	for _, tc := range []struct{ name, script string }{
+		{"receive", `
+    coroutine.spawn(function() ch:send(17) end)
+    local value, ok = nested(function() return ch:receive() end)
+    assert(value == 17 and ok)
+  `},
+		{"send", `
+    coroutine.spawn(function() assert(ch:receive() == 17); done:send(true) end)
+    assert(nested(function() return ch:send(17) end))
+    assert(done:receive())
+  `},
+		{"select receive", `
+    coroutine.spawn(function() ch:send(17) end)
+    local r = nested(function() return channel.select({ch:case_receive()}) end)
+    assert(r.ok and r.value == 17 and r.channel == ch)
+  `},
+		{"select send", `
+    coroutine.spawn(function() assert(ch:receive() == 17); done:send(true) end)
+    local r = nested(function() return channel.select({ch:case_send(17)}) end)
+    assert(r.ok and r.channel == ch)
+    assert(done:receive())
+  `},
+		{"independent resumers", `
+    local first, second = channel.new(0), channel.new(0)
+    local oldResult, newResult = channel.new(1), channel.new(1)
+    local phase = 0
+    local child = coroutine.create(function()
+      phase = 1
+      assert(first:receive() == "advanced")
+      phase = 2
+      return second:receive()
+    end)
+    local function waitForPhase(n)
+      local pulse = channel.new(1)
+      while phase < n do
+        coroutine.spawn(function() pulse:send(true) end)
+        pulse:receive()
+      end
+    end
+    coroutine.spawn(function()
+      local ok, value = coroutine.resume(child)
+      oldResult:send({ok = ok, value = value})
+    end)
+    waitForPhase(1)
+    coroutine.spawn(function()
+      local ok, value = coroutine.resume(child, "advanced", true)
+      newResult:send({ok = ok, value = value})
+    end)
+    waitForPhase(2)
+    first:send("first result")
+    local stale = oldResult:receive()
+    assert(not stale.ok and type(stale.value) == "string")
+    second:send("second result")
+    local current = newResult:receive()
+    assert(current.ok and current.value == "second result")
+  `},
+		{"close", `
+    coroutine.spawn(function()
+      ready = true
+      local v, ok = ch:receive()
+      assert(v == nil and not ok)
+      done:send(true)
+    end)
+    while not ready do
+      local r = channel.new(0)
+      coroutine.spawn(function() r:send(true) end)
+      r:receive()
+    end
+    nested(function() ch:close() end)
+    assert(done:receive())
+  `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := startChannelProcess(t, `
+    local ch, done = channel.new(0), channel.new(0)
+    local ready = false
+    local function nested(f)
+      local ok, v, more = coroutine.resume(coroutine.create(function()
+        return coroutine.wrap(f)()
+      end))
+      assert(ok, tostring(v))
+      return v, more
+    end
+   `+tc.script+"\nreturn true")
+			defer proc.Close()
+			var output process.StepOutput
+			for range 100 {
+				output.Reset()
+				if err := proc.Step(nil, &output); err != nil {
+					t.Fatal(err)
+				}
+				if output.Status() == process.StepDone {
+					requireTruePayload(t, output.Result())
+					return
+				}
+			}
+			t.Fatal("nested channel operation did not complete")
+		})
+	}
+}

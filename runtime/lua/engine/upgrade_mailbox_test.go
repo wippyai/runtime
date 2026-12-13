@@ -397,6 +397,14 @@ func TestUpgradeReplaysBufferedEnvelopeThroughReplacementHandler(t *testing.T) {
 }
 
 func TestUpgradeCapturesReceiveYieldBeforeChannelUpdates(t *testing.T) {
+	t.Run("task", func(t *testing.T) { checkUpgradeBeforeChannelUpdates(t, `local ch = ...; return ch:receive()`) })
+	t.Run("nested", func(t *testing.T) {
+		checkUpgradeBeforeChannelUpdates(t, `local ch = ...; return coroutine.wrap(function() return ch:receive() end)()`)
+	})
+}
+
+func checkUpgradeBeforeChannelUpdates(t *testing.T, script string) {
+	t.Helper()
 	proc := newCDCRegressionProcess(t)
 	defer proc.Close()
 	LoadModuleDef(proc.State(), ChannelModule)
@@ -416,7 +424,7 @@ func TestUpgradeCapturesReceiveYieldBeforeChannelUpdates(t *testing.T) {
 	PushChannel(proc.State(), sub.channel)
 	channel := proc.State().Get(-1)
 	proc.State().Pop(1)
-	readerFn, err := proc.State().LoadString(`local ch = ...; return ch:receive()`)
+	readerFn, err := proc.State().LoadString(script)
 	require.NoError(t, err)
 	reader := proc.createTask(readerFn)
 	reader.ResumeWith(channel)

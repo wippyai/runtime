@@ -59,14 +59,31 @@ func PushChannel(l *lua.LState, ch *Channel) *lua.LUserData {
 	return ud
 }
 
+// Channel waiters resume a scheduler task. A nested Lua coroutine forwards
+// host operations through its resumers until they reach that task.
+func channelTaskThread(l *lua.LState) *lua.LState {
+	if l.Parent == nil || l.Parent.Parent == nil {
+		return l
+	}
+	if p := GetProcess(l); p != nil {
+		for thread := l; thread.Parent != nil; thread = thread.Parent {
+			if thread.Parent == p.state {
+				return thread
+			}
+		}
+	}
+	return l
+}
+
 // channelSelectFunc implements channel.select{cases...}.
 func channelSelectFunc(l *lua.LState) int {
 	casesTable := l.CheckTable(1)
 	hasDefault := l.OptBool(2, false)
 	caseCount := casesTable.Len()
 
+	task := channelTaskThread(l)
 	selectOp := &SelectOp{
-		Task:       l,
+		Task:       task,
 		Cases:      make([]*ChannelOp, 0, caseCount),
 		HasDefault: hasDefault,
 	}
@@ -96,7 +113,7 @@ func channelSelectFunc(l *lua.LState) int {
 				Kind:     sc.Kind,
 				Channel:  sc.Channel,
 				Value:    sc.Value,
-				Task:     l,
+				Task:     task,
 				SelectOp: selectOp,
 			}
 			selectOp.Cases = append(selectOp.Cases, op)
@@ -140,9 +157,9 @@ func channelSelectFunc(l *lua.LState) int {
 			// The readiness pass runs before this select has any queued cases.
 			var result *ChannelResult
 			if caseOp.Kind == SendOp {
-				result = caseOp.Channel.send(l, caseOp.Value, selectOp)
+				result = caseOp.Channel.send(task, caseOp.Value, selectOp)
 			} else {
-				result = caseOp.Channel.receive(l, selectOp)
+				result = caseOp.Channel.receive(task, selectOp)
 			}
 
 			updates := result.GetUpdates()
@@ -185,9 +202,9 @@ func channelSelectFunc(l *lua.LState) int {
 			if caseOp.Channel.IsClosed() {
 				continue
 			}
-			m = caseOp.Channel.blockSender(l, caseOp.Value, selectOp)
+			m = caseOp.Channel.blockSender(task, caseOp.Value, selectOp)
 		} else {
-			m = caseOp.Channel.blockReceiver(l, selectOp)
+			m = caseOp.Channel.blockReceiver(task, selectOp)
 		}
 		nNext.Block = append(nNext.Block, m.Block...)
 		ReleaseResult(m)
@@ -225,7 +242,7 @@ func channelSend(l *lua.LState) int {
 	}
 	val := l.Get(2)
 
-	result := ch.Send(l, val, nil)
+	result := ch.Send(channelTaskThread(l), val, nil)
 	if result.Yields {
 		l.Push(result)
 		return -1
@@ -253,7 +270,7 @@ func channelReceive(l *lua.LState) int {
 		return 0
 	}
 
-	result := ch.Receive(l, nil)
+	result := ch.Receive(channelTaskThread(l), nil)
 	if result.Yields {
 		rememberUpgradeDelivery(l, result)
 		l.Push(result)
@@ -281,7 +298,7 @@ func channelClose(l *lua.LState) int {
 		return 0
 	}
 
-	result := ch.Close(l)
+	result := ch.Close(channelTaskThread(l))
 	if result != nil && result.Yields {
 		l.Push(result)
 		return -1
