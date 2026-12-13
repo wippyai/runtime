@@ -269,7 +269,7 @@ Streaming cursor over the rows of a single sheet. Returned by `workbook:rows()`.
 
 #### rows:read(n?: integer) → string[][], error
 
-Reads the next batch of up to n rows.
+Reads the next batch of up to n rows. An invalid count leaves the cursor in place. Passing a nonnumeric value raises a Lua argument error.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -285,7 +285,7 @@ Reads the next batch of up to n rows.
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
 | cursor closed | errors.INVALID | no |
-| batch size < 1 | errors.INVALID | no |
+| nonpositive, fractional or nonfinite batch size | errors.INVALID | no |
 | read failure | errors.INTERNAL | no |
 | context cancelled | errors.INTERNAL | no |
 

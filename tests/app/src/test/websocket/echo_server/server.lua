@@ -6,10 +6,8 @@ local time = require("time")
 local json = require("json")
 
 local function main()
--- Subscribe to WebSocket topics with message mode to get :topic() and :payload()
-	local msg_ch = process.listen("ws.message", { message = true })
-	local join_ch = process.listen("ws.join", { message = true })
-	local leave_ch = process.listen("ws.leave", { message = true })
+	-- JOIN, data and LEAVE arrive in relay order on the process inbox.
+	local inbox = process.inbox()
 
 	-- Track connected client
 	local client_pid = nil
@@ -18,9 +16,7 @@ local function main()
 	while true do
 		local timeout = time.after("60s")
 		local result = channel.select {
-			msg_ch:case_receive(),
-			join_ch:case_receive(),
-			leave_ch:case_receive(),
+			inbox:case_receive(),
 			timeout:case_receive(),
 		}
 

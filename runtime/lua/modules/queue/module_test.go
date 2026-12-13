@@ -29,7 +29,7 @@ type mockManager struct {
 // queue.info — only GetQueueInfo returns non-trivial data; the other
 // methods are no-op stubs.
 type mockInfoDriver struct {
-	info attrs.Bag
+	info attrs.Attributes
 }
 
 func (d *mockInfoDriver) Publish(context.Context, registry.ID, ...*queueapi.Message) error {
@@ -1084,5 +1084,41 @@ func TestPublishPermissionDenied(t *testing.T) {
 				t.Fatalf("expected no published messages, got %d", n)
 			}
 		})
+	}
+}
+
+func TestInfoCanonicalFieldsFromAttributes(t *testing.T) {
+	type lookupOnly struct{ attrs.Attributes }
+	mgr := newMockManager()
+	mgr.driver = &mockInfoDriver{info: lookupOnly{attrs.Bag{
+		queueapi.StatsMessageCount: 8,
+		queueapi.StatsReady:        5,
+		queueapi.StatsInFlight:     3,
+	}}}
+	mgr.addQueue("test:myqueue")
+	l := setupStateWithManager(mgr)
+	defer l.Close()
+	if err := l.DoString(`
+    local stats, err = queue.info("test:myqueue")
+    assert(err == nil)
+    assert(stats.message_count == 8 and stats.ready == 5)
+    assert(stats.in_flight == 3, "lost in_flight")
+    assert(stats.consumer_count == nil)
+ `); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInfoMissingStatistics(t *testing.T) {
+	mgr := newMockManager()
+	mgr.driver = &mockInfoDriver{}
+	mgr.addQueue("test:myqueue")
+	l := setupStateWithManager(mgr)
+	defer l.Close()
+	if err := l.DoString(`
+    local stats, err = queue.info("test:myqueue")
+    assert(stats == nil and err:kind() == errors.INTERNAL and not err:retryable())
+ `); err != nil {
+		t.Fatal(err)
 	}
 }

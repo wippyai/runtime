@@ -366,7 +366,8 @@ func TestWsSendAndPingReturnDispatcherResults(t *testing.T) {
 	defer tc.Close()
 	script := fmt.Sprintf(`
 		local conn = assert(websocket.connect(%q))
-		local ch = assert(conn:channel())
+		local ch = assert(conn:receive())
+		assert(ch == conn:channel(), "receive and channel must share a subscription")
 		local ok, err = conn:send("hello")
 		assert(ok == true and err == nil, "send must report success")
 		local msg = ch:receive()
