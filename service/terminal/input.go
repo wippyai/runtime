@@ -32,6 +32,7 @@ type InputReader struct {
 	done            chan struct{}
 	err             error
 	stdin           *os.File
+	stream          *streamInput
 	graphicsMode    string
 	wg              sync.WaitGroup
 	mu              sync.Mutex
@@ -143,6 +144,9 @@ func (r *InputReader) Start() error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	if r.stream != nil && r.stream.reading != nil {
+		reader = &eventStream{terminalInputReader: reader, ctx: ctx, input: r.stream}
+	}
 	r.cancel = cancel
 	r.reader = reader
 	r.emitter = newInputEmitter(r.deliverToSink)

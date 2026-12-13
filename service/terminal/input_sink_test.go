@@ -17,7 +17,10 @@ import (
 	"github.com/creack/pty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/pid"
+	"github.com/wippyai/runtime/api/process"
+	terminalapi "github.com/wippyai/runtime/api/service/terminal"
 	tty "github.com/wippyai/runtime/api/tty"
 	"github.com/wippyai/runtime/system/scheduler/actor"
 )
@@ -617,4 +620,47 @@ func TestInputReader_PermanentReadError_TerminatesWithoutSpinning(t *testing.T) 
 	}
 
 	require.ErrorIs(t, reader.Err(), expectedErr)
+}
+
+func TestCanonicalLineHandsQuotedNewlineTailToRawEvents(t *testing.T) {
+	master, slave, err := pty.Open()
+	require.NoError(t, err)
+	defer master.Close()
+	defer slave.Close()
+	h := &Host{ctx: t.Context(), raw: NewRawManager(slave), stdin: hostStreamInput(slave)}
+	frame := h.prepareContext(ctxapi.NewRootContext(), pid.PID{}, &process.Start{})
+	defer ctxapi.ReleaseFrameContext(ctxapi.FrameFromContext(frame))
+	tc := terminalapi.GetTerminalContext(frame)
+	lines, ok := tc.Stdin.(interface{ ReadString(byte) (string, error) })
+	require.True(t, ok, "managed terminal must batch line reads")
+	// VLNEXT quotes the first newline. The kernel returns both parts in one
+	// canonical read; readline ends at the quoted newline.
+	_, err = master.WriteString("first\x16\nxz\n")
+	require.NoError(t, err)
+	line, err := lines.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "first\n", line)
+	var b [1]byte
+	_, err = io.ReadFull(tc.Stdin, b[:])
+	require.NoError(t, err)
+	require.Equal(t, byte('x'), b[0])
+
+	raw := tc.Input.(*InputReader)
+	events := make(chan tty.Event, 16)
+	raw.output = io.Discard
+	raw.sink = func(e tty.Event) { events <- e }
+	require.NoError(t, raw.Start())
+	defer raw.Stop()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case e := <-events:
+			if e.Type == "key" {
+				require.Equal(t, "z", e.Key)
+				return
+			}
+		case <-timeout:
+			t.Fatal("raw input did not receive the buffered key")
+		}
+	}
 }

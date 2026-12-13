@@ -4,12 +4,14 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestHostStreamInputSharesLineAndByteReads(t *testing.T) {
@@ -25,7 +27,7 @@ func TestHostStreamInputSharesLineAndByteReads(t *testing.T) {
 	if err := out.Close(); err != nil {
 		t.Fatal(err)
 	}
-	stream, ok := hostStreamInput(in).(*redirectedInput)
+	stream, ok := hostStreamInput(in).(*streamInput)
 	if !ok {
 		t.Fatal("expected redirected stdin for a pipe")
 	}
@@ -45,7 +47,7 @@ func TestHostStreamInputSharesLineAndByteReads(t *testing.T) {
 
 func TestRedirectedInputConcurrentLines(t *testing.T) {
 	const count = 32
-	stream := &redirectedInput{source: strings.NewReader(strings.Repeat("line\n", count))}
+	stream := &streamInput{source: strings.NewReader(strings.Repeat("line\n", count))}
 	var done sync.WaitGroup
 	for range count {
 		done.Go(func() {
@@ -65,11 +67,50 @@ func BenchmarkRedirectedInputReadLines(b *testing.B) {
 	b.SetBytes(int64(len(input)))
 	b.ReportAllocs()
 	for b.Loop() {
-		r := &redirectedInput{source: bytes.NewReader(input)}
+		r := &streamInput{source: bytes.NewReader(input)}
 		for range 1024 {
 			if _, err := r.ReadString('\n'); err != nil {
 				b.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestEventStreamCancelWhileLineReaderOwnsInput(t *testing.T) {
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	stream := &streamInput{source: r, reading: make(chan struct{}, 1)}
+	lineDone := make(chan string, 1)
+	go func() {
+		line, _ := stream.ReadString('\n')
+		lineDone <- line
+	}()
+	// A completed pipe write proves the line reader is inside ReadString.
+	if _, err := w.Write([]byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	events := &eventStream{ctx: ctx, input: stream}
+	stopped := make(chan error, 1)
+	go func() {
+		var one [1]byte
+		_, err := events.Read(one[:])
+		stopped <- err
+	}()
+	cancel()
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("event read returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stopping events waited for an unfinished line")
+	}
+	if _, err := w.Write([]byte("\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-lineDone; got != "partial\n" {
+		t.Fatalf("line read after event cancellation = %q", got)
 	}
 }

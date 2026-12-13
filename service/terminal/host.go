@@ -373,10 +373,12 @@ func (h *Host) prepareContext(ctx context.Context, processID pid.PID, start *pro
 	pairs[2] = ctxapi.Pair{Key: runtime.FrameLifecycleOptionsKey, Value: start.Options}
 	tc := terminalapi.NewTerminalContextWithArgs(h.stdin, os.Stdout, os.Stderr, args)
 	tc.Raw = h.raw
-	tc.Input = NewInputReader(h.raw.file, tc.Stdout, h.raw, h.scheduler, processID)
+	input := NewInputReader(h.raw.file, tc.Stdout, h.raw, h.scheduler, processID)
+	input.stream, _ = h.stdin.(*streamInput)
+	tc.Input = input
 	tc.Surface = func(options ttyapi.SurfaceOptions) (ttyapi.Surface, error) {
 		s := NewSurface(os.Stdout, options)
-		s.probe = tc.Input.(*InputReader).ProbeGraphics
+		s.probe = input.ProbeGraphics
 		s.size = tc.Input.ScreenSize
 		return s, nil
 	}
