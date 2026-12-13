@@ -14,34 +14,39 @@ import (
 
 func TestStreamResultTypes(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		invalid    bool
+		name, body, wantError string
 	}{
 		{"EOF even without error", `local data, err = s:read(8)
  if err then return end
- local text: string = data`, true},
+ local text: string = data`, "cannot assign string? to string"},
 		{"checked read", `local data, err = s:read(8)
  if err or data == nil then return end
- local text: string = data`, false},
+ local text: string = data`, ""},
 		{"unchecked creation", `local sc = s:scanner()
- return sc:scan()`, true},
+ return sc:scan()`, "cannot call method on optional value"},
 		{"checked creation and terminal text", `local sc, err = s:scanner("lines")
  if err then return end
  local ok, scanErr = sc:scan()
  if scanErr or ok then return end
  local message: string? = sc:err()
- return message`, false},
+ return message`, ""},
 		{"terminal text is not a structured error", `local sc, err = s:scanner()
  if err then return end
  local message = sc:err()
- if message then return message:kind() end`, true},
+ if message then return message:kind() end`, "no method kind"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
 			src := "local stream = require('stream')\nlocal function inspect(s: stream.Stream)\n" + tc.body + "\nend\nreturn inspect"
 			_, diagnostics, err := checker.Check(src, "inspect.lua", map[string]*io.Manifest{"stream": ModuleTypes()})
 			require.NoError(t, err)
-			require.Equal(t, tc.invalid, code.HasErrors(diagnostics), "%v", diagnostics)
+			if tc.wantError == "" {
+				require.False(t, code.HasErrors(diagnostics), "%v", diagnostics)
+				return
+			}
+			require.Len(t, diagnostics, 1)
+			require.True(t, code.HasErrors(diagnostics))
+			require.Contains(t, diagnostics[0].Message, tc.wantError)
 		})
 	}
 }

@@ -14,15 +14,15 @@ Stream object for reading, writing, and seeking through data.
 
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
-| read | (size?: integer) | string, error | Yields. size=0 selects the default chunk |
+| read | (size?: integer) | string?, error? | At EOF both results are nil. size=0 selects the default chunk |
 | write | (data: string) | integer, error | Yields. Returns bytes written |
 | seek | (whence?: string, offset?: integer) | integer, error | Yields. Returns new position |
 | flush | () | boolean, error | Yields. Returns true on success |
 | stat | () | table, error | Yields. Returns stream info |
 | close | () | boolean, error | Yields. Returns true on success |
-| scanner | (split?: string) | Scanner, error | Yields. Creates scanner for tokenization |
+| scanner | (split?: string) | Scanner?, error? | Check the creation error before using the scanner |
 
-#### stream:read(size?: integer) → string, error
+#### stream:read(size?: integer) → string?, error?
 
 Reads one chunk. A short read can precede more data. The dispatcher currently caps one read at 64 KiB.
 
@@ -152,7 +152,7 @@ Closes stream and releases resources.
 - Close once. A repeated close on the removed handle returns false and an error.
 - Further operations after close will fail
 
-#### stream:scanner(split?: string) → Scanner, error
+#### stream:scanner(split?: string) → Scanner?, error?
 
 Creates a scanner for tokenizing stream content. An invalid split mode raises a Lua argument error.
 
