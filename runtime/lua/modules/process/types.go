@@ -40,7 +40,7 @@ func listenType() typ.Type {
 	typedDynamicOptions := typ.NewRecord().OptField("message", typ.Boolean).Field("type", typ.NewMeta(t)).Build()
 	listener := func(fn *typ.FunctionBuilder, channel typ.Type) typ.Type {
 		return fn.Returns(typ.NewOptional(channel), typ.NewOptional(typ.LuaError)).
-			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()
+			Spec(contract.NewSpec().WithEffects(effect.Throw{}, effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()
 	}
 	return typ.NewUnion(
 		listener(typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedDynamicOptions),
