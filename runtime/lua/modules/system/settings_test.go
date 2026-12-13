@@ -5,6 +5,7 @@ package system
 import (
 	"math"
 	"runtime/debug"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,4 +47,25 @@ func TestSettingsRoundTrip(t *testing.T) {
 			require.Equal(t, limit, debug.SetMemoryLimit(-1))
 		})
 	}
+}
+
+func TestConcurrentGCPercentReads(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(137))
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			l := lua.NewState()
+			defer l.Close()
+			l.SetContext(security.SetStrictMode(ctxapi.NewRootContext(), false))
+			for range 100 {
+				getGCPercent(l)
+				if l.Get(-1) != lua.LNil || l.Get(-2) != lua.LNumber(137) {
+					t.Error("GC target changed while reading")
+					return
+				}
+				l.Pop(2)
+			}
+		})
+	}
+	workers.Wait()
 }

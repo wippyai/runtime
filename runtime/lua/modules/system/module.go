@@ -299,6 +299,13 @@ func setGCPercent(l *lua.LState) int {
 	return 2
 }
 
+// metrics.Read writes its result into the supplied sample. Share the buffer
+// across reads, and copy the scalar while the buffer is locked.
+var (
+	gcSampleMu sync.Mutex
+	gcSample   = []metrics.Sample{{Name: "/gc/gogc:percent"}}
+)
+
 func getGCPercent(l *lua.LState) int {
 	if !security.IsAllowed(l.Context(), "system.read", "gc_percent", nil) {
 		l.Push(lua.LNil)
@@ -307,9 +314,10 @@ func getGCPercent(l *lua.LState) int {
 	}
 
 	// Read without temporarily disabling percentage-based collection.
-	samples := []metrics.Sample{{Name: "/gc/gogc:percent"}}
-	metrics.Read(samples)
-	percent := samples[0].Value.Uint64()
+	gcSampleMu.Lock()
+	metrics.Read(gcSample)
+	percent := gcSample[0].Value.Uint64()
+	gcSampleMu.Unlock()
 	// Go exports its disabled value (-1) as an unsigned metric.
 	if percent == math.MaxUint64 {
 		l.Push(lua.LNumber(-1))

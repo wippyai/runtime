@@ -29,3 +29,27 @@ local value: number = require("system").version()
 		require.True(t, code.HasErrors(diagnostics), "expected a type diagnostic")
 	})
 }
+
+func TestMemoryLimitResultTypes(t *testing.T) {
+	data, err := ModuleTypes().Encode()
+	require.NoError(t, err)
+	manifest, err := io.DecodeManifest(data)
+	require.NoError(t, err)
+	for _, call := range []string{"system.memory.get_limit()", "system.memory.set_limit(1073741824)"} {
+		for _, tc := range []struct {
+			name, use string
+			invalid   bool
+		}{
+			{"checked", "if err then return nil, err end\nlocal bytes: integer = value\nreturn bytes", false},
+			{"unchecked", "local bytes: number = value\nreturn bytes", true},
+		} {
+			t.Run(call+"/"+tc.name, func(t *testing.T) {
+				checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+				source := "local system = require('system')\nlocal value, err = " + call + "\n" + tc.use
+				_, diagnostics, err := checker.Check(source, "memory_limit.lua", map[string]*io.Manifest{"system": manifest})
+				require.NoError(t, err)
+				require.Equal(t, tc.invalid, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
+			})
+		}
+	}
+}
