@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/wippyai/go-lua/compiler/check/tests/testutil"
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/runtime/lua/engine"
@@ -52,7 +54,7 @@ func TestCheckerTestManifestsMatchRuntimeModules(t *testing.T) {
 	}
 }
 
-// The pinned go-lua fixture predates the optional lookup scope and MONITOR_DOWN.
+// The pinned fixture predates scoped lookup, MONITOR_DOWN and listener errors.
 // Extend those declarations independently; all other fixture types still
 // participate in the exact parity comparison above.
 func scopedProcessCheckerManifest(t *testing.T) *io.Manifest {
@@ -90,7 +92,14 @@ func scopedProcessCheckerManifest(t *testing.T) *io.Manifest {
 				updated := *field
 				updated.Type = events.WithField(typ.Field{Name: "MONITOR_DOWN", Type: typ.String})
 				foundEvents = true
-				return record.WithField(updated), true
+				record = record.WithField(updated)
+				listen := record.GetField("listen")
+				if listen == nil {
+					t.Fatal("checker fixture is missing process.listen")
+				}
+				listener := *listen
+				listener.Type = listenerCheckerOverloads(t, listen.Type)
+				return record.WithField(listener), true
 			}
 		}
 		return value, false
@@ -100,6 +109,39 @@ func scopedProcessCheckerManifest(t *testing.T) *io.Manifest {
 	}
 	m.SetExport(export)
 	return m
+}
+
+// Keep the checkout's six checker overloads, including their option and
+// payload types. Every listen can throw on conflict or return nil, error.
+func listenerCheckerOverloads(t *testing.T, signatures typ.Type) typ.Type {
+	t.Helper()
+	overloads, ok := signatures.(*typ.Union)
+	if !ok || len(overloads.Members) != 6 {
+		t.Fatal("expected six process.listen overloads")
+	}
+	updated := make([]typ.Type, 0, len(overloads.Members))
+	for _, member := range overloads.Members {
+		fn, ok := member.(*typ.Function)
+		if !ok || len(fn.Returns) != 2 {
+			t.Fatalf("unexpected process.listen signature: %v", member)
+		}
+		builder := typ.Func()
+		for _, param := range fn.TypeParams {
+			builder.TypeParam(param.Name, param.Constraint)
+		}
+		for _, param := range fn.Params {
+			if param.Optional {
+				builder.OptParam(param.Name, param.Type)
+			} else {
+				builder.Param(param.Name, param.Type)
+			}
+		}
+		signature := builder.Returns(typ.NewOptional(fn.Returns[0]), fn.Returns[1]).
+			Spec(contract.NewSpec().WithEffects(effect.Throw{}, effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).
+			Build()
+		updated = append(updated, signature)
+	}
+	return typ.NewUnion(updated...)
 }
 
 func TestScopedProcessCheckerManifestDoesNotMutateSharedFixture(t *testing.T) {
