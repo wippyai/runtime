@@ -125,7 +125,7 @@ func channelSelectFunc(l *lua.LState) int {
 	for _, caseOp := range selectOp.Cases {
 		var canExecute bool
 		if caseOp.Kind == SendOp {
-			canExecute = caseOp.Channel.CanSend() || caseOp.Channel.IsClosed()
+			canExecute = caseOp.Channel.CanSend()
 		} else {
 			canExecute = caseOp.Channel.CanReceive()
 			if !canExecute {
@@ -137,11 +137,12 @@ func channelSelectFunc(l *lua.LState) int {
 		}
 
 		if canExecute {
+			// The readiness pass runs before this select has any queued cases.
 			var result *ChannelResult
 			if caseOp.Kind == SendOp {
-				result = caseOp.Channel.Send(l, caseOp.Value, selectOp)
+				result = caseOp.Channel.send(l, caseOp.Value, selectOp)
 			} else {
-				result = caseOp.Channel.Receive(l, selectOp)
+				result = caseOp.Channel.receive(l, selectOp)
 			}
 
 			updates := result.GetUpdates()
@@ -180,6 +181,10 @@ func channelSelectFunc(l *lua.LState) int {
 	for _, caseOp := range selectOp.Cases {
 		var m *ChannelResult
 		if caseOp.Kind == SendOp {
+			// A closed send cannot wake this select. Leave it unregistered.
+			if caseOp.Channel.IsClosed() {
+				continue
+			}
 			m = caseOp.Channel.blockSender(l, caseOp.Value, selectOp)
 		} else {
 			m = caseOp.Channel.blockReceiver(l, selectOp)

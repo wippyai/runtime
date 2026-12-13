@@ -11,36 +11,6 @@ import (
 	"github.com/wippyai/runtime/api/process"
 )
 
-func TestSelectWaitRegistration(t *testing.T) {
-	for name, script := range map[string]string{
-		"closed before select": `
-  local ch = channel.new()
-  ch:close()
-  local r = channel.select{ch:case_send(1)}
-  assert(r.channel == ch and not r.ok and r.value == nil)
-  return true
- `,
-		"closed while waiting": `
-  local ch, done = channel.new(), channel.new()
-  coroutine.spawn(function()
-   local r = channel.select{ch:case_send(1)}
-   done:send(r ~= nil and r.channel == ch and not r.ok and r.value == nil)
-  end)
-  coroutine.yield()
-  ch:close()
-  local success = done:receive()
-  assert(success)
-  return true
- `,
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := startChannelProcess(t, script)
-			defer p.Close()
-			require.NoError(t, runUntilDone(t, p, 20))
-		})
-	}
-}
-
 func TestSelectWakesWhenPeerArrivesAfterRegistration(t *testing.T) {
 	for _, tc := range []struct{ name, firstCase string }{
 		{"other channel", "other:case_receive()"},
@@ -123,13 +93,13 @@ func TestReadySelectDoesNotReleaseUnregisteredCases(t *testing.T) {
 	require.Empty(t, res.Block)
 }
 
-func TestSelectClosedSendBeatsDefault(t *testing.T) {
+func TestSelectClosedSendFallsThroughToDefault(t *testing.T) {
 	p := startChannelProcess(t, `
   local ch=channel.new(1)
   ch:send("accepted")
   ch:close()
   local rejected=channel.select{ch:case_send("late"),default=true}
-  assert(rejected.channel==ch and rejected.ok==false and not rejected.default)
+  assert(rejected.default and rejected.ok and rejected.channel == nil)
   local value,ok=ch:receive()
   assert(ok and value=="accepted")
   local _,more=ch:receive()
@@ -154,4 +124,82 @@ func TestNativeSelectReleasesOnlyAcquiredReferences(t *testing.T) {
 	require.Len(t, wake.Release, 1)
 	require.Same(t, waiting, wake.Release[0])
 	require.Equal(t, 1, untouched.recvq.Len())
+}
+
+func TestSelectClosedSendLeavesOtherWaiterLive(t *testing.T) {
+	p := newChurnProcess(t, `
+		local closed, work = channel.new(), channel.new()
+		closed:close()
+		subscribe("work", work)
+		local r = channel.select({closed:case_send("unused"), work:case_receive()})
+		assert(r.channel == work and r.ok and r.value == "peer")
+		return true
+	`)
+	var out process.StepOutput
+	event := churnMessage("work", payload.NewPayload(lua.LString("peer"), payload.Lua))
+	require.NoError(t, p.Step([]process.Event{event}, &out))
+	require.Equal(t, process.StepDone, out.Status())
+}
+
+func TestSelectPendingSendStillErrorsOnClose(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	ch := NewChannel(0)
+	sel := &SelectOp{Cases: []*ChannelOp{{Channel: ch, Kind: SendOp}}}
+	ReleaseResult(ch.Send(l, lua.LTrue, sel))
+	res := ch.Close(nil)
+	defer ReleaseResult(res)
+	require.Len(t, res.Updates, 1)
+	require.EqualError(t, res.Updates[0].Error, "send on closed channel")
+}
+
+func TestNativeReadyCaseRetiresPreviouslyQueuedCase(t *testing.T) {
+	for _, kind := range []ChannelOpKind{SendOp, ReceiveOp} {
+		l := lua.NewState()
+		waiting, ready := NewChannel(0), NewChannel(1)
+		PushChannel(l, ready)
+		l.Pop(1)
+		sel := &SelectOp{Cases: []*ChannelOp{{Channel: waiting, Kind: ReceiveOp}, {Channel: ready, Kind: kind}}}
+		ReleaseResult(waiting.Receive(l, sel))
+		var res *ChannelResult
+		if kind == SendOp {
+			res = ready.Send(l, lua.LTrue, sel)
+		} else {
+			ReleaseResult(ready.Send(l, lua.LTrue, nil))
+			res = ready.Receive(l, sel)
+		}
+		require.Equal(t, []*Channel{waiting}, res.Release)
+		ReleaseResult(res)
+		spurious, sent := waiting.TrySend(lua.LTrue)
+		require.False(t, sent)
+		require.Nil(t, spurious)
+		l.Close()
+	}
+}
+
+func TestNativeOppositeCasesWaitForAnotherTask(t *testing.T) {
+	for _, first := range []ChannelOpKind{SendOp, ReceiveOp} {
+		l := lua.NewState()
+		ch := NewChannel(0)
+		PushChannel(l, ch)
+		l.Pop(1)
+		sel := &SelectOp{Cases: []*ChannelOp{{Channel: ch, Kind: first}, {Channel: ch, Kind: 1 - first}}}
+		for _, desc := range sel.Cases {
+			var res *ChannelResult
+			if desc.Kind == SendOp {
+				res = ch.Send(l, lua.LTrue, sel)
+			} else {
+				res = ch.Receive(l, sel)
+			}
+			require.Empty(t, res.Updates)
+			require.Len(t, res.Block, 1)
+			ReleaseResult(res)
+		}
+		res, sent := ch.TrySend(lua.LFalse)
+		require.True(t, sent)
+		require.Len(t, res.Updates, 1)
+		require.Len(t, res.Release, 2)
+		ReleaseResult(res)
+		l.Close()
+	}
 }

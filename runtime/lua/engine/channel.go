@@ -170,18 +170,22 @@ func (c *Channel) canDeliverTo(receiving *Channel) bool {
 	return c.CanSend() || (c == receiving && !c.CanReceive())
 }
 
-func (c *Channel) Send(task *lua.LState, value lua.LValue, selectOp *SelectOp) *ChannelResult {
+// A native caller can already have registered other cases of this select.
+func (c *Channel) Send(task *lua.LState, value lua.LValue, sel *SelectOp) *ChannelResult {
+	r := c.send(task, value, sel)
+	if sel != nil && len(r.Updates) > 0 && r.Updates[0].Error == nil {
+		r.Release = c.releaseSiblings(sel, nil, r.Release)
+	}
+	return r
+}
+
+func (c *Channel) send(task *lua.LState, value lua.LValue, sel *SelectOp) *ChannelResult {
 	if c.closed {
-		if selectOp != nil {
-			return c.closedResult(task, selectOp)
-		}
 		return errorResult(task, errors.New("send on closed channel"))
 	}
 
-	sel := toInternalSelect(selectOp)
-
 	// Case 1: receiver waiting - direct handoff
-	if e := c.recvq.Front(); e != nil {
+	if e := firstPeer(c.recvq, sel); e != nil {
 		op := c.recvq.Remove(e).(*chanOp)
 		return c.handoff(task, value, sel, op)
 	}
@@ -256,15 +260,21 @@ func (c *Channel) trySend(value lua.LValue, envelope *queuedMessage, receiving *
 	return nil, false
 }
 
-func (c *Channel) Receive(task *lua.LState, selectOp *SelectOp) *ChannelResult {
-	sel := toInternalSelect(selectOp)
+func (c *Channel) Receive(task *lua.LState, sel *SelectOp) *ChannelResult {
+	r := c.receive(task, sel)
+	if sel != nil && len(r.Updates) > 0 {
+		r.Release = c.releaseSiblings(sel, nil, r.Release)
+	}
+	return r
+}
 
+func (c *Channel) receive(task *lua.LState, sel *SelectOp) *ChannelResult {
 	// Case 1: buffer has value
 	if c.buffer.Len() > 0 {
 		value := c.buffer.Remove(c.buffer.Front()).(lua.LValue)
 
 		// If blocked sender waiting, their value fills the freed slot
-		if e := c.sendq.Front(); e != nil {
+		if e := firstPeer(c.sendq, sel); e != nil {
 			op := c.sendq.Remove(e).(*chanOp)
 			c.buffer.PushBack(op.value)
 			return c.recvWithSenderWake(task, value, sel, op)
@@ -273,14 +283,14 @@ func (c *Channel) Receive(task *lua.LState, selectOp *SelectOp) *ChannelResult {
 	}
 
 	// Case 2: blocked sender waiting - direct handoff
-	if e := c.sendq.Front(); e != nil {
+	if e := firstPeer(c.sendq, sel); e != nil {
 		op := c.sendq.Remove(e).(*chanOp)
 		return c.recvHandoff(task, sel, op)
 	}
 
 	// Case 3: closed channel
 	if c.closed {
-		return c.closedResult(task, sel)
+		return c.receiverClosed(task, sel)
 	}
 
 	// Case 4: must block
@@ -303,16 +313,12 @@ func (c *Channel) Close(caller *lua.LState) *ChannelResult {
 
 	r := acquireResult()
 
-	// Wake blocked senders. Select reports a closed case through ok.
+	// Error all blocked senders.
 	for c.sendq.Len() > 0 {
 		op := c.sendq.Remove(c.sendq.Front()).(*chanOp)
 		u := acquireTaskUpdate()
 		u.State = op.task
-		if op.selectOp != nil {
-			u.setSelectResult(op.task, c.value, lua.LNil, false)
-		} else {
-			u.Error = errors.New("send on closed channel")
-		}
+		u.Error = errors.New("send on closed channel")
 		r.Updates = append(r.Updates, u)
 		r.Release = c.releaseWaiter(op, r.Release)
 		releaseChanOp(op)
@@ -483,8 +489,8 @@ func (c *Channel) recvHandoff(task *lua.LState, recvSel *SelectOp, sendOp *chanO
 	return r
 }
 
-// closedResult reports a terminal receive or a rejected select send.
-func (c *Channel) closedResult(task *lua.LState, sel *SelectOp) *ChannelResult {
+// receiverClosed returns the result of receiving from a closed channel.
+func (c *Channel) receiverClosed(task *lua.LState, sel *SelectOp) *ChannelResult {
 	r := acquireResult()
 	u := acquireTaskUpdate()
 	u.State = task
@@ -512,22 +518,34 @@ func (c *Channel) blockReceiver(task *lua.LState, sel *SelectOp) *ChannelResult 
 	return r
 }
 
+// A select may register both directions on one channel. Only another
+// operation can supply the peer for a handoff.
+func firstPeer(queue *list.List, sel *SelectOp) *list.Element {
+	e := queue.Front()
+	for sel != nil && e != nil && e.Value.(*chanOp).selectOp == sel {
+		e = e.Next()
+	}
+	return e
+}
+
 // The winner was removed by the caller. Retire each sibling only if its
 // waiter is actually queued, including for partially registered native selects.
 func (c *Channel) releaseWaiter(winner *chanOp, releases []*Channel) []*Channel {
 	releases = append(releases, c)
-	sel := winner.selectOp
-	if sel == nil {
+	if winner.selectOp == nil {
 		return releases
 	}
-	skippedWinner := false
+	return c.releaseSiblings(winner.selectOp, winner, releases)
+}
+
+func (c *Channel) releaseSiblings(sel *SelectOp, winner *chanOp, releases []*Channel) []*Channel {
 	for i, desc := range sel.Cases {
 		if desc == nil || desc.Channel == nil {
 			continue
 		}
 		send := desc.Kind == SendOp
-		if !skippedWinner && desc.Channel == c && send == winner.isSend {
-			skippedWinner = true
+		if winner != nil && desc.Channel == c && send == winner.isSend {
+			winner = nil
 			continue
 		}
 		if desc.Channel.removeSelectWaiter(sel, send) {
@@ -563,11 +581,6 @@ func errorResult(task *lua.LState, err error) *ChannelResult {
 	u.Error = err
 	r.Updates = append(r.Updates, u)
 	return r
-}
-
-// toInternalSelect converts public SelectOp to internal, returns nil if input is nil
-func toInternalSelect(s *SelectOp) *SelectOp {
-	return s // they're the same type now, but this allows future separation
 }
 
 // Object pools
