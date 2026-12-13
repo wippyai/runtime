@@ -36,17 +36,26 @@ func checkChannel(l *lua.LState, idx int) *Channel {
 
 // channelNewFunc creates a new channel with optional buffer size.
 func channelNewFunc(l *lua.LState) int {
-	bufSize := l.OptInt(1, 0)
-	// OptInt converts numeric values to a native int. Require an exact
-	// nonnegative capacity so invalid input cannot become a rendezvous.
-	valid := bufSize >= 0
+	var bufSize int
+	var valid bool
 	switch n := l.Get(1).(type) {
-	case lua.LNumber:
-		// On ARM64 an out-of-range conversion can saturate at MaxInt,
-		// which rounds back to 2^63 when converted to a float.
-		valid = valid && n < math.MaxInt+1 && lua.LNumber(bufSize) == n
 	case lua.LInteger:
-		valid = valid && lua.LInteger(bufSize) == n
+		if n >= 0 && n <= math.MaxInt {
+			bufSize = int(n)
+			valid = true
+		}
+	case lua.LNumber:
+		// Check the exclusive upper bound before converting. MaxInt
+		// rounds to 2^63 as a float on a 64-bit platform.
+		if n >= 0 && n < math.MaxInt+1 {
+			bufSize = int(n)
+			valid = lua.LNumber(bufSize) == n
+		}
+	case *lua.LNilType:
+		valid = true
+	default:
+		l.TypeError(1, lua.LTNumber)
+		return 0
 	}
 	if !valid {
 		l.ArgError(1, "nonnegative integer capacity expected")
@@ -137,11 +146,6 @@ func channelSelectFunc(l *lua.LState) int {
 			}
 			appendCase(value)
 		})
-	}
-
-	if len(selectOp.Cases) == 0 && !selectOp.HasDefault {
-		l.ArgError(1, "select requires at least one channel case or a default")
-		return 0
 	}
 
 	for _, caseOp := range selectOp.Cases {

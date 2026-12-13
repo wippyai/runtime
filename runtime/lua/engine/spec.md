@@ -25,20 +25,17 @@ local unbuffered = channel.new()      -- unbuffered, blocks until receiver ready
 local buffered = channel.new(10)      -- buffered, can hold 10 values before blocking
 ```
 
-### channel.select(cases: table, default?: boolean) -> table
+### channel.select(cases: table) -> table
 
 Waits on multiple channel operations, executes the first one ready.
 
 | Param | Type | Required | Notes |
 |-------|------|----------|-------|
-| cases | table | yes | Table of case objects, optionally with `default = true` |
-| default | boolean | no | Passing `true` enables the default case |
+| cases | table | yes | Array of case objects, optionally with `default = true` |
 
 **cases table:**
 - Array part: case objects from `ch:case_send(value)` or `ch:case_receive()`
 - `default = true`: (optional) makes select non-blocking, returns immediately if no case ready
-
-A blocking select requires at least one channel case. An empty table or a table containing only unrelated values raises a catchable argument error. With a default, an empty select returns immediately.
 
 **Returns:** table with fields:
 - `channel` - the channel that was ready (nil if default taken)
@@ -65,7 +62,7 @@ local result = channel.select{
 local result2 = channel.select{
     ch1:case_receive(),
     ch2:case_receive(),
-    default = true
+    default = true   -- key inside the table, not second argument
 }
 -- If no channel ready: result2.default == true, result2.ok == true
 -- If channel ready: result2.default == nil, normal result
