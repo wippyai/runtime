@@ -144,8 +144,14 @@ func (r *InputReader) Start() error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	if r.stream != nil && r.stream.reading != nil {
-		reader = &eventStream{terminalInputReader: reader, ctx: ctx, input: r.stream}
+	if r.stream != nil {
+		if r.stream.windowsConsole {
+			// NewConsoleReader has discarded the native queue. Invalidate
+			// buffered console bytes without waiting on an unfinished read.
+			r.stream.discardLookahead.Store(true)
+		} else if r.stream.reading != nil {
+			reader = &eventStream{terminalInputReader: reader, ctx: ctx, input: r.stream}
+		}
 	}
 	r.cancel = cancel
 	r.reader = reader

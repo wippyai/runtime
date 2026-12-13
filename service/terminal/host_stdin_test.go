@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestHostStreamInputSharesLineAndByteReads(t *testing.T) {
@@ -113,4 +115,87 @@ func TestEventStreamCancelWhileLineReaderOwnsInput(t *testing.T) {
 	if got := <-lineDone; got != "partial\n" {
 		t.Fatalf("line read after event cancellation = %q", got)
 	}
+}
+
+func TestHostStreamInputRetainsPipeDeadlines(t *testing.T) {
+	input, output, err := os.Pipe()
+	require.NoError(t, err)
+	defer input.Close()
+	defer output.Close()
+
+	if err := input.SetReadDeadline(time.Time{}); errors.Is(err, os.ErrNoDeadline) {
+		t.Skip("platform does not support deadlines on anonymous pipes")
+	} else {
+		require.NoError(t, err)
+	}
+	stream := hostStreamInput(input).(*streamInput)
+	done := make(chan error, 1)
+	go func() {
+		_, err := stream.ReadString('\n')
+		done <- err
+	}()
+	require.NoError(t, stream.SetReadDeadline(time.Now().Add(20*time.Millisecond)))
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("source deadline did not interrupt a pending line read")
+	}
+	require.NoError(t, stream.SetDeadline(time.Time{}))
+	_, err = io.WriteString(output, "line\nxy")
+	require.NoError(t, err)
+	line, err := stream.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "line\n", line)
+	var tail [2]byte
+	_, err = io.ReadFull(stream, tail[:])
+	require.NoError(t, err)
+	require.Equal(t, "xy", string(tail[:]))
+}
+
+type streamTestReader func([]byte) (int, error)
+
+func (r streamTestReader) Read(p []byte) (int, error) { return r(p) }
+
+func TestHostConsoleByteReadDoesNotRefillAhead(t *testing.T) {
+	first := true
+	tail := strings.NewReader("XY")
+	marker := errors.New("line source interrupted")
+	source := streamTestReader(func(p []byte) (int, error) {
+		if first {
+			first = false
+			return copy(p, "line\n"), marker
+		}
+		return tail.Read(p)
+	})
+	stream := &streamInput{source: source, windowsConsole: true}
+
+	line, err := stream.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "line\n", line)
+	var b [1]byte
+	n, err := stream.Read(b[:])
+	require.Zero(t, n)
+	require.ErrorIs(t, err, marker)
+	_, err = io.ReadFull(stream, b[:])
+	require.NoError(t, err)
+	require.Equal(t, byte('X'), b[0])
+	require.Equal(t, 1, tail.Len())
+}
+
+func TestHostStreamDiscardsLookaheadAfterConsoleFlush(t *testing.T) {
+	source := strings.NewReader("first\nstale")
+	stream := &streamInput{source: source, windowsConsole: true}
+	line, err := stream.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "first\n", line)
+	require.Equal(t, len("stale"), stream.buffered.Buffered())
+
+	// Model the new keys arriving after the native console has been flushed.
+	stream.discardLookahead.Store(true)
+	source.Reset("z")
+	var b [1]byte
+	_, err = io.ReadFull(stream, b[:])
+	require.NoError(t, err)
+	require.Equal(t, byte('z'), b[0])
 }
