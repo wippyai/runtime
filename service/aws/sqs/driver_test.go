@@ -20,6 +20,7 @@ import (
 	"github.com/wippyai/runtime/service/queue/drivertest"
 	systempayload "github.com/wippyai/runtime/system/payload"
 	sysjson "github.com/wippyai/runtime/system/payload/json"
+	"github.com/wippyai/runtime/system/payload/msgpack"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -94,6 +95,7 @@ func setupDriver(t *testing.T) *Driver {
 
 	tc := systempayload.NewTranscoder()
 	sysjson.Register(tc)
+	msgpack.Register(tc)
 	driver := NewDriver(registry.ParseID("test:sqs"), sqsCfg, awsCfg, tc, logger)
 
 	statusCh, err := driver.Start(ctx)
