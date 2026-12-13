@@ -75,6 +75,20 @@ func channelTaskThread(l *lua.LState) *lua.LState {
 	return l
 }
 
+// A handoff must yield even if the caller is ready, because the scheduler
+// must wake the peer. Check before moving a value or removing a waiter.
+func (c *Channel) checkSend(l *lua.LState) {
+	if !c.closed && (c.recvq.Len() != 0 || c.buffer.Len() >= c.capacity) {
+		l.CheckSystemYield()
+	}
+}
+
+func (c *Channel) checkReceive(l *lua.LState) {
+	if c.sendq.Len() != 0 || (!c.closed && c.buffer.Len() == 0) {
+		l.CheckSystemYield()
+	}
+}
+
 // channelSelectFunc implements channel.select{cases...}.
 func channelSelectFunc(l *lua.LState) int {
 	casesTable := l.CheckTable(1)
@@ -157,8 +171,10 @@ func channelSelectFunc(l *lua.LState) int {
 			// The readiness pass runs before this select has any queued cases.
 			var result *ChannelResult
 			if caseOp.Kind == SendOp {
+				caseOp.Channel.checkSend(l)
 				result = caseOp.Channel.send(task, caseOp.Value, selectOp)
 			} else {
+				caseOp.Channel.checkReceive(l)
 				result = caseOp.Channel.receive(task, selectOp)
 			}
 
@@ -189,6 +205,7 @@ func channelSelectFunc(l *lua.LState) int {
 		return 1
 	}
 
+	l.CheckSystemYield()
 	nNext := acquireResult()
 	nNext.Yields = true
 
@@ -242,6 +259,7 @@ func channelSend(l *lua.LState) int {
 	}
 	val := l.Get(2)
 
+	ch.checkSend(l)
 	result := ch.Send(channelTaskThread(l), val, nil)
 	if result.Yields {
 		l.Push(result)
@@ -270,6 +288,7 @@ func channelReceive(l *lua.LState) int {
 		return 0
 	}
 
+	ch.checkReceive(l)
 	result := ch.Receive(channelTaskThread(l), nil)
 	if result.Yields {
 		rememberUpgradeDelivery(l, result)
@@ -298,6 +317,9 @@ func channelClose(l *lua.LState) int {
 		return 0
 	}
 
+	if ch.recvq.Len() != 0 || ch.sendq.Len() != 0 {
+		l.CheckSystemYield()
+	}
 	result := ch.Close(channelTaskThread(l))
 	if result != nil && result.Yields {
 		l.Push(result)

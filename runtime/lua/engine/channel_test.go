@@ -4193,6 +4193,73 @@ func TestSelectSendWakesOnClose(t *testing.T) {
 // Both the caller update and any peer update must wake the registered tasks.
 func TestNestedCoroutineChannelWaiters(t *testing.T) {
 	for _, tc := range []struct{ name, script string }{
+		{"callback cannot leave waiters", `
+    local function reject(f)
+      local ok, err = pcall(string.gsub, "a", "a", function() return nested(f) end)
+      assert(not ok and string.find(tostring(err), "boundary"), tostring(err))
+    end
+    reject(function() return ch:receive() end)
+    reject(function() return ch:send(42) end)
+    reject(function() return channel.select({done:case_send(42), ch:case_receive()}) end)
+    for _, c in ipairs({ch, done}) do
+      assert(channel.select({c:case_send(42)}, true).default)
+      assert(channel.select({c:case_receive()}, true).default)
+    end
+  `},
+		{"callback cannot strand peer", `
+    coroutine.spawn(function()
+      ready = true
+      local v, ok = ch:receive()
+      done:send(ok and v == 17)
+    end)
+    while not ready do
+      local sync = channel.new(0)
+      coroutine.spawn(function() sync:send(true) end)
+      sync:receive()
+    end
+    for _, f in ipairs({
+      function() return ch:send(42) end,
+      function() return channel.select({ch:case_send(42)}) end,
+      function() return ch:close() end
+    }) do
+      local ok, err = pcall(string.gsub, "a", "a", f)
+      assert(not ok and string.find(tostring(err), "boundary"), tostring(err))
+    end
+    assert(ch:send(17) and done:receive())
+  `},
+		{"callback cannot consume blocked sender", `
+    local buffered = channel.new(1)
+    assert(buffered:send(11))
+    coroutine.spawn(function()
+      ready = true
+      done:send(buffered:send(17))
+    end)
+    while not ready do
+      local sync = channel.new(0)
+      coroutine.spawn(function() sync:send(true) end)
+      sync:receive()
+    end
+    for _, f in ipairs({
+      function() return buffered:receive() end,
+      function() return channel.select({buffered:case_receive()}) end
+    }) do
+      local ok, err = pcall(string.gsub, "a", "a", f)
+      assert(not ok and string.find(tostring(err), "boundary"), tostring(err))
+    end
+    assert(buffered:receive() == 11)
+    assert(buffered:receive() == 17 and done:receive())
+  `},
+		{"synchronous callback operations", `
+    local buffered = channel.new(1)
+    local text = string.gsub("a", "a", function()
+      assert(buffered:send("b"))
+      assert(channel.select({ch:case_receive()}, true).default)
+      local v = buffered:receive()
+      buffered:close()
+      return v
+    end)
+    assert(text == "b")
+  `},
 		{"receive", `
     coroutine.spawn(function() ch:send(17) end)
     local value, ok = nested(function() return ch:receive() end)
