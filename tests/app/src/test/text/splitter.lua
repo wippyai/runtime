@@ -76,6 +76,31 @@ local x = 1
 	assert.is_nil(md_split_err, "markdown split_text should not error")
 	assert.not_nil(md_chunks, "markdown chunks returned")
 
+	-- Check order and metadata identity even if the table was filled backwards.
+	local reverse = {}
+	for i = 1024, 1, -1 do
+		reverse[i] = {content = "row " .. i, metadata = {index = i}}
+	end
+	local ordered, order_err = splitter:split_batch(reverse)
+	assert.is_nil(order_err)
+	assert.eq(#ordered, 1024)
+	for i, row in ipairs(ordered) do
+		assert.eq(row.content, reverse[i].content)
+		assert.ok(row.metadata == reverse[i].metadata)
+	end
+
+	for _, split in ipairs({splitter, md_splitter}) do
+		local partial, problem = split:split_batch({pages[1], {content = false}, pages[2]})
+		assert.is_nil(partial, "a malformed page cannot return a partial batch")
+		assert.not_nil(problem)
+		assert.eq(problem:kind(), errors.INVALID)
+		assert.eq(problem:retryable(), false)
+		assert.ok(string.find(tostring(problem), "page 2", 1, true) ~= nil)
+		local again, retry_err = split:split_batch(pages)
+		assert.is_nil(retry_err)
+		assert.eq(#again, 2)
+	end
+
 	return true
 end
 

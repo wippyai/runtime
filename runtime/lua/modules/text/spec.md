@@ -202,6 +202,8 @@ Pages array must contain objects with:
 
 Pass a dense array. Empty content produces no chunks. Successful output follows page order and preserves supplied metadata tables. Invalid rows return nil and an Invalid error. Splitter failures return nil and an Internal error. Both identify the one-based page position and discard partial output.
 
+Earlier versions could silently skip malformed pages. If you intentionally process only valid pages, validate and filter them before calling the splitter. For Temporal workflows that relied on partial results, preserve the old decision for existing histories with workflow versioning or keep those histories on their original worker build.
+
 ## Errors
 
 This module returns structured errors. Check kind with `errors.*` constants:
@@ -262,5 +264,8 @@ local pages = {
     {content = "Page 1", metadata = {page = 1}},
     {content = "Page 2", metadata = {page = 2}}
 }
-local batch_chunks, _ = splitter:split_batch(pages)
+local batch_chunks, batch_err = splitter:split_batch(pages)
+if batch_err then
+    return nil, batch_err
+end
 ```
