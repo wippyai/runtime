@@ -137,3 +137,67 @@ func BenchmarkResetAfterPeak(b *testing.B) {
 		})
 	}
 }
+
+func TestClearRetiresOrdinarySlotsOnlyUntilReset(t *testing.T) {
+	table := NewTable()
+	defer table.Close()
+	for i := range 1000 {
+		stream := table.InsertVersioned(2, nil)
+		first := table.Insert(1, "first")
+		removed := table.Insert(1, "removed")
+		_, ok := table.Remove(removed)
+		require.True(t, ok)
+		table.Clear()
+		next := table.Insert(1, "next")
+		require.NotEqual(t, first, next)
+		require.NotEqual(t, removed, next)
+		require.Len(t, table.entries, 4)
+		if i%2 == 0 {
+			require.NoError(t, table.Close())
+		}
+		table.Reset()
+		_, ok = table.Get(stream)
+		require.False(t, ok)
+	}
+}
+
+type slotDrop func()
+
+func (f slotDrop) Drop() { f() }
+
+func TestMixedSlotOrderAfterReset(t *testing.T) {
+	table := NewTable()
+	defer table.Close()
+	for range 64 {
+		table.InsertVersioned(1, nil)
+	}
+	table.Reset()
+	var dropped, visited []uint32
+	for range 3 {
+		var slot uint32
+		slot = uint32(table.InsertVersioned(1, slotDrop(func() { dropped = append(dropped, slot) })))
+	}
+	table.Each(func(h Handle, _ uint32, _ any) bool {
+		visited = append(visited, uint32(h))
+		return true
+	})
+	require.Equal(t, []uint32{62, 63, 64}, visited)
+	table.Reset()
+	require.Equal(t, visited, dropped)
+}
+
+func BenchmarkTypedLenAfterPeak(b *testing.B) {
+	table := NewTable()
+	for range 65536 {
+		table.InsertVersioned(2, nil)
+	}
+	table.Reset()
+	typed := NewTypedTable[int](table, 1)
+	typed.Insert(1)
+	b.ReportAllocs()
+	for b.Loop() {
+		if typed.Len() != 1 {
+			b.Fatal("wrong active count")
+		}
+	}
+}

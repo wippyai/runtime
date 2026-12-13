@@ -3,7 +3,10 @@
 // Package resource provides process-local resource table management.
 package resource
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // Handle is an opaque reference to a resource.
 // Handle 0 is reserved and always invalid.
@@ -34,7 +37,12 @@ type Table struct {
 	versionedFree []Handle
 	// Record each slot used since the last reset once. A pooled table may
 	// be much larger than the current process's active set.
-	touched      []uint32
+	touched []uint32
+	// Ordinary free slots are partitioned into three consecutive groups.
+	// [0:cleared] retired until Reset, [cleared:unused] not issued since
+	// Reset, and [unused:] returned by Remove since the last Clear.
+	cleared      int
+	unused       int
 	mu           sync.RWMutex
 	closedSlots  uint32
 	closed       bool
@@ -70,14 +78,17 @@ func (t *Table) insert(typeID uint32, value any, versioned bool) Handle {
 
 	// Ordinary slots can be reused by clients with 32-bit handles. Never
 	// give them a slot whose first handle belonged to a versioned resource.
-	free := &t.freeList
+	free, first := &t.freeList, t.cleared
 	if versioned {
-		free = &t.versionedFree
+		free, first = &t.versionedFree, 0
 	}
 	var h Handle
-	if n := len(*free); n > 0 {
+	if n := len(*free); n > first {
 		h = (*free)[n-1]
 		*free = (*free)[:n-1]
+		if !versioned && n == t.unused {
+			t.unused--
+		}
 	} else {
 		if uint64(len(t.entries)) >= uint64(^uint32(0)) {
 			return 0
@@ -264,11 +275,27 @@ func (t *Table) Each(fn func(Handle, uint32, any) bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	for i, e := range t.entries {
-		if e.valid {
-			if !fn(Handle(e.generation)<<32|Handle(i+1), e.typeID, e.value) {
-				break
+	// Keep slot order. A dense table can be scanned directly, while a
+	// sparse pooled table only needs to visit this lifetime's slots.
+	if len(t.touched) >= len(t.entries)/2 {
+		for i := range t.entries {
+			e := &t.entries[i]
+			if e.valid && !fn(Handle(e.generation)<<32|Handle(i+1), e.typeID, e.value) {
+				return
 			}
+		}
+		return
+	}
+	slots := t.touched
+	if !slices.IsSorted(slots) {
+		var local [32]uint32
+		slots = append(local[:0], slots...)
+		slices.Sort(slots)
+	}
+	for _, slot := range slots {
+		e := &t.entries[slot-1]
+		if e.valid && !fn(Handle(e.generation)<<32|Handle(slot), e.typeID, e.value) {
+			return
 		}
 	}
 }
@@ -278,11 +305,20 @@ func (t *Table) Clear() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.clear()
-	// Ordinary IDs from before Clear remain retired.
-	t.freeList = t.freeList[:0]
+	// Move just the slots issued since the previous Clear into the
+	// retired prefix. Unused slots remain available without a full scan.
+	for i := t.unused; i < len(t.freeList); i++ {
+		t.freeList[t.cleared], t.freeList[i] = t.freeList[i], t.freeList[t.cleared]
+		t.cleared++
+	}
+	t.unused = len(t.freeList)
 }
 
 func (t *Table) clear() {
+	// Preserve the original ascending Drop order even after slot reuse.
+	if len(t.touched) > 1 {
+		slices.Sort(t.touched)
+	}
 	for _, slot := range t.touched {
 		e := &t.entries[slot-1]
 		if e.valid {
@@ -309,6 +345,7 @@ func (t *Table) Close() error {
 			t.closedSlots = uint32(len(t.entries))
 		} else {
 			t.freeList = nil
+			t.cleared, t.unused = 0, 0
 		}
 		t.entries = nil
 		t.touched = nil
@@ -330,6 +367,8 @@ func (t *Table) Reset() {
 		t.entries = t.entries[:0]
 		t.freeList = t.freeList[:0]
 	}
+	t.cleared = 0
+	t.unused = len(t.freeList)
 	t.closed = false
 }
 
