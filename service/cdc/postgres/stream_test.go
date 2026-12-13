@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pglogrepl"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wippyai/runtime/api/registry"
 	cdcapi "github.com/wippyai/runtime/api/service/cdc"
 )
 
@@ -72,6 +73,37 @@ func TestSourceSubscribeAllowsOrdinaryPreStartStream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("pre-start subscription did not retain the ordinary stream")
 	}
+}
+
+func TestLegacySubscribeAllowsOrdinaryStreamDuringRestart(t *testing.T) {
+	id := registry.NewID("test", "cdc")
+	src := NewSource(SourceOptions{Name: id.String(), Slot: "slot_a"})
+	// Start retains a previous failure until the new generation is running.
+	src.mu.Lock()
+	src.state = sourceStarting
+	src.sourceErr = errors.New("previous generation failed")
+	src.mu.Unlock()
+
+	opts := cdcapi.StreamOptions{Ops: []string{" INSERT "}}
+	stream := src.Subscribe(opts)
+	require.NotNil(t, stream)
+	defer stream.Close()
+
+	manager := &Manager{
+		sources: map[registry.ID]*Source{id: src},
+		infos:   map[registry.ID]cdcapi.SourceInfo{id: {Name: id.String()}},
+	}
+	managed, _, err := manager.Stream(t.Context(), id.String(), opts)
+	require.NoError(t, err)
+	require.NotNil(t, managed)
+	defer managed.Close()
+
+	driverStream, err := (&sourceAdapter{source: src}).Subscribe(t.Context(), opts)
+	require.ErrorIs(t, err, cdcapi.ErrSourceNotReady)
+	require.Nil(t, driverStream)
+
+	opts.Snapshot = true
+	require.Nil(t, src.Subscribe(opts))
 }
 
 func TestSourceSnapshotDefaultRequiresRunningGeneration(t *testing.T) {
