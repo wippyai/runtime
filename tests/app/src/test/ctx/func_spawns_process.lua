@@ -33,8 +33,8 @@ local function main()
 		error("expected EXIT event")
 	end
 
-	if event.error then
-		error("worker failed: " .. tostring(event.error))
+	if event.result.error then
+		error("worker failed: " .. tostring(event.result.error))
 	end
 
 	return true

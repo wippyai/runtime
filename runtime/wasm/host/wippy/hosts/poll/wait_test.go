@@ -196,3 +196,61 @@ func TestPollWaitObservesActorMailboxThroughSharedPollable(t *testing.T) {
 		t.Fatal("mixed poll lost mailbox readiness")
 	}
 }
+
+func TestWaitSourcesPreservesExecutionDeadline(t *testing.T) {
+	guest, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	caller, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	timer := clocks.NewDispatcherTimerPollable(time.Now().Add(time.Second))
+	op := newWaitSources(guest, []preview2.Pollable{timer})
+	indexes, err := op.wait(caller)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, indexes)
+	require.NoError(t, caller.Err())
+
+	// An earlier dispatcher cancellation still wins.
+	canceled, abort := context.WithCancel(caller)
+	abort()
+	_, err = newWaitSources(caller, []preview2.Pollable{timer}).wait(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestBlockTimerUsesExecutionBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		budget, timer time.Duration
+	}{
+		{"execution expires first", time.Minute, time.Hour},
+		{"timer expires first", time.Hour, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, async := newAsyncContext()
+			ctx, cancel := context.WithTimeout(ctx, tc.budget)
+			defer cancel()
+			scheduler := wasmengine.NewScheduler(async)
+			ctx = wasmengine.WithScheduler(ctx, scheduler)
+			rt := wazero.NewRuntime(ctx)
+			defer rt.Close(ctx)
+			code, err := wat.Compile(`(module (func (export "noop")))`)
+			require.NoError(t, err)
+			mod, err := rt.Instantiate(ctx, code)
+			require.NoError(t, err)
+			require.NoError(t, scheduler.Execute(ctx, mod.ExportedFunction("noop")))
+			table := preview2.NewResourceTable()
+			defer table.Close()
+			h := clocks.NewMonotonicClockHost(table).SubscribeDuration(ctx, uint64(tc.timer))
+			NewHost(table).MethodPollableBlock(ctx, h)
+			step, err := scheduler.Step(ctx, nil)
+			require.NoError(t, err)
+			require.Equal(t, wasmengine.StepContinue, step.Status)
+			if tc.budget < tc.timer {
+				require.IsType(t, &waitSources{}, step.PendingOp)
+				deadline, _ := ctx.Deadline()
+				require.Equal(t, deadline, step.PendingOp.(*waitSources).executionDeadline)
+			} else {
+				require.IsType(t, &clocks.SleepPendingOp{}, step.PendingOp)
+			}
+		})
+	}
+}

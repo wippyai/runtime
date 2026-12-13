@@ -9,11 +9,14 @@ import (
 	lua "github.com/wippyai/go-lua"
 )
 
-func TestUTCDefaultsAcrossConstructors(t *testing.T) {
-	saved := stdtime.Local
+// Run against a non-UTC host even on UTC CI workers. Install the zone once,
+// before timer callbacks start reading time.Local in other tests.
+func TestMain(m *testing.M) {
 	stdtime.Local = stdtime.FixedZone("ENV", 19800)
-	t.Cleanup(func() { stdtime.Local = saved })
+	m.Run()
+}
 
+func TestUTCDefaultsAcrossConstructors(t *testing.T) {
 	l := lua.NewState()
 	defer l.Close()
 	tbl, _ := Module.Build()

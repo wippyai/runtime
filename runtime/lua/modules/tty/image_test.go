@@ -78,3 +78,32 @@ func TestLuaImageRejectsForgedHandleAndFrameCleanup(t *testing.T) {
 	require.NoError(t, resources.Close())
 	require.Zero(t, store.Used())
 }
+
+func TestLuaImageCropOmittedVersusEmpty(t *testing.T) {
+	store, img := luaImageFixture(t)
+	defer img.Close()
+	l := lua.NewState()
+	defer l.Close()
+	bindTTY(l)
+	pushImage(l, img)
+	l.Pop(1)
+	l.SetGlobal("image", l.Get(-1))
+	l.Pop(1)
+	require.NoError(t, l.DoString(`
+		placements = {{placement_id="p", image=image, x=1, y=1, cols=2, rows=2}}
+	`))
+	raw := l.GetGlobal("placements")
+	placements, err := placedImagesFromLua(raw)
+	require.NoError(t, err)
+	retained, err := ttyapi.RetainPlacements(placements)
+	require.NoError(t, err)
+	ttyapi.ClosePlacements(retained)
+	require.Equal(t, ttyapi.PixelRect{Width: 4, Height: 4}, retained[0].Placement.Source)
+	for _, crop := range []string{"width=0,height=0", "width=0,height=1", "width=1,height=0"} {
+		require.NoError(t, l.DoString("placements[1].src = {x=0,y=0,"+crop+"}"))
+		_, err := placedImagesFromLua(raw)
+		require.ErrorIs(t, err, ttyapi.ErrImageInvalid, crop)
+	}
+	require.NoError(t, img.Close())
+	require.Zero(t, store.Used())
+}

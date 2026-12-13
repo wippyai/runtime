@@ -497,8 +497,10 @@ with `errors.UNAVAILABLE`.
 **options fields:** `content_type`, `cache_control`, `content_disposition`,
 `content_encoding`, `metadata` (table<string,string>), `headers`
 (table<string,string>, raw pass-through) — same semantics as
-`upload_object`. Preconditions (`if_match`) are not part of the multipart
-protocol.
+`upload_object`. Multipart creation returns `errors.INVALID` before
+dispatch when the caller requests a nonempty `if_match` or `if_none_match`,
+or sets `only_if_absent` to true. Empty ETags and `only_if_absent = false`
+allow an unconditional upload.
 
 **Returns:**
 - Success: `table` with `upload_id` (string) — identifies the upload for all
