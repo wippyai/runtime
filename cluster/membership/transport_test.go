@@ -129,25 +129,7 @@ func TestFixedTransportIsCancelable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cfg := automaticTransportConfig()
-	// Bind both protocols before selecting the fixed-port path. A TCP-chosen
-	// ephemeral port may be excluded for UDP on Windows.
-	var transport *memberlist.NetTransport
-	var err error
-	for range 32 {
-		var port int
-		port, err = freeLoopbackPort(t)
-		if err != nil {
-			continue
-		}
-		transport, err = memberlist.NewNetTransport(&memberlist.NetTransportConfig{
-			BindAddrs: []string{cfg.BindAddr}, BindPort: port,
-		})
-		if err == nil {
-			break
-		}
-	}
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = transport.Shutdown() })
+	transport := loopbackTransport(t)
 	bound := transport.GetAutoBindPort()
 	cfg.BindPort = bound
 	attempts := 0
@@ -165,22 +147,16 @@ func TestFixedTransportIsCancelable(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-// freeLoopbackPort reserves a port that is free for both UDP and TCP, the two
-// protocols memberlist binds. The UDP allocator goes first: it never hands out
-// a port from a range the platform excludes for UDP.
-func freeLoopbackPort(t *testing.T) (int, error) {
+// Keep both listeners bound from allocation through handoff. On Windows,
+// consecutive UDP ports can all fall in a range unavailable to TCP.
+func loopbackTransport(t *testing.T) *memberlist.NetTransport {
 	t.Helper()
-	var listenConfig net.ListenConfig
-	udp, err := listenConfig.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	port := udp.LocalAddr().(*net.UDPAddr).Port
-	tcp, err := listenConfig.Listen(t.Context(), "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		return 0, errors.Join(err, udp.Close())
-	}
-	return port, errors.Join(tcp.Close(), udp.Close())
+	transport, err := openAutomaticTransport(t.Context(), &memberlist.NetTransportConfig{
+		BindAddrs: []string{"127.0.0.1"},
+	}, memberlist.NewNetTransport)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = transport.Shutdown() })
+	return transport
 }
 
 func assertTransportPortReleased(t *testing.T, address string) {
