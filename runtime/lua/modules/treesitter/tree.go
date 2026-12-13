@@ -172,12 +172,6 @@ func treeCopy(l *lua.LState) int {
 		return 2
 	}
 
-	copied := tree.tree.Clone()
-	if copied == nil {
-		l.Push(lua.LNil)
-		return 1
-	}
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -186,6 +180,12 @@ func treeCopy(l *lua.LState) int {
 		l.Push(lua.LNil)
 		l.Push(err)
 		return 2
+	}
+
+	copied := tree.tree.Clone()
+	if copied == nil {
+		l.Push(lua.LNil)
+		return 1
 	}
 
 	pushTree(ctx, l, copied, tree.source)
@@ -206,12 +206,6 @@ func treeWalk(l *lua.LState) int {
 		return 2
 	}
 
-	cursor := tree.tree.Walk()
-	if cursor == nil {
-		l.Push(lua.LNil)
-		return 1
-	}
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -220,6 +214,12 @@ func treeWalk(l *lua.LState) int {
 		l.Push(lua.LNil)
 		l.Push(err)
 		return 2
+	}
+
+	cursor := tree.tree.Walk()
+	if cursor == nil {
+		l.Push(lua.LNil)
+		return 1
 	}
 
 	cw := NewCursor(ctx, cursor, &tree.source)

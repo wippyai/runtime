@@ -253,8 +253,6 @@ func cursorCopy(l *lua.LState) int {
 	if cursor == nil {
 		return 0
 	}
-	copied := cursor.cursor.Copy()
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -265,6 +263,7 @@ func cursorCopy(l *lua.LState) int {
 		return 2
 	}
 
+	copied := cursor.cursor.Copy()
 	pushCursor(l, newCursor(ctx, copied, cursor.source))
 	return 1
 }

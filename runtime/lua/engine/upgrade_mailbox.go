@@ -157,7 +157,7 @@ func (p *Process) retiredUpgradeMessage(qm queuedMessage) bool {
 	return framed || producer
 }
 
-// TransferUpgradeState moves only unread message envelopes. Subscriptions,
+// TransferUpgradeState carries link handling and unread message envelopes. Subscriptions,
 // handlers, tasks and producer frames belong to the old code incarnation.
 func (p *Process) TransferUpgradeState(replacement process.Process) error {
 	next, luaTarget := replacement.(*Process)
@@ -165,6 +165,9 @@ func (p *Process) TransferUpgradeState(replacement process.Process) error {
 		return fmt.Errorf("replacement must be a different process incarnation")
 	}
 	if luaTarget {
+		// Links follow the PID. A queued LINK_DOWN can be processed before
+		// the replacement runs its first instruction and sets its options.
+		next.SetTrapLinks(p.IsTrapLinks())
 		// The scheduler queue survives the swap. Even an empty mailbox can have
 		// old producer frames still in flight. Do not let a fresh/recycled VM's
 		// epoch and subscription ids accidentally match those old frames.

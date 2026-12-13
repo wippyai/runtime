@@ -275,8 +275,14 @@ func readerExtractAll(l *lua.LState) int {
 		if name == "" {
 			continue
 		}
-		if filterFn != nil && !runFilter(l, filterFn, e) {
-			continue
+		if filterFn != nil {
+			include, err := runFilter(l, filterFn, e)
+			if err != nil {
+				return internalError(l, err, "filter entry "+e.Name)
+			}
+			if !include {
+				continue
+			}
 		}
 		clean, ok := archiveSanitize(prefix + name)
 		if !ok {
@@ -444,15 +450,15 @@ func extractOptions(l *lua.LState, idx int) (prefix string, strip int, filter lu
 	return prefix, strip, filter
 }
 
-func runFilter(l *lua.LState, fn lua.LValue, e archiveapi.Entry) bool {
+func runFilter(l *lua.LState, fn lua.LValue, e archiveapi.Entry) (bool, error) {
 	l.Push(fn)
 	l.Push(entryTable(l, e))
 	if err := l.PCall(1, 1, nil); err != nil {
-		return false
+		return false, err
 	}
 	ret := l.Get(-1)
 	l.Pop(1)
-	return lua.LVAsBool(ret)
+	return lua.LVAsBool(ret), nil
 }
 
 func archiveSanitize(name string) (string, bool) {
