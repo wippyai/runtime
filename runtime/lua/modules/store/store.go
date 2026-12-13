@@ -322,7 +322,7 @@ func storeKeySet(l *lua.LState) int {
 	var ttl time.Duration
 	if l.GetTop() >= 4 && l.Get(4) != lua.LNil {
 		var valid bool
-		ttl, valid = ttlFromLua(l.Get(4))
+		ttl, valid = ttlFromLua(l.CheckNumber(4))
 		if !valid {
 			return invalidError(l, invalidTTL)
 		}
@@ -519,27 +519,28 @@ func parsePutOptions(l *lua.LState, idx int) (store.PutOptions, string) {
 const invalidTTL = "ttl must be zero or a positive duration in seconds representable at nanosecond precision"
 
 func ttlFromLua(v lua.LValue) (time.Duration, bool) {
-	seconds, ok := numberFromLua(v)
-	if !ok {
-		return 0, false
-	}
-	if seconds == 0 {
-		return 0, true
-	}
-	// Positive TTLs must never truncate to the no-expiry sentinel.
-	ns := seconds * float64(time.Second)
-	if !(ns >= 1 && ns < 0x1p63) {
-		return 0, false
-	}
-	return time.Duration(ns), true
-}
-
-func numberFromLua(v lua.LValue) (float64, bool) {
 	switch n := v.(type) {
-	case lua.LNumber:
-		return float64(n), true
 	case lua.LInteger:
-		return float64(n), true
+		if n < 0 || int64(n) > math.MaxInt64/int64(time.Second) {
+			return 0, false
+		}
+		return time.Duration(n) * time.Second, true
+	case lua.LNumber:
+		seconds := float64(n)
+		const limit = float64(1<<63) / float64(time.Second)
+		if !(seconds >= 0 && seconds < limit) {
+			return 0, false
+		}
+		ns := seconds * float64(time.Second)
+		if seconds != 0 && ns < 1 {
+			return 0, false
+		}
+		if ns < 1<<53 {
+			return time.Duration(ns), true
+		}
+		// At this magnitude scaling the whole float can round away nanoseconds.
+		whole, fraction := math.Modf(seconds)
+		return time.Duration(whole)*time.Second + time.Duration(fraction*float64(time.Second)), true
 	default:
 		return 0, false
 	}

@@ -671,6 +671,45 @@ func TestRichYieldErrorKinds(t *testing.T) {
 	}
 }
 
+func checkStoreTTL(t *testing.T, l *lua.LState, op string, v lua.LValue, want time.Duration) {
+	t.Helper()
+	l.SetTop(0)
+	ud := l.NewUserData()
+	ud.Value = NewStore(l.Context(), "app:cache", nil, newMemoryStore())
+	l.Push(ud)
+	l.Push(lua.LString("k"))
+	l.Push(lua.LTrue)
+	if op == "set" {
+		l.Push(v)
+	} else {
+		opts := l.NewTable()
+		opts.RawSetString("ttl", v)
+		l.Push(opts)
+	}
+	n := storeMethods[op](l)
+	if n == 2 {
+		e, ok := l.Get(-1).(*lua.Error)
+		if want >= 0 || !ok || e.Kind() != lua.Invalid || l.Get(-2) != lua.LNil {
+			t.Errorf("%s(%v) unexpected error %v", op, v, e)
+		}
+		return
+	}
+	var got time.Duration
+	switch y := l.Get(-1).(type) {
+	case *SetYield:
+		got = y.Entry.TTL
+		y.Release()
+	case *PutYield:
+		got = y.Opts.TTL
+		y.Release()
+	default:
+		t.Fatalf("unexpected result %v", l.Get(-1))
+	}
+	if want < 0 || got != want {
+		t.Errorf("%s(%v) dispatched with %v", op, v, got)
+	}
+}
+
 func TestStoreTTLBounds(t *testing.T) {
 	l := setupStateWithContext(nil)
 	defer l.Close()
@@ -678,46 +717,40 @@ func TestStoreTTLBounds(t *testing.T) {
 		v    lua.LValue
 		want time.Duration
 	}{
-		{lua.LString("1"), -1}, {lua.LNumber(-1), -1}, {lua.LNumber(math.NaN()), -1}, {lua.LNumber(math.Inf(1)), -1}, {lua.LNumber(1e12), -1}, {lua.LNumber(1e-12), -1},
-		{lua.LNil, 0}, {lua.LNumber(0), 0}, {lua.LNumber(0.25), 250 * time.Millisecond}, {lua.LInteger(3), 3 * time.Second},
+		{lua.LNumber(-1), -1},
+		{lua.LNumber(math.NaN()), -1},
+		{lua.LNumber(math.Inf(1)), -1},
+		{lua.LNumber(1e12), -1},
+		{lua.LNumber(1e-12), -1},
+		{lua.LNil, 0},
+		{lua.LNumber(0), 0},
+		{lua.LNumber(0.25), 250 * time.Millisecond},
+		{lua.LInteger(3), 3 * time.Second},
+		{lua.LNumber(9223372035), 9223372035 * time.Second},
+		{lua.LInteger(9223372035), 9223372035 * time.Second},
+		{lua.LNumber(9000000000.125), 9000000000*time.Second + 125*time.Millisecond},
+		// Last float below the exclusive duration limit, truncated to nanoseconds.
+		{lua.LNumber(math.Nextafter(0x1p63/1e9, 0)), 9223372036854774475},
+		{lua.LNumber(0x1p63 / 1e9), -1},
 	} {
-		for _, op := range []string{"set", "put"} {
-			l.SetTop(0)
-			ud := l.NewUserData()
-			ud.Value = NewStore(l.Context(), "app:cache", nil, newMemoryStore())
-			l.Push(ud)
-			l.Push(lua.LString("k"))
-			l.Push(lua.LTrue)
-			if op == "set" {
-				l.Push(tc.v)
-			} else {
-				opts := l.NewTable()
-				opts.RawSetString("ttl", tc.v)
-				l.Push(opts)
-			}
-			n := storeMethods[op](l)
-			if n == 2 {
-				e, ok := l.Get(-1).(*lua.Error)
-				if tc.want >= 0 || !ok || e.Kind() != lua.Invalid || l.Get(-2) != lua.LNil {
-					t.Errorf("%s(%v) unexpected error %v", op, tc.v, e)
-				}
-				continue
-			}
-			var got time.Duration
-			switch y := l.Get(-1).(type) {
-			case *SetYield:
-				got = y.Entry.TTL
-				y.Release()
-			case *PutYield:
-				got = y.Opts.TTL
-				y.Release()
-			default:
-				t.Fatalf("unexpected result %v", l.Get(-1))
-			}
-			if tc.want < 0 || got != tc.want {
-				t.Errorf("%s(%v) dispatched with %v", op, tc.v, got)
-			}
-		}
+		checkStoreTTL(t, l, "set", tc.v, tc.want)
+		checkStoreTTL(t, l, "put", tc.v, tc.want)
+	}
+}
+
+func TestStoreTTLNumericStringCompatibility(t *testing.T) {
+	l := setupStateWithContext(nil)
+	defer l.Close()
+	for _, tc := range []struct {
+		value lua.LString
+		want  time.Duration
+	}{
+		{"1", time.Second},
+		{"0.25", 250 * time.Millisecond},
+		{"1e2", 100 * time.Second},
+	} {
+		checkStoreTTL(t, l, "set", tc.value, tc.want)
+		checkStoreTTL(t, l, "put", tc.value, -1)
 	}
 }
 
