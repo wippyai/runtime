@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 	config "github.com/wippyai/runtime/api/service/cdc"
+	"github.com/wippyai/runtime/service/cdc/internal/sqlstream"
 )
 
 const (
@@ -51,30 +52,23 @@ type queuedChange struct {
 }
 
 func (s *Source) Subscribe(opts config.StreamOptions) config.Stream {
-	if err := opts.Validate(); err != nil {
-		return nil
+	stream, _ := s.subscribeLegacy(opts)
+	return stream
+}
+
+// The legacy Go entry points start snapshots independently of the caller's context.
+// They allow ordinary subscriptions during a restart, when sourceErr still
+// describes the previous generation.
+func (s *Source) subscribeLegacy(opts config.StreamOptions) (config.Stream, error) {
+	if err := sqlstream.Validate(opts); err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != sourceNew && s.state != sourceStarting && s.state != sourceRunning {
-		return nil
-	}
-	effectiveSnapshot := opts.Snapshot || s.snapshot
-	if effectiveSnapshot && s.state != sourceRunning {
-		return nil
-	}
-	opts.Snapshot = effectiveSnapshot
-	sub := s.newSubscription(opts)
-	if effectiveSnapshot {
-		s.startSnapshot(context.Background(), sub)
-	}
-	return sub
+	return s.subscribeLocked(context.Background(), opts)
 }
 
-// subscribe is the driver-facing subscription path. It holds the source
-// lifecycle lock while registering the child, so Stop/fault cannot transition
-// the source and close its current subscriptions between the state check and
-// registration.
+// subscribe admits a validated subscription from the driver adapter.
 func (s *Source) subscribe(ctx context.Context, opts config.StreamOptions) (config.Stream, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -85,8 +79,16 @@ func (s *Source) subscribe(ctx context.Context, opts config.StreamOptions) (conf
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if (s.state != sourceNew && s.state != sourceStarting && s.state != sourceRunning) ||
-		s.permanentlyClosed || s.sourceErr != nil {
+	if s.sourceErr != nil {
+		return nil, config.ErrSourceNotReady
+	}
+	return s.subscribeLocked(ctx, opts)
+}
+
+// The caller holds s.mu so the state check and child registration are atomic
+// with Stop and fault handling.
+func (s *Source) subscribeLocked(ctx context.Context, opts config.StreamOptions) (config.Stream, error) {
+	if (s.state != sourceNew && s.state != sourceStarting && s.state != sourceRunning) || s.permanentlyClosed {
 		return nil, config.ErrSourceNotReady
 	}
 	effectiveSnapshot := opts.Snapshot || s.snapshot

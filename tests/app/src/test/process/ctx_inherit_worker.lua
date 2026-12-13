@@ -45,9 +45,9 @@ local function main()
 		error("expected EXIT event, got " .. tostring(event.kind))
 	end
 
-	if event.error then
+	if event.result.error then
 	-- Grandchild failed - propagate the error
-		error("grandchild failed: " .. tostring(event.error))
+		error("grandchild failed: " .. tostring(event.result.error))
 	end
 
 	return true
