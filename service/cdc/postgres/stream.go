@@ -52,27 +52,19 @@ type queuedChange struct {
 }
 
 func (s *Source) Subscribe(opts config.StreamOptions) config.Stream {
-	if err := sqlstream.Validate(opts); err != nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state != sourceNew && s.state != sourceStarting && s.state != sourceRunning {
-		return nil
-	}
-	effectiveSnapshot := opts.Snapshot || s.snapshot
-	if effectiveSnapshot && s.state != sourceRunning {
-		return nil
-	}
-	opts.Snapshot = effectiveSnapshot
-	sub := s.newSubscription(opts)
-	if effectiveSnapshot {
-		s.startSnapshot(context.Background(), sub)
-	}
-	return sub
+	stream, _ := s.subscribeLegacy(opts)
+	return stream
 }
 
-// subscribe is the driver-facing subscription path. It holds the source
+// The legacy Go entry points start snapshots independently of the caller's context.
+func (s *Source) subscribeLegacy(opts config.StreamOptions) (config.Stream, error) {
+	if err := sqlstream.Validate(opts); err != nil {
+		return nil, err
+	}
+	return s.subscribe(context.Background(), opts)
+}
+
+// subscribe admits a validated subscription. It holds the source
 // lifecycle lock while registering the child, so Stop/fault cannot transition
 // the source and close its current subscriptions between the state check and
 // registration.
