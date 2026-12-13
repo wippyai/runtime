@@ -748,6 +748,16 @@ func TestStoreTTLNumericStringCompatibility(t *testing.T) {
 		{"1", time.Second},
 		{"0.25", 250 * time.Millisecond},
 		{"1e2", 100 * time.Second},
+		{" \v+0X1.Ap+1\r\n", 3250 * time.Millisecond},
+		{"0x0.8", 500 * time.Millisecond},
+		{"0", 0},
+		{" 0X0.00 ", 0},
+		{" -.0e-400 ", 0},
+		{"0x0p-2000", 0},
+		{"0x10000000000000000", 0}, // Lua hexadecimal integers wrap modulo 2^64.
+		{"1e-400", -1},
+		{"-1e-400", -1},
+		{" 0X.EP-2000 ", -1},
 	} {
 		checkStoreTTL(t, l, "set", tc.value, tc.want)
 		checkStoreTTL(t, l, "put", tc.value, -1)

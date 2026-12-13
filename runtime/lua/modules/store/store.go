@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/numparse"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/resource"
@@ -321,8 +323,12 @@ func storeKeySet(l *lua.LState) int {
 
 	var ttl time.Duration
 	if l.GetTop() >= 4 && l.Get(4) != lua.LNil {
+		seconds := l.CheckNumber(4)
+		if seconds == 0 && underflowedTTLString(l.Get(4)) {
+			return invalidError(l, invalidTTL)
+		}
 		var valid bool
-		ttl, valid = ttlFromLua(l.CheckNumber(4))
+		ttl, valid = ttlFromLua(seconds)
 		if !valid {
 			return invalidError(l, invalidTTL)
 		}
@@ -517,6 +523,28 @@ func parsePutOptions(l *lua.LState, idx int) (store.PutOptions, string) {
 }
 
 const invalidTTL = "ttl must be zero or a positive duration in seconds representable at nanosecond precision"
+
+// underflowedTTLString distinguishes a nonzero numeral from an explicit zero
+// after CheckNumber has accepted it and rounded its value to zero.
+func underflowedTTLString(v lua.LValue) bool {
+	literal, ok := v.(lua.LString)
+	if !ok {
+		return false
+	}
+	if _, ok := numparse.ParseIntegerLiteral(string(literal)); ok {
+		return false // Includes hexadecimal integers that wrap to zero in Lua.
+	}
+	mantissa := strings.TrimLeft(string(literal), " \t\n\v\f\r+-")
+	exponent := "eE"
+	if strings.HasPrefix(mantissa, "0x") || strings.HasPrefix(mantissa, "0X") {
+		mantissa = mantissa[2:]
+		exponent = "pP"
+	}
+	if i := strings.IndexAny(mantissa, exponent); i >= 0 {
+		mantissa = mantissa[:i]
+	}
+	return strings.Trim(mantissa, "0. \t\n\v\f\r") != ""
+}
 
 func ttlFromLua(v lua.LValue) (time.Duration, bool) {
 	switch n := v.(type) {
