@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	apierror "github.com/wippyai/runtime/api/error"
-	queueapi "github.com/wippyai/runtime/api/queue"
 	sqsapi "github.com/wippyai/runtime/api/service/aws/sqs"
 )
 
@@ -64,8 +63,7 @@ func TestValidateFIFOPublish_AcceptsGroupID(t *testing.T) {
 // doesn't reject the attributes as inconsistent with the queue name.
 func TestBuildQueueAttributes_FIFOSetsFifoQueueFlag(t *testing.T) {
 	d := &Driver{cfg: mustSQSCfg()}
-	attrs, err := d.buildQueueAttributes("orders.fifo", &queueapi.Config{})
-	assert.NoError(t, err)
+	attrs := d.buildQueueAttributes("orders.fifo", 0)
 	if assert.NotNil(t, attrs, "FIFO queue must produce attrs") {
 		assert.Equal(t, "true", attrs["FifoQueue"])
 	}
@@ -73,8 +71,7 @@ func TestBuildQueueAttributes_FIFOSetsFifoQueueFlag(t *testing.T) {
 
 func TestBuildQueueAttributes_StandardQueueOmitsFifoFlag(t *testing.T) {
 	d := &Driver{cfg: mustSQSCfg()}
-	attrs, err := d.buildQueueAttributes("orders", &queueapi.Config{})
-	assert.NoError(t, err)
+	attrs := d.buildQueueAttributes("orders", 0)
 	if attrs != nil {
 		_, present := attrs["FifoQueue"]
 		assert.False(t, present, "non-FIFO queue must not declare FifoQueue")

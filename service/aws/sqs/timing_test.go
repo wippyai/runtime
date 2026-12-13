@@ -6,6 +6,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -24,6 +26,24 @@ func TestInvalidVisibilityCannotReplaceCachedConfig(t *testing.T) {
 		require.ErrorContains(t, d.DeclareQueue(t.Context(), id, cfg), optionQueueDefaultVisibilityTimeout)
 		require.Same(t, old, d.queues[id].cfg)
 	}
+}
+
+func TestDeclareQueueSetsVisibilityOnBroker(t *testing.T) {
+	driver := setupDriver(t)
+	id := registry.NewID("app", "visibility-"+uuid.NewString())
+	cfg := &queueapi.Config{DriverOptions: attrs.Bag{"sqs": attrs.Bag{
+		optionQueueDefaultVisibilityTimeout: 120,
+		optionVisibilityTimeout:             45,
+	}}}
+	require.NoError(t, driver.DeclareQueue(t.Context(), id, cfg))
+
+	url := aws.String(driver.queues[id].url)
+	got, err := driver.client.GetQueueAttributes(t.Context(), &awssqs.GetQueueAttributesInput{
+		QueueUrl:       url,
+		AttributeNames: []types.QueueAttributeName{types.QueueAttributeNameVisibilityTimeout},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "120", got.Attributes[string(types.QueueAttributeNameVisibilityTimeout)])
 }
 
 func TestPublishDelayBounds(t *testing.T) {

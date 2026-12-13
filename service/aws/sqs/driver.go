@@ -573,19 +573,19 @@ func (d *Driver) Attach(ctx context.Context, queueID registry.ID, opts *queueapi
 	return cancel, nil
 }
 
+func queueVisibilityTimeout(cfg *queueapi.Config) (int32, error) {
+	return seconds(cfg.DriverBag("sqs"), optionQueueDefaultVisibilityTimeout, 43200)
+}
+
 // buildQueueAttributes constructs SQS queue attributes from the driver config
 // and per-queue options. Returns nil when no attributes need to be set.
-func (d *Driver) buildQueueAttributes(name string, cfg *queueapi.Config) (map[string]string, error) {
+func (d *Driver) buildQueueAttributes(name string, visTimeout int32) map[string]string {
 	hasRetention := d.cfg.MessageRetentionPeriod > 0
 	hasDelay := d.cfg.DefaultDelaySeconds > 0
-	visTimeout, err := seconds(cfg.DriverBag("sqs"), optionQueueDefaultVisibilityTimeout, 43200)
-	if err != nil {
-		return nil, err
-	}
 	fifo := isFIFOName(name)
 
 	if !hasRetention && !hasDelay && visTimeout <= 0 && !fifo {
-		return nil, nil
+		return nil
 	}
 
 	out := make(map[string]string)
@@ -602,7 +602,7 @@ func (d *Driver) buildQueueAttributes(name string, cfg *queueapi.Config) (map[st
 		out[string(types.QueueAttributeNameFifoQueue)] = "true"
 	}
 
-	return out, nil
+	return out
 }
 
 func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *queueapi.Config) error {
@@ -610,8 +610,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		return err
 	}
 
-	name := queueName(queueID, cfg)
-	queueAttrs, err := d.buildQueueAttributes(name, cfg)
+	visTimeout, err := queueVisibilityTimeout(cfg)
 	if err != nil {
 		return err
 	}
@@ -631,6 +630,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		return queuesvc.ErrDriverNotStarted
 	}
 
+	name := queueName(queueID, cfg)
 	getResult, err := d.client.GetQueueUrl(ctx, &awssqs.GetQueueUrlInput{
 		QueueName: aws.String(name),
 	})
@@ -655,7 +655,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 
 	createInput := &awssqs.CreateQueueInput{
 		QueueName:  aws.String(name),
-		Attributes: queueAttrs,
+		Attributes: d.buildQueueAttributes(name, visTimeout),
 	}
 
 	createResult, err := d.client.CreateQueue(ctx, createInput)
