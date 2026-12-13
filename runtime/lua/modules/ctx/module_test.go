@@ -356,7 +356,9 @@ func TestContextAccessTypes(t *testing.T) {
  if err then ctx.get(err) end`, false},
 		{`local v, err = ctx.get(false)`, true},
 		{`local values = ctx.all()
- local required: {[string]: any} = values`, true},
+ local required: {[string]: any} = values`, false},
+		{`local values = ctx.all()
+ local invalid: string = values`, true},
 		{`local v, err = ctx.get({})`, true},
 		{`local values, err = ctx.all()
  if err then return end

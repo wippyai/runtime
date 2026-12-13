@@ -3,8 +3,6 @@
 package ctx
 
 import (
-	"github.com/wippyai/go-lua/types/contract"
-	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 )
@@ -14,11 +12,12 @@ func ModuleTypes() *io.Manifest {
 	m := io.NewManifest("ctx")
 
 	key := typ.NewUnion(typ.String, typ.Number, typ.LuaError)
+	// A running Lua entry has an execution context even when it has no values.
+	// Keep direct map reads valid while describing errors for detached states.
 	values := typ.NewMap(typ.String, typ.Any)
 	moduleType := typ.NewInterface("ctx", []typ.Method{
 		{Name: "get", Type: typ.Func().Param("key", key).Returns(typ.Any, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "all", Type: typ.Func().Returns(typ.NewOptional(values), typ.NewOptional(typ.LuaError)).
-			Spec(contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()},
+		{Name: "all", Type: typ.Func().Returns(values, typ.NewOptional(typ.LuaError)).Build()},
 	})
 
 	m.SetExport(moduleType)
