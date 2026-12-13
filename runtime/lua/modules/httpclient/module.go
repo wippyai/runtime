@@ -547,6 +547,7 @@ func requestBatch(l *lua.LState) int {
 
 	var parseErr string
 	parseErrKind := lua.Invalid
+requests:
 	for i := 1; i <= n; i++ {
 		value := requestsTable.RawGetInt(i)
 		if value.Type() != lua.LTTable {
@@ -613,7 +614,7 @@ func requestBatch(l *lua.LState) int {
 			for _, file := range opts.files {
 				if file.reader != nil {
 					parseErr = "file reader not supported in batch requests: use content"
-					return
+					break requests
 				}
 			}
 			// Streaming not supported in batch
