@@ -99,7 +99,8 @@ func TestWalkMemberLifetime(t *testing.T) {
 }
 
 type singleMemberWalker struct {
-	first io.Reader
+	first  io.Reader
+	closed bool
 }
 
 func (w *singleMemberWalker) Next() (archiveapi.Entry, io.Reader, error) {
@@ -111,7 +112,7 @@ func (w *singleMemberWalker) Next() (archiveapi.Entry, io.Reader, error) {
 	return archiveapi.Entry{Name: "a"}, r, nil
 }
 
-func (*singleMemberWalker) Close() error { return nil }
+func (w *singleMemberWalker) Close() error { w.closed = true; return nil }
 
 type gatedMemberReader struct {
 	entered chan struct{}
@@ -145,12 +146,14 @@ func TestWalkAdvanceWaitsForMemberRead(t *testing.T) {
 		_, _, _, err := walker.next(table)
 		advanced <- err
 	}()
-	// Retirement releases the table slot before waiting on the codec read.
-	require.Eventually(t, func() bool {
-		_, ok := table.Get(resource.Handle(id))
-		return !ok
-	}, 5*time.Second, time.Millisecond)
-	require.Empty(t, advanced, "advanced while a member read was in flight")
+	// The stream handle can be removed while a cached reader is still
+	// active. The cursor must finish that read before changing members.
+	require.NoError(t, streamsys.Close(table, id))
+	select {
+	case <-advanced:
+		t.Fatal("advanced while a member read was in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
 	unblock()
 	require.NoError(t, <-read)
 	require.ErrorIs(t, <-advanced, io.EOF)
@@ -169,4 +172,83 @@ func TestWalkStoreCleanupRetiresBorrowedMember(t *testing.T) {
 	n, err := member.Read(buf[:])
 	require.Zero(t, n)
 	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestWalkStoreShutdownUnblocksMemberRead(t *testing.T) {
+	store := resource.NewStore()
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	// The resource table owns the pipe. Store cleanup callbacks run before
+	// resetting the table, which closes the pipe and wakes the reader.
+	streamsys.Insert(store.Table(), r)
+	codec := &singleMemberWalker{first: r}
+	walker := &luaWalker{w: codec}
+	store.AddCleanup(func() error { return walker.close(true) })
+	_, member, _, err := walker.next(store.Table())
+	require.NoError(t, err)
+	read := make(chan error, 1)
+	go func() { var b [1]byte; _, err := member.Read(b[:]); read <- err }()
+	require.Eventually(t, func() bool {
+		walker.mu.Lock()
+		defer walker.mu.Unlock()
+		return walker.active
+	}, time.Second, time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- store.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(1 * time.Second):
+		w.Close()
+		<-closed
+		t.Fatal("store cleanup waited for the pipe that its own table must close")
+	}
+	require.Error(t, <-read)
+	require.True(t, codec.closed)
+}
+
+type gatedWalker struct {
+	entered chan struct{}
+	resume  chan struct{}
+	closed  bool
+}
+
+func (w *gatedWalker) Next() (archiveapi.Entry, io.Reader, error) {
+	close(w.entered)
+	<-w.resume
+	return archiveapi.Entry{Name: "late"}, strings.NewReader("late"), nil
+}
+
+func (w *gatedWalker) Close() error {
+	w.closed = true
+	return nil
+}
+
+func TestWalkShutdownDuringAdvance(t *testing.T) {
+	store := resource.NewStore()
+	table := store.Table()
+	codec := &gatedWalker{entered: make(chan struct{}), resume: make(chan struct{})}
+	walker := &luaWalker{w: codec}
+	store.AddCleanup(func() error { return walker.close(true) })
+	advanced := make(chan error, 1)
+	go func() {
+		_, _, _, err := walker.next(table)
+		advanced <- err
+	}()
+	<-codec.entered
+	// A completed next must never insert into a table after store shutdown.
+	done := make(chan error, 1)
+	go func() { done <- store.Close() }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		close(codec.resume)
+		<-done
+		t.Fatal("store shutdown waited for a pending advance")
+	}
+	close(codec.resume)
+	require.ErrorIs(t, <-advanced, io.ErrClosedPipe)
+	require.True(t, codec.closed)
 }

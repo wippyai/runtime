@@ -29,7 +29,9 @@ type luaWalker struct {
 	memberTable   *resource.Table
 	opts          archiveapi.Options
 	lastStreamID  uint64
-	mu            sync.Mutex
+	mu            sync.Mutex // protects cursor and member state
+	ioMu          sync.Mutex // serializes reads, advances and explicit close
+	active        bool
 	closed        bool
 }
 
@@ -44,23 +46,39 @@ func newLuaWalker(ctx context.Context, w archiveapi.Walker, o archiveapi.Options
 // walkMember wraps a codec reader that is valid only at one walker position.
 type walkMember struct {
 	reader io.Reader
-	mu     sync.Mutex
-	closed atomic.Bool
+	walker atomic.Pointer[luaWalker]
 }
 
 func (m *walkMember) Read(p []byte) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.reader == nil || m.closed.Load() {
+	lw := m.walker.Load()
+	if lw == nil {
 		return 0, io.ErrClosedPipe
 	}
-	return m.reader.Read(p)
+	lw.ioMu.Lock()
+	defer lw.ioMu.Unlock()
+	lw.mu.Lock()
+	if m.walker.Load() != lw {
+		lw.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	r := m.reader
+	lw.active = true
+	lw.mu.Unlock()
+
+	n, err := r.Read(p)
+	lw.mu.Lock()
+	closeErr := lw.finishIO()
+	lw.mu.Unlock()
+	if err == nil {
+		err = closeErr
+	}
+	return n, err
 }
 
 func (m *walkMember) Close() error {
 	// Resource removal calls Close under the table lock. In-flight reads
 	// may use that table, so wait for them only when moving the cursor.
-	m.closed.Store(true)
+	m.walker.Store(nil)
 	return nil
 }
 
@@ -70,39 +88,49 @@ func (lw *luaWalker) retireMember(storeClosing bool) error {
 	if lw.member == nil {
 		return nil
 	}
-	if lw.memberTable != nil {
+	if lw.memberTable != nil && !storeClosing {
 		h := resource.Handle(lw.lastStreamID)
-		if _, removed := lw.memberTable.Remove(h); !removed && !storeClosing {
+		if _, removed := lw.memberTable.Remove(h); !removed {
 			// A member closed explicitly has already gone. A live borrow
 			// prevents removal and the caller can retry after returning it.
 			if _, live := lw.memberTable.GetTyped(h, streamsys.TypeStream); live {
 				return errors.New("archive member stream is borrowed")
 			}
 		}
-		lw.memberTable = nil
-		lw.lastStreamID = 0
 	}
-	lw.member.mu.Lock()
+	lw.memberTable = nil
+	lw.lastStreamID = 0
+	lw.member.walker.Store(nil)
 	lw.member.reader = nil
-	lw.member.mu.Unlock()
 	lw.member = nil
 	return nil
 }
 
 func (lw *luaWalker) next(table *resource.Table) (archiveapi.Entry, *walkMember, uint64, error) {
+	lw.ioMu.Lock()
+	defer lw.ioMu.Unlock()
 	lw.mu.Lock()
-	defer lw.mu.Unlock()
 	if lw.closed {
+		lw.mu.Unlock()
 		return archiveapi.Entry{}, nil, 0, io.ErrClosedPipe
 	}
 	if err := lw.retireMember(false); err != nil {
+		lw.mu.Unlock()
 		return archiveapi.Entry{}, nil, 0, err
 	}
+	lw.active = true
+	lw.mu.Unlock()
 	e, r, err := lw.w.Next()
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	if closeErr := lw.finishIO(); lw.closed {
+		return archiveapi.Entry{}, nil, 0, errors.Join(io.ErrClosedPipe, closeErr)
+	}
 	if err != nil || e.IsDir {
 		return e, nil, 0, err
 	}
 	lw.member = &walkMember{reader: r}
+	lw.member.walker.Store(lw)
 	if table != nil {
 		lw.lastStreamID = streamsys.InsertVersionedWithSize(table, lw.member, e.Size)
 		if lw.lastStreamID == 0 {
@@ -114,7 +142,27 @@ func (lw *luaWalker) next(table *resource.Table) (archiveapi.Entry, *walkMember,
 	return e, lw.member, lw.lastStreamID, nil
 }
 
+// finishIO runs under mu. Store shutdown may need to drop the input stream
+// to wake this operation before it can safely close the archive codec.
+func (lw *luaWalker) finishIO() error {
+	lw.active = false
+	if lw.closed {
+		return lw.closeCodec()
+	}
+	return nil
+}
+
+func (lw *luaWalker) closeCodec() error {
+	w := lw.w
+	lw.w = nil
+	return w.Close()
+}
+
 func (lw *luaWalker) close(storeClosing bool) error {
+	if !storeClosing {
+		lw.ioMu.Lock()
+		defer lw.ioMu.Unlock()
+	}
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	if lw.closed {
@@ -124,7 +172,10 @@ func (lw *luaWalker) close(storeClosing bool) error {
 		return err
 	}
 	lw.closed = true
-	return lw.w.Close()
+	if lw.active {
+		return nil
+	}
+	return lw.closeCodec()
 }
 
 // streamReader pulls an io.Reader out of a Lua source value (a stream.Stream,
