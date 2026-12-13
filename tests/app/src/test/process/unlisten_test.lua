@@ -45,8 +45,8 @@ local function main()
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event")
 
 	-- Check worker didn't fail
-	if event.error then
-		return false, "worker failed: " .. tostring(event.error)
+	if event.result.error then
+		return false, "worker failed: " .. tostring(event.result.error)
 	end
 
 	return true
