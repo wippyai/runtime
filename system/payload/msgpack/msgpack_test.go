@@ -347,3 +347,18 @@ func TestRejectTrailingMsgPackBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodedMapOwnsItsKeysAndBinaryValues(t *testing.T) {
+	// {"key": bin8("abc")}
+	data := []byte{0x81, 0xa3, 'k', 'e', 'y', 0xc4, 3, 'a', 'b', 'c'}
+	result, err := (&FromMsgPack{}).Transcode(payload.NewPayload(data, payload.MsgPack))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data)
+	fields := result.Data().(map[string]any)
+	body, ok := fields["key"].([]byte)
+	if !ok || string(body) != "abc" {
+		t.Fatalf("decoded map changed after input reuse: %v", fields)
+	}
+}

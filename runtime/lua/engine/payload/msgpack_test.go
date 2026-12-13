@@ -374,3 +374,17 @@ func TestRejectTrailingMsgPackBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodedLuaTableOwnsItsKeysAndBinaryValues(t *testing.T) {
+	// {"key": bin8("abc")}
+	data := []byte{0x81, 0xa3, 'k', 'e', 'y', 0xc4, 3, 'a', 'b', 'c'}
+	result, err := (&MsgPackToLua{}).Transcode(payload.NewPayload(data, payload.MsgPack))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data)
+	table := result.Data().(*lua.LTable)
+	if got := table.RawGetString("key"); got != lua.LString("abc") {
+		t.Fatalf("decoded field changed after input reuse: %v", got)
+	}
+}

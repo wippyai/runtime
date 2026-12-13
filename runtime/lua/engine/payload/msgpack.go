@@ -23,11 +23,6 @@ var (
 			return new(bytes.Buffer)
 		},
 	}
-	msgpackReaderPool = sync.Pool{
-		New: func() any {
-			return new(bytes.Reader)
-		},
-	}
 )
 
 func getMsgpackHandle() *codec.MsgpackHandle {
@@ -93,12 +88,8 @@ func (t *MsgPackToLua) Transcode(p payload.Payload) (payload.Payload, error) {
 		return nil, runtimelua.NewInvalidTypeError("MsgPack=>Lua expects []byte, got " + msgpackTypeName(p.Data()))
 	}
 
-	reader := msgpackReaderPool.Get().(*bytes.Reader)
-	reader.Reset(data)
-	defer msgpackReaderPool.Put(reader)
-
 	var goValue any
-	decoder := codec.NewDecoder(reader, getMsgpackHandle())
+	decoder := codec.NewDecoderBytes(data, getMsgpackHandle())
 	if err := decoder.Decode(&goValue); err != nil {
 		return nil, runtimelua.NewTranscodeError("failed to decode MsgPack", err)
 	}
