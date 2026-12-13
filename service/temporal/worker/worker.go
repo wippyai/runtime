@@ -5,12 +5,14 @@ package worker
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/google/uuid"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/function"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
@@ -136,9 +138,18 @@ func (w *Worker) Start(ctx context.Context) (<-chan any, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.runtimeState.Load() != nil {
+	// Direct builders bypass manager validation. The SDK defaults omitted
+	// counts, but panics on a single workflow task slot or poller.
+	switch {
+	case w.runtimeState.Load() != nil:
 		statusCh <- supervisor.StatusFailed
 		return statusCh, fmt.Errorf("worker is already started")
+	case w.config.WorkerOptions.MaxConcurrentWorkflowTaskExecutionSize == 1:
+		statusCh <- supervisor.StatusFailed
+		return statusCh, api.ErrMaxConcurrentWorkflowInvalid
+	case w.config.WorkerOptions.MaxConcurrentWorkflowTaskPollers == 1:
+		statusCh <- supervisor.StatusFailed
+		return statusCh, api.ErrMaxConcurrentWorkflowTaskPollersInvalid
 	}
 
 	// Acquire client resource
@@ -179,6 +190,12 @@ func (w *Worker) Start(ctx context.Context) (<-chan any, error) {
 
 	// Apply task queue prefix from client
 	taskQueue := temporalRes.GetTaskQueueName(w.config.TaskQueue)
+	// Only the effective name is subject to the SDK's reserved prefix.
+	if strings.HasPrefix(taskQueue, "__temporal_") {
+		clientRes.Release()
+		statusCh <- supervisor.StatusFailed
+		return statusCh, apierror.New(apierror.Invalid, "task queue cannot begin with the reserved prefix __temporal_").WithRetryable(apierror.False)
+	}
 	if temporalRes.TQPrefix != "" {
 		w.log.Debug("applied task queue prefix",
 			zap.String("original", w.config.TaskQueue),
