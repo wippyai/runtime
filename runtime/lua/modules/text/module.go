@@ -3,6 +3,7 @@
 package text
 
 import (
+	"fmt"
 	"regexp"
 	"time"
 
@@ -778,39 +779,46 @@ func splitterSplitBatch(l *lua.LState) int {
 	}
 	pagesTable := l.CheckTable(2)
 
-	var allChunks []lua.LValue
-
-	pagesTable.ForEach(func(_, val lua.LValue) {
-		pageTable, ok := val.(*lua.LTable)
+	var result *lua.LTable
+	count := pagesTable.Len()
+	if len(pagesTable.Dict) != 0 || len(pagesTable.Strdict) != 0 {
+		// Hash-backed pages can still form a sequence. Count all live keys
+		// so the indexed walk also detects extra fields and missing pages.
+		count = 0
+		pagesTable.ForEach(func(_, _ lua.LValue) { count++ })
+	}
+	for i := 1; i <= count; i++ {
+		invalid := func(reason string) int {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("split_batch page %d: %s", i, reason)).WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
+		page, ok := pagesTable.RawGetInt(i).(*lua.LTable)
 		if !ok {
-			return
+			return invalid("expected a page table in a dense array")
 		}
-
-		var content string
-		var metaTable *lua.LTable
-
-		pageTable.ForEach(func(key, v lua.LValue) {
-			switch key.String() {
-			case "content":
-				if str, ok := v.(lua.LString); ok {
-					content = string(str)
-				}
-			case "metadata":
-				if mt, ok := v.(*lua.LTable); ok {
-					metaTable = mt
-				}
-			}
-		})
-
+		content, ok := page.RawGetString("content").(lua.LString)
+		if !ok {
+			return invalid("expected string content")
+		}
+		metadata := page.RawGetString("metadata")
+		metaTable, ok := metadata.(*lua.LTable)
+		if metadata != lua.LNil && !ok {
+			return invalid("expected a metadata table")
+		}
 		if content == "" {
-			return
+			continue
 		}
-
-		chunks, err := wrapper.splitter.SplitText(content)
+		chunks, err := wrapper.splitter.SplitText(string(content))
 		if err != nil {
-			return
+			l.Push(lua.LNil)
+			l.Push(lua.WrapErrorWithLua(l, fmt.Errorf("split_batch page %d: %w", i, err), "split_batch").WithKind(lua.Internal).WithRetryable(false))
+			return 2
 		}
 
+		if result == nil && len(chunks) > 0 {
+			result = l.CreateTable(len(chunks), 0)
+		}
 		for _, chunkText := range chunks {
 			chunkTable := l.CreateTable(0, 2)
 			chunkTable.RawSetString("content", lua.LString(chunkText))
@@ -821,13 +829,12 @@ func splitterSplitBatch(l *lua.LState) int {
 				chunkTable.RawSetString("metadata", l.CreateTable(0, 0))
 			}
 
-			allChunks = append(allChunks, chunkTable)
+			result.Append(chunkTable)
 		}
-	})
+	}
 
-	result := l.CreateTable(len(allChunks), 0)
-	for i, chunk := range allChunks {
-		result.RawSetInt(i+1, chunk)
+	if result == nil {
+		result = l.CreateTable(0, 0)
 	}
 
 	l.Push(result)
