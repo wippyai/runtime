@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,8 @@ import (
 	typeio "github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 	ctxapi "github.com/wippyai/runtime/api/context"
+	"github.com/wippyai/runtime/api/payload"
+	"github.com/wippyai/runtime/api/pid"
 )
 
 func TestListenerValidatorsKeepDistinctConstraints(t *testing.T) {
@@ -22,18 +25,18 @@ func TestListenerValidatorsKeepDistinctConstraints(t *testing.T) {
 	require.True(t, low.Validate(state, lua.LNumber(5)))
 	require.False(t, high.Validate(state, lua.LNumber(5)))
 	subs := newTestSubscribeCtx()
-	first, _, err := subs.addWithContract("count", 1, &listenerContract{declared: true, expected: low})
+	first, _, err := subs.register("count", 1, nil, &listenerContract{declared: true, expected: low})
 	require.NoError(t, err)
-	_, _, err = subs.addWithContract("count", 1, &listenerContract{declared: true, expected: high})
+	_, _, err = subs.register("count", 1, nil, &listenerContract{declared: true, expected: high})
 	require.Error(t, err)
-	again, _, err := subs.addWithContract("count", 1, &listenerContract{declared: true, expected: low})
+	again, _, err := subs.register("count", 1, nil, &listenerContract{declared: true, expected: low})
 	require.NoError(t, err)
 	require.Same(t, first, again)
 }
 
 func TestHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
 	proc := &Process{subs: newTestSubscribeCtx()}
-	sub, _, err := proc.subs.addWithContract("count", 1, &listenerContract{declared: true, message: true})
+	sub, _, err := proc.subs.register("count", 1, nil, &listenerContract{declared: true, message: true})
 	require.NoError(t, err)
 	ch, err := proc.Subscribe("count", 8)
 	require.NoError(t, err)
@@ -41,16 +44,42 @@ func TestHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
 }
 
 func TestYieldedHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
-	proc := mustNewProcess(t, WithScript(`
+	var proc *Process
+	proc = mustNewProcess(t, WithScript(`
         local first = assert(declare_channel())
         local again, err = process.subscribe("count", 8)
         assert(again == first, tostring(err))
+        assert(attach(first, false) == first)
+        local replaced, conflict = attach(first, true)
+        assert(replaced == nil and conflict ~= nil, "native handler replaced listener")
+        assert(attach(first, false) == first)
+        verify_listener()
     `, "host_subscribe.lua"), WithModuleBinder(bindProcessModule), WithModuleBinder(func(l *lua.LState) error {
 		l.SetGlobal("declare_channel", l.NewFunction(func(l *lua.LState) int {
-			req := &SubscribeRequest{Topic: "count"}
+			req := &SubscribeRequest{Topic: "count", Handler: func(context.Context, *lua.LState, pid.PID, string, []payload.Payload) lua.LValue {
+				return lua.LString("original")
+			}}
 			req.SetListenerContract(nil, true)
 			l.Push(req)
 			return -1
+		}))
+		l.SetGlobal("attach", l.NewFunction(func(l *lua.LState) int {
+			req := &SubscribeRequest{Topic: "count", ExistingChannel: checkChannel(l, 1)}
+			if l.CheckBool(2) {
+				req.Handler = stringHandler
+				req.RetainOnUpgrade = true
+			}
+			l.Push(req)
+			return -1
+		}))
+		l.SetGlobal("verify_listener", l.NewFunction(func(l *lua.LState) int {
+			sub, ok := proc.subs.get("count")
+			require.True(t, ok)
+			require.False(t, sub.retainOnUpgrade)
+			handler, ok := proc.GetTopicHandler("count")
+			require.True(t, ok)
+			require.Equal(t, lua.LString("original"), handler(t.Context(), l, pid.PID{}, "count", nil))
+			return 0
 		}))
 		return nil
 	}))
@@ -58,7 +87,7 @@ func TestYieldedHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
 	defer ctxapi.ReleaseFrameContext(fc)
 	require.NoError(t, proc.Init(ctx, "", nil))
 	defer proc.Close()
-	require.NoError(t, runUntilDone(t, proc, 10))
+	require.NoError(t, runUntilDone(t, proc, 20))
 }
 
 func TestListenerValidatorsKeepModuleBindings(t *testing.T) {
@@ -89,12 +118,35 @@ func TestListenerValidatorsKeepModuleBindings(t *testing.T) {
 	require.True(t, numeric.Validate(state, data))
 	require.False(t, text.Validate(state, data))
 	subs := newTestSubscribeCtx()
-	_, _, err := subs.addWithContract("values", 1, &listenerContract{declared: true, expected: numeric})
+	_, _, err := subs.register("values", 1, nil, &listenerContract{declared: true, expected: numeric})
 	require.NoError(t, err)
-	reused, created, err := subs.addWithContract("values", 1, &listenerContract{declared: true, expected: equivalent})
+	reused, created, err := subs.register("values", 1, nil, &listenerContract{declared: true, expected: equivalent})
 	require.NoError(t, err)
 	require.False(t, created)
 	require.Same(t, numeric, reused.contract.expected)
-	_, _, err = subs.addWithContract("values", 1, &listenerContract{declared: true, expected: text})
+	_, _, err = subs.register("values", 1, nil, &listenerContract{declared: true, expected: text})
 	require.Error(t, err)
+}
+
+func TestSubscribeExistingRequiresChannel(t *testing.T) {
+	p := &Process{subs: newTestSubscribeCtx()}
+	require.Error(t, p.SubscribeExisting("missing", nil))
+	_, exists := p.subs.get("missing")
+	require.False(t, exists)
+}
+
+func TestListenerChannelCannotBeReboundToAnotherTopic(t *testing.T) {
+	p := &Process{subs: newTestSubscribeCtx()}
+	sub, _, err := p.subs.register("count", 1, nil, &listenerContract{declared: true})
+	require.NoError(t, err)
+	alias := *sub.channel
+	for _, ch := range []*Channel{sub.channel, &alias} {
+		require.Error(t, p.SubscribeExisting("other", ch))
+		_, exists := p.subs.get("other")
+		require.False(t, exists)
+	}
+	require.NoError(t, p.SubscribeExisting("count", sub.channel))
+	topic, err := p.subs.removeAndReturnTopic(sub.channel)
+	require.NoError(t, err)
+	require.Equal(t, "count", topic)
 }

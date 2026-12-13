@@ -193,7 +193,8 @@ func (p *Process) Subscribe(topic string, bufSize int) (*Channel, error) {
 // websocket, etc.). A full bounded buffer with no waiting receiver retains the
 // message in messageQueue and redelivers it in order on a later flush, so a
 // slow consumer receives every message losslessly.
-// Returns error if topic already has a different channel subscribed.
+// Returns an error if the topic already uses another channel or the channel
+// belongs to a Lua listener on a different topic.
 func (p *Process) SubscribeExisting(topic string, ch *Channel) error {
 	if p.subs == nil {
 		return runtimelua.ErrProcessContextNotAvailable
@@ -1136,18 +1137,11 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 		// Handle subscribe request
 		if req, ok := lastYield.(*SubscribeRequest); ok {
 			hadSubscriptions = true
-			var sub *subscription
-			var created bool
-			var err error
-			switch {
-			case req.ExistingChannel != nil:
-				sub, err = subs.addExisting(req.Topic, req.ExistingChannel)
-			case !req.contract.declared && req.Handler == nil:
-				// A native caller can retrieve a channel without changing its delivery contract.
-				sub, err = subs.add(req.Topic, req.BufSize)
-			default:
-				sub, created, err = subs.addWithContract(req.Topic, req.BufSize, &req.contract)
+			var contract *listenerContract
+			if req.contract.declared || req.Handler != nil {
+				contract = &req.contract
 			}
+			sub, created, err := subs.register(req.Topic, req.BufSize, req.ExistingChannel, contract)
 			if err != nil {
 				var conflict apierror.Error
 				if req.contract.declared && errors.As(err, &conflict) && conflict.Kind() == apierror.AlreadyExists {

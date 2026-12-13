@@ -51,22 +51,40 @@ func (c listenerContract) matches(other listenerContract) bool {
 // The bufSize parameter is only used when creating a new subscription.
 // Subscription owns the channel - callers should not create channels.
 func (m *subscribeContext) add(topic string, bufSize int) (*subscription, error) {
-	sub, _, err := m.addWithContract(topic, bufSize, nil)
+	sub, _, err := m.register(topic, bufSize, nil, nil)
 	return sub, err
 }
 
-func (m *subscribeContext) addWithContract(topic string, bufSize int, contract *listenerContract) (*subscription, bool, error) {
+// addExisting attaches an externally owned channel without changing its handler.
+func (m *subscribeContext) addExisting(topic string, ch *Channel) (*subscription, error) {
+	if ch == nil {
+		return nil, luaapi.ErrChannelNotFound
+	}
+	sub, _, err := m.register(topic, 0, ch, nil)
+	return sub, err
+}
+
+// register checks channel identity and delivery semantics under the same lock.
+// A nil contract retrieves a subscription without replacing its handler.
+func (m *subscribeContext) register(topic string, bufSize int, ch *Channel, contract *listenerContract) (*subscription, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if existing, exists := m.byTopic[topic]; exists {
-		if contract != nil && !existing.contract.matches(*contract) {
+		if (ch != nil && existing.channel != ch) || (contract != nil && !existing.contract.matches(*contract)) {
 			return nil, false, runtimelua.NewTopicAlreadySubscribedError(topic)
 		}
 		return existing, false, nil
 	}
 
-	ch := NewChannel(bufSize)
+	if ch == nil {
+		ch = NewChannel(bufSize)
+		ch.listenerOwned = contract != nil && contract.declared
+	} else if ch.listenerOwned || (contract != nil && contract.declared) {
+		// A declared listener needs fresh queues. Native producers may
+		// share their own channels, but cannot alias a listener's queues.
+		return nil, false, runtimelua.NewTopicAlreadySubscribedError(topic)
+	}
 	sub := m.newSubscriptionLocked(topic, ch)
 	if contract != nil {
 		sub.contract = *contract
@@ -74,26 +92,6 @@ func (m *subscribeContext) addWithContract(topic string, bufSize int, contract *
 	m.byTopic[topic] = sub
 	m.byChannel[ch] = topic
 	return sub, true, nil
-}
-
-// addExisting registers an externally-owned channel for a topic.
-// Used by modules that manage their own channel lifecycle (websocket, timer, etc.).
-// Returns error if topic already has a different channel subscribed.
-func (m *subscribeContext) addExisting(topic string, ch *Channel) (*subscription, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if existing, exists := m.byTopic[topic]; exists {
-		if existing.channel != ch {
-			return nil, runtimelua.NewTopicAlreadySubscribedError(topic)
-		}
-		return existing, nil
-	}
-
-	sub := m.newSubscriptionLocked(topic, ch)
-	m.byTopic[topic] = sub
-	m.byChannel[ch] = topic
-	return sub, nil
 }
 
 func (m *subscribeContext) newSubscriptionLocked(topic string, ch *Channel) *subscription {

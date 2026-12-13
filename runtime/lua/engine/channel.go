@@ -131,6 +131,8 @@ type Channel struct {
 	recvq    *list.List
 	capacity int
 	closed   bool
+	// A copy shares the same queues, so it must preserve their ownership too.
+	listenerOwned bool
 }
 
 func NewChannel(capacity int) *Channel {
