@@ -66,7 +66,7 @@ local function main()
 	local executor3 = update3:run_with(db)
 	local result3, err5 = executor3:exec()
 	assert.is_nil(err5, "string where update should not error")
-	assert.eq(result3.rows_affected, 1, "should affect 1 row with value > 500")
+	assert.eq(result3.rows_affected, 2, "both rows set to 999 should match")
 
 	-- Test with NULL using sql.NULL
 	local update4 = sql.builder.update("builder_update_test")

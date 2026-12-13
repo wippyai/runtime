@@ -175,3 +175,57 @@ local owner, err = process.registry.lookup("service"`+selector+`)
 		require.Equal(t, selector == `, "LOCAL"`, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
 	}
 }
+
+func TestRegistryMutationsRejectInvalidScope(t *testing.T) {
+	for _, selector := range []string{`"EVENTUAL"`, "{}", "false", "-1", "4", "0.5", "1.5", "256", "0/0", "math.huge"} {
+		t.Run(selector, func(t *testing.T) {
+			l, _ := newLuaWithPIDAndRegistry(t, systemtopology.NewPIDRegistry())
+			require.NoError(t, l.DoString(fmt.Sprintf(`
+    local r = process.registry
+    assert(r.register("keep", nil, nil))
+    local scope = %s
+    local removed, removeErr = r.unregister("keep", scope)
+    local added, addErr = r.register("new", nil, scope)
+    assert(r.lookup("keep", r.LOCAL), "lost local binding")
+    assert(r.lookup("new", r.LOCAL) == nil, "unexpected local binding")
+    assert(removed == nil and removeErr:kind() == "Invalid")
+    assert(added == nil and addErr:kind() == "Invalid")
+    assert(r.unregister("keep", nil))
+   `, selector)))
+		})
+	}
+}
+
+func TestRegistryLocalClaimIdentity(t *testing.T) {
+	local := systemtopology.NewPIDRegistry()
+	l, self := newLuaWithPIDAndRegistry(t, local)
+	other := pid.PID{Host: "h1", UniqID: "p2"}
+	_, err := local.Register("taken", other)
+	require.NoError(t, err)
+	require.NoError(t, l.DoString(fmt.Sprintf(`
+    local r = process.registry
+    assert(r.register("mine"))
+    assert(r.register("mine", nil, r.LOCAL))
+    assert(r.lookup("mine", r.LOCAL) == %q)
+    local ok, err = r.register("taken")
+    assert(ok == nil and err:kind() == "AlreadyExists", tostring(err:kind()))
+    assert(r.lookup("taken", r.LOCAL) == %q)
+ `, self.String(), other.String())))
+}
+
+func TestRegistryGlobalClaimConflict(t *testing.T) {
+	l, _ := newLuaWithPIDAndRegistry(t, systemtopology.NewPIDRegistry())
+	global := newFakeScopedRegistry()
+	globalapi.WithRegistry(l.Context(), global)
+	other := pid.PID{Node: "node", Host: "app", UniqID: "other"}
+	_, err := global.Register(context.Background(), "taken", other)
+	require.NoError(t, err)
+	require.NoError(t, l.DoString(fmt.Sprintf(`
+   local r=process.registry
+   for _, scope in ipairs({r.CONSISTENT, r.STRONG}) do
+     local ok, err = r.register("taken",nil,scope)
+     assert(ok == nil and err:kind() == "AlreadyExists", tostring(err))
+     assert(r.lookup("taken",scope) == %q)
+   end
+ `, other.String())))
+}

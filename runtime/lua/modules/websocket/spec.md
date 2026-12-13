@@ -73,11 +73,11 @@ Establishes a WebSocket connection.
 | protocols | string[] | nil | WebSocket subprotocols |
 | dial_timeout | integer\|string | 0 | Milliseconds or Go duration ("5s") |
 | read_timeout | integer\|string | 0 | Milliseconds or Go duration ("5s") |
-| write_timeout | integer\|string | 0 | Milliseconds or Go duration ("5s") |
+| write_timeout | integer\|string | 0 | Per-send timeout in milliseconds or Go duration ("5s"). A shorter caller deadline still applies. |
 | compression | integer\|string | 0 | Mode: 0/"disabled", 1/"context_takeover", 2/"no_context_takeover" |
 | compression_threshold | integer | 0 | Minimum message size for compression (0-104857600 bytes) |
 | read_limit | integer | 0 | Maximum message size in bytes (0-134217728) |
-| channel_capacity | integer | 32 | Channel buffer size (1-10000) |
+| channel_capacity | integer | 16 | Service receive queue size (1-10000). The Lua channel has its own buffer. |
 
 **Returns:**
 - Success: `Client, nil` - Client userdata
@@ -108,8 +108,8 @@ Returned by `websocket.connect()`.
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | send | (data: string, type?: integer) | boolean, error? | Yields until sent. type: websocket.TEXT (1) or websocket.BINARY (2) |
-| channel | () | channel | First call yields to subscribe, subsequent calls return same channel |
-| receive | () | channel | Alias for channel() |
+| channel | () | channel?, error? | First call yields to subscribe, subsequent calls return same channel |
+| receive | () | channel?, error? | Alias for channel() |
 | ping | () | boolean, error? | Yields until ping sent |
 | close | (code?: integer, reason?: string) | - | Yields until close sent. code default 1000 |
 
@@ -179,10 +179,12 @@ Closes the WebSocket connection.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| code | integer | no | 1000 | Close code (1000-4999) |
-| reason | string | no | "" | Close reason |
+| code | integer | no | 1000 | 1000-1003, 1007-1014 or 3000-4999. NO_STATUS (1005) requests an empty close frame |
+| reason | string | no | "" | Valid UTF-8 up to 123 bytes. Must be empty with NO_STATUS |
 
-**Yields:** until close sent
+Invalid codes and malformed or oversized reasons return `nil, error` before dispatch. The owner still needs to close the client with valid arguments.
+
+A valid call yields while the runtime closes the connection. Success returns no values. Argument and registry errors return `nil, error`. The transport logs close-handshake errors at debug level.
 
 ```lua
 client:close(websocket.CLOSE_CODES.NORMAL, "done")

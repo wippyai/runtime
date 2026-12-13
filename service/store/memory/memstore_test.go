@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ctxapi "github.com/wippyai/runtime/api/context"
@@ -380,21 +381,18 @@ func TestMemoryStore_Stop(t *testing.T) {
 
 // TestMemoryStore_StopWithTimeout tests the Stop functionality with timeout
 func TestMemoryStore_StopWithTimeout(t *testing.T) {
-	ms := createTestStore(t)
-	ctx := ctxapi.NewRootContext()
+	synctest.Test(t, func(t *testing.T) {
+		ms := createTestStore(t)
+		ctx := ctxapi.NewRootContext()
+		_, err := ms.Start(ctx)
+		require.NoError(t, err)
 
-	// Start the service
-	_, err := ms.Start(ctx)
-	require.NoError(t, err)
-
-	// Create a short timeout context
-	timeoutCtx, cancel := context.WithTimeout(ctx, 1*time.Millisecond)
-	defer cancel()
-
-	// Stop should succeed despite the short timeout
-	// since there's no long-running operation in our test store
-	err = ms.Stop(timeoutCtx)
-	require.NoError(t, err)
+		// Give the cleanup loop a chance to park before requesting shutdown.
+		synctest.Wait()
+		deadline, cancel := context.WithTimeout(ctx, time.Millisecond)
+		defer cancel()
+		require.NoError(t, ms.Stop(deadline))
+	})
 }
 
 // TestMemoryStore_ConcurrentAccess tests concurrent access to the store

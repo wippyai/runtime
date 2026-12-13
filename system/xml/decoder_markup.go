@@ -169,6 +169,7 @@ func (d *Decoder) NextEvent() (*Event, error) {
 					return nil, err
 				}
 				d.cdata = true
+				d.runContent = true // Adjacent literal whitespace belongs to this text run.
 				continue
 			}
 			return nil, d.fail("syntax", "unsupported declaration", "")

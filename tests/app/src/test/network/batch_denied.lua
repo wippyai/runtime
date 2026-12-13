@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MPL-2.0
 
 -- http.request_batch is a separate code path from http.get/http.request; it
--- parses per-request options inside a ForEach loop. Verify the network.select
+-- parses options for each tuple. Verify the network.select
 -- gate fires there too: under a deny-network.select scope, a batch that
 -- contains any request with overlay_network must fail at parse time with a
 -- "not allowed" error before any request is dispatched.

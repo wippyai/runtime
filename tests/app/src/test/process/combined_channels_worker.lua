@@ -3,10 +3,12 @@
 -- Worker: Use inbox, events, and listen together
 local time = require("time")
 
-local function main()
+local function main(parent)
 	local inbox_ch = process.inbox()
 	local events_ch = process.events()
 	local custom_ch = process.listen("custom")
+
+	assert(process.send(parent, "ready", process.pid()))
 
 	local received = {
 		inbox = false,
@@ -14,8 +16,8 @@ local function main()
 		cancel = false,
 	}
 
-	-- Receive from all three channels until we get cancel
-	while not received.cancel do
+	-- The scheduler can deliver cancellation before either queued message.
+	while not (received.inbox and received.custom and received.cancel) do
 		local timeout = time.after("5s")
 		local result = channel.select {
 			inbox_ch:case_receive(),
@@ -29,9 +31,9 @@ local function main()
 		end
 
 		if result.channel == inbox_ch then
-			received.inbox = true
+			received.inbox = result.value:data()
 		elseif result.channel == custom_ch then
-			received.custom = true
+			received.custom = result.value
 		elseif result.channel == events_ch then
 			local event = result.value
 			if event.kind == process.event.CANCEL then

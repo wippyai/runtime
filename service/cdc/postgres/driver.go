@@ -13,6 +13,7 @@ import (
 	config "github.com/wippyai/runtime/api/service/cdc"
 	"github.com/wippyai/runtime/api/supervisor"
 	cdcservice "github.com/wippyai/runtime/service/cdc"
+	"github.com/wippyai/runtime/service/cdc/internal/sqlstream"
 	entryutil "github.com/wippyai/runtime/system/entry"
 	"go.uber.org/zap"
 )
@@ -99,13 +100,17 @@ func (s *sourceAdapter) Info() config.SourceInfo {
 	source.mu.Lock()
 	state := source.state
 	sourceErr := source.sourceErr
+	publication := source.activePublication
+	if publication == "" {
+		publication = source.publication
+	}
 	source.mu.Unlock()
 
 	info := config.SourceInfo{
 		Kind:        config.Postgres,
 		Name:        source.name,
 		Slot:        source.slot,
-		Publication: source.publication,
+		Publication: publication,
 		Tables:      append([]string(nil), source.tables...),
 		// Streaming is a legacy field describing the configured pgoutput
 		// protocol mode, not the current lifecycle state. State is exposed by
@@ -141,7 +146,7 @@ func (s *sourceAdapter) Subscribe(ctx context.Context, opts config.StreamOptions
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := opts.Validate(); err != nil {
+	if err := sqlstream.Validate(opts); err != nil {
 		return nil, err
 	}
 	if opts.After != "" {

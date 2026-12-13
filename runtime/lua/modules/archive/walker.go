@@ -206,8 +206,14 @@ func walkerExtractAll(l *lua.LState) int {
 		if name == "" {
 			continue
 		}
-		if filterFn != nil && !runFilter(l, filterFn, e) {
-			continue
+		if filterFn != nil {
+			include, err := runFilter(l, filterFn, e)
+			if err != nil {
+				return internalError(l, err, "filter entry "+e.Name)
+			}
+			if !include {
+				continue
+			}
 		}
 		clean, ok := sysarchiveSanitize(prefix + name)
 		if !ok {

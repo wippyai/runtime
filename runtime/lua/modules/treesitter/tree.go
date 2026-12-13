@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 
@@ -34,6 +35,7 @@ func pushLanguageUD(l *lua.LState, lang *treesitter.Language) {
 type TreeWrapper struct {
 	tree          *treesitter.Tree
 	cancelCleanup func()
+	rootSource    nodeSource
 	source        string
 	closed        bool
 }
@@ -45,15 +47,14 @@ func NewTree(ctx context.Context, tree *treesitter.Tree, source string) *TreeWra
 		source: source,
 	}
 
+	wrapper.rootSource = nodeSource{tree: wrapper, text: &wrapper.source}
+
 	// Register cleanup with resource store
 	store := resource.GetStore(ctx)
 	if store != nil {
 		wrapper.cancelCleanup = store.AddCleanup(func() error {
-			if wrapper.tree != nil && !wrapper.closed {
-				wrapper.tree.Close()
-				wrapper.tree = nil
-				wrapper.closed = true
-			}
+			wrapper.cancelCleanup = nil
+			wrapper.Close()
 			return nil
 		})
 	}
@@ -68,6 +69,7 @@ func (t *TreeWrapper) Close() {
 		return
 	}
 	t.closed = true
+	t.source = ""
 	if t.tree != nil {
 		t.tree.Close()
 		t.tree = nil
@@ -98,7 +100,7 @@ func treeRootNode(l *lua.LState) int {
 		return 1
 	}
 
-	pushNode(l, root, &tree.source)
+	pushNode(l, root, &tree.rootSource)
 	return 1
 }
 
@@ -131,7 +133,7 @@ func treeRootNodeWithOffset(l *lua.LState) int {
 		return 1
 	}
 
-	pushNode(l, root, &tree.source)
+	pushNode(l, root, &nodeSource{tree: tree, text: &tree.source, offset: uint(offsetBytes)})
 	return 1
 }
 
@@ -174,12 +176,6 @@ func treeCopy(l *lua.LState) int {
 		return 2
 	}
 
-	copied := tree.tree.Clone()
-	if copied == nil {
-		l.Push(lua.LNil)
-		return 1
-	}
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -188,6 +184,12 @@ func treeCopy(l *lua.LState) int {
 		l.Push(lua.LNil)
 		l.Push(err)
 		return 2
+	}
+
+	copied := tree.tree.Clone()
+	if copied == nil {
+		l.Push(lua.LNil)
+		return 1
 	}
 
 	pushTree(ctx, l, copied, tree.source)
@@ -208,12 +210,6 @@ func treeWalk(l *lua.LState) int {
 		return 2
 	}
 
-	cursor := tree.tree.Walk()
-	if cursor == nil {
-		l.Push(lua.LNil)
-		return 1
-	}
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -224,7 +220,13 @@ func treeWalk(l *lua.LState) int {
 		return 2
 	}
 
-	cw := NewCursor(ctx, cursor, &tree.source)
+	cursor := tree.tree.Walk()
+	if cursor == nil {
+		l.Push(lua.LNil)
+		return 1
+	}
+
+	cw := newCursor(ctx, cursor, &tree.rootSource)
 	if cw == nil {
 		l.Push(lua.LNil)
 		return 1
@@ -281,77 +283,36 @@ func treeEdit(l *lua.LState) int {
 		return 2
 	}
 
-	// Validate edit parameters
-	startByteVal, ok := toNumber(editTable.RawGetString("start_byte"))
-	if !ok {
-		return validationErr("start_byte must be a number")
+	// Native edit coordinates are unsigned 32-bit values. Validate before
+	// conversion so invalid input cannot silently move the edit.
+	edit := &treesitter.InputEdit{}
+	for _, field := range []struct {
+		dst  *uint
+		name string
+	}{
+		{&edit.StartByte, "start_byte"},
+		{&edit.OldEndByte, "old_end_byte"},
+		{&edit.NewEndByte, "new_end_byte"},
+		{&edit.StartPosition.Row, "start_row"},
+		{&edit.StartPosition.Column, "start_column"},
+		{&edit.OldEndPosition.Row, "old_end_row"},
+		{&edit.OldEndPosition.Column, "old_end_column"},
+		{&edit.NewEndPosition.Row, "new_end_row"},
+		{&edit.NewEndPosition.Column, "new_end_column"},
+	} {
+		n, ok := toNumber(editTable.RawGetString(field.name))
+		if !ok || n < 0 || n > math.MaxUint32 || math.Trunc(n) != n {
+			return validationErr(field.name + " must be an integer between 0 and 4294967295")
+		}
+		*field.dst = uint(n)
 	}
-	oldEndByteVal, ok := toNumber(editTable.RawGetString("old_end_byte"))
-	if !ok {
-		return validationErr("old_end_byte must be a number")
-	}
-	newEndByteVal, ok := toNumber(editTable.RawGetString("new_end_byte"))
-	if !ok {
-		return validationErr("new_end_byte must be a number")
-	}
-
-	// Basic validation of byte positions
-	if startByteVal < 0 || oldEndByteVal < startByteVal || newEndByteVal < 0 {
+	if edit.OldEndByte < edit.StartByte || edit.NewEndByte < edit.StartByte {
 		return validationErr("invalid byte position")
 	}
-
-	// Validate row/column positions
-	startRowVal, ok := toNumber(editTable.RawGetString("start_row"))
-	if !ok {
-		return validationErr("start_row must be a number")
-	}
-	startColVal, ok := toNumber(editTable.RawGetString("start_column"))
-	if !ok {
-		return validationErr("start_column must be a number")
-	}
-	oldEndRowVal, ok := toNumber(editTable.RawGetString("old_end_row"))
-	if !ok {
-		return validationErr("old_end_row must be a number")
-	}
-	oldEndColVal, ok := toNumber(editTable.RawGetString("old_end_column"))
-	if !ok {
-		return validationErr("old_end_column must be a number")
-	}
-	newEndRowVal, ok := toNumber(editTable.RawGetString("new_end_row"))
-	if !ok {
-		return validationErr("new_end_row must be a number")
-	}
-	newEndColVal, ok := toNumber(editTable.RawGetString("new_end_column"))
-	if !ok {
-		return validationErr("new_end_column must be a number")
-	}
-
-	if startRowVal < 0 || startColVal < 0 || oldEndRowVal < startRowVal ||
-		(oldEndRowVal == startRowVal && oldEndColVal < startColVal) ||
-		newEndRowVal < 0 || newEndColVal < 0 {
-		return validationErr("invalid point position")
-	}
-
-	startPoint := treesitter.Point{
-		Row:    uint(startRowVal),
-		Column: uint(startColVal),
-	}
-	oldEndPoint := treesitter.Point{
-		Row:    uint(oldEndRowVal),
-		Column: uint(oldEndColVal),
-	}
-	newEndPoint := treesitter.Point{
-		Row:    uint(newEndRowVal),
-		Column: uint(newEndColVal),
-	}
-
-	edit := &treesitter.InputEdit{
-		StartByte:      uint(startByteVal),
-		OldEndByte:     uint(oldEndByteVal),
-		NewEndByte:     uint(newEndByteVal),
-		StartPosition:  startPoint,
-		OldEndPosition: oldEndPoint,
-		NewEndPosition: newEndPoint,
+	for _, end := range []treesitter.Point{edit.OldEndPosition, edit.NewEndPosition} {
+		if end.Row < edit.StartPosition.Row || (end.Row == edit.StartPosition.Row && end.Column < edit.StartPosition.Column) {
+			return validationErr("invalid point position")
+		}
 	}
 
 	if editErr := tree.edit(edit); editErr != nil {
