@@ -76,9 +76,9 @@ Lists objects in storage with optional filtering.
 |-------|------|---------|-------|
 | prefix | string | "" | Filter objects starting with prefix |
 | max_keys | integer | 0 | Maximum objects to return (0 = unlimited) |
-| continuation_token | string | "" | Token for pagination |
+| continuation_token | string | "" | Pass the previous page’s `next_continuation_token` unchanged. |
 | include_owner | boolean | false | When true, populate `owner` on each result (S3: FetchOwner=true) |
-| include_versions | boolean | false | When true, list every version (S3: ListObjectVersions). `next_continuation_token` then carries S3's `NextKeyMarker` instead of an opaque V2 token, so do not switch `include_versions` mid-pagination. Versioning must be enabled on the bucket; otherwise the response only contains the current "null" version per key. |
+| include_versions | boolean | false | List object versions with S3 `ListObjectVersions`. Keep the same `include_versions` setting across pages. Buckets that have never enabled versioning return the current null version for each key. |
 
 **Returns:**
 - Success: `table` - result table with fields below
@@ -90,7 +90,9 @@ Lists objects in storage with optional filtering.
 |-------|------|-------|
 | objects | table[] | Array of object metadata tables |
 | is_truncated | boolean | True if more results available |
-| next_continuation_token | string | Token for next page (empty if !is_truncated) |
+| next_continuation_token | string | Opaque token for the next page. Empty when the listing is complete. |
+
+A version-list page can end between two versions of the same key. The token carries the S3 key and version markers needed to resume there. Updated runtimes also accept raw key markers saved by older runtimes. Once a listing receives a new version token, route its remaining pages to an updated runtime. After a rollback, restart that listing from the first page.
 
 **Object metadata table:**
 
