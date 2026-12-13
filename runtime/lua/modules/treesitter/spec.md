@@ -178,7 +178,7 @@ Returned by `treesitter.parse()` or `parser:parse()`. Represents a parsed syntax
 
 #### tree:root_node() → Node, error
 
-Returns the root node of the syntax tree.
+Returns the root node of the syntax tree. Nodes, including query captures, borrow their tree. After the tree closes, using a borrowed node or navigating its cursor raises a Lua argument error. An open cursor can still be reset onto another live tree or closed.
 
 **Returns:**
 - Success: `Node` - root node
@@ -304,7 +304,7 @@ Finds smallest named descendant spanning the point range.
 Returns the source text for this node.
 
 **Parameters:**
-- `source` (optional): If provided, extracts text from this string. Otherwise uses tree's source.
+- `source` (optional): An explicit source uses the node's absolute byte coordinates. With no argument, an offset root and its descendants read the original fragment. Query captures retain the source supplied for their own execution. Keep the owning tree open.
 
 **Returns:**
 - Success: `string` - node's text content
@@ -313,6 +313,8 @@ Returns the source text for this node.
 ### Query
 
 Returned by `treesitter.query()`. Executes tree-sitter queries on syntax trees.
+
+Pattern indices are zero-based. A fractional or out-of-range pattern index raises an argument error.
 
 **Query execution:**
 

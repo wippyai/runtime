@@ -1552,21 +1552,25 @@ func TestInstanceBroadcastLocalEmptyTopic(t *testing.T) {
 	assert.NotEqual(t, lua.LNil, values[1])
 }
 
-func TestInstanceMonitorEmptyGroup(t *testing.T) {
-	parent, _ := newLuaWithPID(t)
-
-	fn, err := parent.LoadString(`
-		local inst = pg.open("test:pg")
-		return inst:monitor("")
-	`)
-	require.NoError(t, err)
-
-	thread := parent.NewThreadWithContext(parent.Context())
-	_, values, err := parent.Resume(thread, fn)
-	require.NoError(t, err)
-	require.Len(t, values, 2)
-	assert.Equal(t, lua.LNil, values[0])
-	assert.NotEqual(t, lua.LNil, values[1])
+func TestSubscriptionErrorPosition(t *testing.T) {
+	for _, tc := range []struct{ name, script string }{
+		{"empty group", `return inst:monitor("")`},
+		{"released monitor", `inst:release(); return inst:monitor("workers")`},
+		{"released events", `inst:release(); return inst:events()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newLuaWithPID(t)
+			fn, err := parent.LoadString(`local inst = pg.open("test:pg"); ` + tc.script)
+			require.NoError(t, err)
+			thread := parent.NewThreadWithContext(parent.Context())
+			_, values, err := parent.Resume(thread, fn)
+			require.NoError(t, err)
+			require.Len(t, values, 3)
+			assert.Equal(t, lua.LNil, values[0])
+			assert.Equal(t, lua.LNil, values[1])
+			require.IsType(t, (*lua.Error)(nil), values[2])
+		})
+	}
 }
 
 func TestInstanceJoinEmptyTable(t *testing.T) {

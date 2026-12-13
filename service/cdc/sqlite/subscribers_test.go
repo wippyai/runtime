@@ -234,3 +234,13 @@ func TestSubscribersFilterByOp(t *testing.T) {
 		t.Fatal("timed out")
 	}
 }
+
+func TestQualifiedSubscriptionMatchesSchema(t *testing.T) {
+	sub := &subscription{tables: filterSet([]string{" MAIN.Items "})}
+	row := config.Change{Schema: "main", Table: "items", Relation: "items"}
+	require.True(t, sub.matches(row))
+	require.True(t, sub.matchesSnapshot(row))
+	row.Schema = "other"
+	require.False(t, sub.matches(row))
+	require.False(t, sub.matchesSnapshot(row))
+}

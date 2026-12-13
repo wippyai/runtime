@@ -444,7 +444,7 @@ func TestEntryProcessor(t *testing.T) {
 			},
 		}
 
-		entry, err := suite.processor.processSingleEntry(ctxapi.NewRootContext(), content)
+		entry, err := suite.processor.processSingleEntry(ctxapi.NewRootContext(), content, map[string]any{"data": content.Data})
 		if err != nil {
 			t.Fatalf("processSingleEntry failed: %v", err)
 		}

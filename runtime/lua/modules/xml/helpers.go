@@ -58,9 +58,8 @@ func childElements(t *lua.LTable, visit func(*lua.LTable) bool) {
 	}
 }
 
-// Helpers that walk descendants spend a budget equal to the source a tree decoded under
-// max_node_bytes could hold: 4 units per element visited and 1 per text byte. Depth is
-// bounded by max_depth, so a cyclic table ends in a limit error.
+// Both helpers charge each visited element. Only text reads and charges text bytes.
+// A finite find path can finish before a cycle reaches the depth limit.
 const (
 	elementCost         = 4
 	defaultHelperBudget = 8 << 20

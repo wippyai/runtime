@@ -10,6 +10,12 @@ Message queue operations for publishing and consuming messages. IO, nondetermini
 local queue = require("queue")
 ```
 
+## SQS MessagePack bodies
+
+Consumers on an `application/msgpack` queue accept legacy raw bytes and bodies beginning with `wippy:msgpack:v1:` followed by standard padded Base64. The driver decodes the envelope before delivering the message. An unknown envelope version, empty encoded body or invalid Base64 leaves the message on SQS for redelivery or the queue's configured dead-letter policy.
+
+Upgrade every reader of a shared queue before sending framed bodies. An older reader can interpret the first byte of the prefix as the integer `119` and acknowledge the wrong value.
+
 ## Functions
 
 ### publish(queue_id: string, data: any, headers?: table) → boolean, error
@@ -103,7 +109,17 @@ Returns operational stats for a declared queue.
 |-------|------|----------|-------|
 | queue_id | string | yes | Queue identifier (format: "namespace:name") |
 
-**Returns:** `table, nil` where table may contain `message_count`, `consumer_count`, and `ready` keys (driver-dependent).
+**Returns:** `table, nil` on success. Keep absent fields distinct from zero.
+
+| Driver | `message_count` | Other fields |
+| --- | --- | --- |
+| Memory | Messages still in the driver queue | `ready` equals that count |
+| AMQP | Ready messages from passive inspection | `ready` equals that count. `consumer_count` counts broker subscriptions |
+| SQS | Approximate visible plus in-flight messages | `ready` is visible and `in_flight` is currently invisible. Delayed messages are excluded |
+
+Driver attribute bags can also expose custom fields. For lookup-only attributes,
+Lua probes the four standard keys. A zero count does not prove that handlers
+finished or that any particular business operation succeeded.
 
 **Errors (structured):**
 
@@ -114,6 +130,7 @@ Returns operational stats for a declared queue.
 | queue ID empty | errors.INVALID | no |
 | queue not found | errors.INTERNAL | no |
 | driver not found | errors.INTERNAL | no |
+| driver returns no statistics or conversion fails | errors.INTERNAL | no |
 | driver get info fails | errors.INTERNAL | no |
 
 ## Types
@@ -184,6 +201,12 @@ for k, v in pairs(headers) do
     print(k, v)
 end
 ```
+
+For an AMQP consumer with `auto_ack: true`, the broker settles before
+invocation. The handler can still read metadata while the delivery is live.
+Both manual methods return `nil, error` with kind `errors.INVALID`
+and a later handler failure cannot request broker redelivery. Use the default
+`auto_ack: false` when settlement must depend on the handler outcome.
 
 #### msg:ack() → boolean, error
 

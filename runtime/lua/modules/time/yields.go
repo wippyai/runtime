@@ -1639,13 +1639,22 @@ func timeTruncate(l *lua.LState) int {
 	return 1
 }
 
+// The positive bound is exclusive. Converting MaxInt64 to a float
+// rounds it to 2^63, which is already outside the duration range.
+func numericDuration(v lua.LNumber) (stdtime.Duration, error) {
+	if !(v >= -0x1p63 && v < 0x1p63) {
+		return 0, ErrDurationOutOfRange
+	}
+	return stdtime.Duration(v), nil
+}
+
 // ParseDuration parses a duration from Lua argument.
 // Accepts: number (nanoseconds), string ("1h30m"), or Duration userdata.
 func ParseDuration(l *lua.LState, idx int) (stdtime.Duration, error) {
 	arg := l.Get(idx)
 	switch v := arg.(type) {
 	case lua.LNumber:
-		return stdtime.Duration(v), nil
+		return numericDuration(v)
 	case lua.LInteger:
 		return stdtime.Duration(v), nil
 	case lua.LString:
@@ -1670,7 +1679,7 @@ func parseDurationValue(value lua.LValue) (stdtime.Duration, error) {
 	case lua.LString:
 		return stdtime.ParseDuration(string(v))
 	case lua.LNumber:
-		return stdtime.Duration(v), nil
+		return numericDuration(v)
 	case lua.LInteger:
 		return stdtime.Duration(v), nil
 	}

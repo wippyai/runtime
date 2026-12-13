@@ -30,7 +30,6 @@ type QueryWrapper struct {
 	query            *treesitter.Query
 	cursor           *treesitter.QueryCursor
 	cancelCleanup    func()
-	source           string
 	countStringsOnce sync.Once
 	closed           bool
 }
@@ -123,6 +122,7 @@ func newQuery(l *lua.LState) int {
 
 	ctx := l.Context()
 	if ctx == nil {
+		query.Close()
 		err := lua.NewLuaError(l, "no context found").
 			WithKind(lua.Internal).
 			WithRetryable(false)
@@ -132,13 +132,12 @@ func newQuery(l *lua.LState) int {
 	}
 
 	queryWrapper := NewQuery(ctx, query, treesitter.NewQueryCursor())
-	queryWrapper.source = pattern
 
 	pushQuery(l, queryWrapper)
 	return 1
 }
 
-func matchToLuaTable(l *lua.LState, query *treesitter.Query, match *treesitter.QueryMatch, source *string) *lua.LTable {
+func matchToLuaTable(l *lua.LState, query *treesitter.Query, match *treesitter.QueryMatch, source *nodeSource) *lua.LTable {
 	matchTable := l.CreateTable(0, 3)
 	matchTable.RawSetString("id", lua.LNumber(match.Id()))
 	matchTable.RawSetString("pattern", lua.LNumber(match.PatternIndex))
@@ -184,15 +183,14 @@ func queryMatches(l *lua.LState) int {
 		return 2
 	}
 
-	query.source = source
+	node.source.checkTree(l, 2)
 	matches := query.cursor.Matches(query.query, node.node, []byte(source))
 
+	resultSource := &nodeSource{tree: node.source.tree, text: &source}
 	matchesTable := l.NewTable()
 	for match := matches.Next(); match != nil; match = matches.Next() {
-		if match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			matchTable := matchToLuaTable(l, query.query, match, &query.source)
-			matchesTable.Append(matchTable)
-		}
+		matchTable := matchToLuaTable(l, query.query, match, resultSource)
+		matchesTable.Append(matchTable)
 	}
 
 	l.Push(matchesTable)
@@ -217,19 +215,16 @@ func queryCaptures(l *lua.LState) int {
 		return 2
 	}
 
-	query.source = source
+	node.source.checkTree(l, 2)
 	captures := query.cursor.Captures(query.query, node.node, []byte(source))
 
+	resultSource := &nodeSource{tree: node.source.tree, text: &source}
 	capturesTable := l.NewTable()
 	for match, index := captures.Next(); match != nil; match, index = captures.Next() {
-		if !match.SatisfiesTextPredicate(query.query, nil, nil, []byte(source)) {
-			continue
-		}
-
 		capture := match.Captures[index]
 		captureTable := l.CreateTable(0, 4)
 
-		pushNode(l, &capture.Node, &query.source)
+		pushNode(l, &capture.Node, resultSource)
 		capturedNodeUD := l.Get(-1)
 		l.Pop(1)
 

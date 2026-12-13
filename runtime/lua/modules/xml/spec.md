@@ -121,11 +121,16 @@ following hold:
 - no enclosing element sets `xml:space="preserve"` without a nearer `xml:space="default"`.
 
 The decision covers the whole run: whitespace next to other text is content and is
-never removed. Stripped runs produce no cursor event.
+never removed. CDATA belongs to the same run as the text on either side.
+For example, `<a> <![CDATA[x]]> </a>` retains both spaces, just like `<a> x </a>`.
+Stripped runs produce no cursor event.
 
 ## Indentation
 
-With `indent` set, the serialiser starts each element on its own line.
+With `indent` set, the serialiser can insert line breaks between elements.
+Within `xml:space="preserve"`, it adds no indentation or line breaks. Descendants
+inherit this setting. An inner `xml:space="default"` restores the normal indentation
+rules for that subtree. Whitespace around the subtree follows the parent’s setting.
 
 - `encode` and `writer:node` see the whole tree: an element is indented inside only
   when all of its children are elements.
@@ -165,12 +170,11 @@ An element without a namespace inside a default-namespace scope emits `xmlns=""`
 
 Returns the concatenated text of the element and all its descendants, in document order.
 
-`text` and `find` walk descendants within a budget: `max_node_bytes` (default 8388608), the
-source a tree decoded under that limit could hold, where each element visited costs 4 and
-each text byte 1, and `max_depth` (default 256). Tables that share subtrees or form a cycle
-therefore end in a `limit` error naming the option. `text` raises that error, like a wrong
-argument type, so its result stays a string. `attr`, `child`, `children` and `resolve` read
-only the element and its direct children and take no budget.
+`text` and `find` count the root at depth one and spend four units per visited element.
+The defaults are `max_node_bytes = 8388608` and `max_depth = 256`. Each visit to a
+shared subtree counts again. `text` visits every descendant, spends one more unit
+per byte of text and raises a `limit` error on excess. A cycle therefore exhausts
+a limit during text extraction. `attr`, `child`, `children` and `resolve` take no budget.
 
 ### attr(element: Element, name: string, ns?: string) → string?
 
@@ -190,6 +194,12 @@ Returns the child elements, filtered like `child`. Text children are skipped.
 Returns the descendants matching a path, relative to `element`. `options.ns` binds the path
 prefixes. A malformed path, a prefix missing from `ns` or an exhausted budget returns `nil`
 and an error.
+
+Each child checked against a step counts, even if its name fails to match. Only
+matching prefixes lead to further descent. Text and descendants below a completed
+match cost nothing. A finite path can therefore succeed on a cyclic table.
+For `<r><a>XYZ</a></r>`, finding `a` costs eight units and extracting the root's
+text costs eleven.
 
 ### resolve(element: Element, qname: string) → string, string?, error
 
@@ -300,9 +310,13 @@ remainder of the document.
 
 #### records:read(n?: integer) → {Element}?, error — yields
 
-Returns up to `n` records (default 64). A batch also ends once its records span
-`max_node_bytes` of source. Returns `nil, nil` when the document ends. An error is
-sticky: every later call returns it.
+Returns up to `n` records (default 64). On an open, healthy selection an invalid
+count returns an argument error before reading. Retry with a positive integer.
+Each individual element must fit `max_node_bytes`. After each complete record,
+the batch ends if the source span from the first match plus the carried namespace
+prefix and URI bytes reaches or exceeds that limit. A short batch can be followed
+by more records. Only `nil, nil` indicates end of input. A failure while reading
+returns no batch and persists on subsequent calls.
 
 #### records:close() → boolean
 
@@ -386,7 +400,7 @@ an unsupported encoding and malformed input are errors. Malformed bytes are neve
 A method of a reader, records or writer reports, in this order: the failure that made the
 handle terminal, which every later method returns unchanged; that the handle is closed;
 for a reader, that a record selection owns it; then problems with its own arguments and
-state. A failed `next`, `node`, `skip`, `copy` or `records:read` and every writer failure are
+state. Failures during input processing by `next`, `node`, `skip`, `copy` or `records:read` and every writer failure are
 terminal; a `copy` that fails on its first event or later, on the reader's side or the
 writer's, makes the reader terminal with that error. A `copy` into a writer that is already
 closed or failed reports the writer's error without touching the reader. Calling a cursor
@@ -415,7 +429,7 @@ local function each_item(feed, process)
     local reader, err = xml.reader(feed, {whitespace = "strip"})
     if err then return nil, err end
     local records, serr = reader:select("s:catalog/s:item", {ns = {s = "urn:shop"}})
-    if serr then return nil, serr end
+    if serr then reader:close() return nil, serr end
     while true do
         local batch, rerr = records:read(100)
         if rerr then
