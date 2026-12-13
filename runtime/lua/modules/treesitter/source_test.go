@@ -34,12 +34,15 @@ func TestNodeSourceIdentity(t *testing.T) {
  local other=a:walk()
  cur:reset_to(other)
  assert(cur:current_node():text()==first)
+ other:close()
+ local ok,err=pcall(function() cur:reset_to(other) end)
+ assert(not ok and tostring(err):find("TreeCursor is closed",1,true))
+ assert(cur:current_node():text()==first)
  cur:reset(b:root_node_with_offset(6,{row=2,column=0}))
  local copy=cur:copy()
  assert(copy:current_node():text()==second)
  copy:close()
  cur:close()
- other:close()
  `,
 		"query": `
  local q=assert(treesitter.query("lua","(identifier) @id"))
