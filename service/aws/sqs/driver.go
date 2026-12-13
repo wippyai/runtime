@@ -43,8 +43,9 @@ const (
 )
 
 type declaredQueue struct {
-	cfg *queueapi.Config
-	url string
+	cfg  *queueapi.Config
+	name string
+	url  string
 }
 
 // Driver implements the AWS SQS queue driver.
@@ -60,6 +61,7 @@ type Driver struct {
 	id         registry.ID
 	awsCfg     aws.Config
 	mu         sync.RWMutex
+	declareMu  sync.Mutex // serializes broker declarations with Stop
 }
 
 // NewDriver creates a new SQS driver instance.
@@ -117,10 +119,11 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	q, exists := d.queues[queueID]
 	client := d.client
 	var cfg *queueapi.Config
-	var url string
+	var url, name string
 	if exists {
 		cfg = q.cfg
 		url = q.url
+		name = q.name
 	}
 	d.mu.RUnlock()
 
@@ -132,7 +135,7 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	}
 
 	codec := queueCodec(cfg)
-	fifo := isFIFOName(queueName(queueID, cfg))
+	fifo := isFIFOName(name)
 
 	entries := make([]types.SendMessageBatchRequestEntry, 0, len(msgs))
 	for i, msg := range msgs {
@@ -618,44 +621,55 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		return err
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.declareMu.Lock()
+	defer d.declareMu.Unlock()
 
-	// Redeclare is an update, not a no-op: swap in the latest cfg pointer
-	// so subsequent Publish / GetQueueInfo see the caller's latest options.
-	// Skip re-resolving the queue URL — the SQS-side queue identity did not
-	// change, only the local config did.
-	if existing, exists := d.queues[queueID]; exists {
-		existing.cfg = cfg
-		return nil
+	name := queueName(queueID, cfg)
+	d.mu.Lock()
+	if existing := d.queues[queueID]; existing != nil && existing.name == name {
+		err := ctx.Err()
+		if err == nil {
+			existing.cfg = cfg
+		}
+		d.mu.Unlock()
+		return err
 	}
+	d.mu.Unlock()
 
 	if d.client == nil {
 		return queuesvc.ErrDriverNotStarted
 	}
+	url, err := d.resolveQueueURL(ctx, queueID, name, cfg)
+	if err != nil {
+		return err
+	}
 
-	name := queueName(queueID, cfg)
+	d.mu.Lock()
+	err = ctx.Err()
+	if err == nil {
+		d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg}
+	}
+	d.mu.Unlock()
+	return err
+}
 
+func (d *Driver) resolveQueueURL(ctx context.Context, queueID registry.ID, name string, cfg *queueapi.Config) (string, error) {
 	getResult, err := d.client.GetQueueUrl(ctx, &awssqs.GetQueueUrlInput{
 		QueueName: aws.String(name),
 	})
 	if err == nil {
-		d.queues[queueID] = &declaredQueue{
-			url: aws.ToString(getResult.QueueUrl),
-			cfg: cfg,
-		}
 		d.logger.Debug("queue found",
 			zap.String("driver", d.id.String()),
 			zap.String("queue", queueID.String()),
 			zap.String("sqs_name", name))
-		return nil
+		return aws.ToString(getResult.QueueUrl), nil
 	}
 
 	// Only proceed to create if the queue genuinely doesn't exist.
 	// Other errors (network, auth, throttling) should be surfaced.
 	var queueNotFound *types.QueueDoesNotExist
 	if !errors.As(err, &queueNotFound) {
-		return apierror.New(apierror.Unavailable, "sqs get queue url").WithCause(err).WithRetryable(apierror.True)
+		return "", apierror.New(apierror.Unavailable, "sqs get queue url").WithCause(err).WithRetryable(apierror.True)
 	}
 
 	createInput := &awssqs.CreateQueueInput{
@@ -667,20 +681,14 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 
 	createResult, err := d.client.CreateQueue(ctx, createInput)
 	if err != nil {
-		return apierror.New(apierror.Unavailable, "sqs create queue").WithCause(err).WithRetryable(apierror.True)
-	}
-
-	d.queues[queueID] = &declaredQueue{
-		url: aws.ToString(createResult.QueueUrl),
-		cfg: cfg,
+		return "", apierror.New(apierror.Unavailable, "sqs create queue").WithCause(err).WithRetryable(apierror.True)
 	}
 
 	d.logger.Debug("queue declared",
 		zap.String("driver", d.id.String()),
 		zap.String("queue", queueID.String()),
 		zap.String("sqs_name", name))
-
-	return nil
+	return aws.ToString(createResult.QueueUrl), nil
 }
 
 func (d *Driver) GetQueueInfo(ctx context.Context, queueID registry.ID) (attrs.Attributes, error) {
@@ -767,6 +775,8 @@ func (d *Driver) Start(ctx context.Context) (<-chan any, error) {
 }
 
 func (d *Driver) Stop(_ context.Context) error {
+	d.declareMu.Lock()
+	defer d.declareMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
