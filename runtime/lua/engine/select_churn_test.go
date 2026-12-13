@@ -16,20 +16,33 @@ func cleanupSelect(size int) (*Channel, *SelectOp) {
 	c := NewChannel(0)
 	s := &SelectOp{Cases: make([]*ChannelOp, size)}
 	for i := range s.Cases {
-		s.Cases[i] = &ChannelOp{Channel: NewChannel(0), SelectOp: s}
+		s.Cases[i] = &ChannelOp{Channel: NewChannel(0), Kind: ReceiveOp, SelectOp: s}
 	}
 	return c, s
+}
+
+// Queue independent rounds ahead of measurement so that registration
+// allocations are excluded from the cleanup measurement.
+func queueCleanupRounds(s *SelectOp, rounds int) {
+	for range rounds {
+		for _, desc := range s.Cases {
+			op := acquireChanOp()
+			op.selectOp = s
+			desc.Channel.recvq.PushBack(op)
+		}
+	}
 }
 
 func TestSelectCleanupReusesReleaseStorage(t *testing.T) {
 	for _, size := range []int{2, 8, 64, 256} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			c, s := cleanupSelect(size)
+			winner := &chanOp{selectOp: s}
+			queueCleanupRounds(s, 101) // AllocsPerRun warms up once.
 			releases := make([]*Channel, 1, size+1)
-			releases[0] = c
 			base := &releases[0]
 			allocs := testing.AllocsPerRun(100, func() {
-				releases = c.flushSelect(s, releases[:1])
+				releases = c.releaseWaiter(winner, releases[:0])
 			})
 			require.Zero(t, allocs, "select cleanup must use already-owned result storage")
 			require.Same(t, base, &releases[0])
@@ -63,7 +76,7 @@ func TestSelectCleanupPreservesReleaseOrderAndDuplicates(t *testing.T) {
 			desc.Channel.recvq.PushBack(op)
 		}
 	}
-	releases := c.flushSelect(s, []*Channel{c})
+	releases := c.releaseWaiter(&chanOp{selectOp: s, isSend: true}, nil)
 	require.Equal(t, []*Channel{c, b, a, b, c}, releases)
 	for _, ch := range []*Channel{a, c} {
 		require.Zero(t, ch.sendq.Len())
@@ -74,7 +87,7 @@ func TestSelectCleanupPreservesReleaseOrderAndDuplicates(t *testing.T) {
 	require.Same(t, foreign, b.recvq.Front().Value)
 	b.recvq.Remove(b.recvq.Front())
 	releaseChanOp(foreign)
-	require.Equal(t, []*Channel{c}, c.flushSelect(nil, []*Channel{c}))
+	require.Equal(t, []*Channel{c}, c.releaseWaiter(&chanOp{}, nil))
 }
 
 func TestSelectCasesCanBeSharedWithoutSharingResults(t *testing.T) {
@@ -250,16 +263,23 @@ func BenchmarkSelectCleanup(b *testing.B) {
 				if warm {
 					releases = make([]*Channel, 1, size+1)
 				}
+				winner := &chanOp{selectOp: s}
 				b.ReportAllocs()
 				b.ResetTimer()
-				for range b.N {
-					if warm {
-						releases = releases[:1]
-					} else {
-						releases = make([]*Channel, 1, 4)
+				for done := 0; done < b.N; {
+					b.StopTimer()
+					batch := min(64, b.N-done)
+					queueCleanupRounds(s, batch)
+					b.StartTimer()
+					for range batch {
+						if warm {
+							releases = releases[:0]
+						} else {
+							releases = make([]*Channel, 0, 4)
+						}
+						releases = c.releaseWaiter(winner, releases)
 					}
-					releases[0] = c
-					releases = c.flushSelect(s, releases)
+					done += batch
 				}
 				if len(releases) != size+1 {
 					b.Fatal("incorrect cleanup result")
