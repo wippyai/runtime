@@ -10,14 +10,12 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/runtime/lua/engine"
+	subscriptionreq "github.com/wippyai/runtime/runtime/lua/internal/subscription"
 )
 
-// listenHandler binds a receiver-local type. Neither the topic nor a type name
-// supplied by a sender is evidence that its payload satisfies this type.
-func listenHandler(options lua.LValue, req *engine.SubscribeRequest) (engine.TopicHandler, error) {
+func listenRequest(topic string, options lua.LValue) (*engine.SubscribeRequest, error) {
 	if options == lua.LNil {
-		req.SetListenerContract(nil, false)
-		return nil, nil
+		return (*engine.SubscribeRequest)(subscriptionreq.Listener[engine.Channel](topic, nil, false, listenHandler)), nil
 	}
 	table, ok := options.(*lua.LTable)
 	if !ok {
@@ -38,18 +36,24 @@ func listenHandler(options lua.LValue, req *engine.SubscribeRequest) (engine.Top
 	}
 	wrapMessage := message == lua.LTrue
 	requested := table.RawGetString("type")
-	if requested == lua.LNil {
-		req.SetListenerContract(nil, wrapMessage)
-		if wrapMessage {
-			return MessageHandler, nil
+	var expected *lua.LType
+	if requested != lua.LNil {
+		expected, ok = requested.(*lua.LType)
+		if !ok {
+			return nil, fmt.Errorf("process.listen type option must be a type value")
 		}
-		return nil, nil
 	}
-	expected, ok := requested.(*lua.LType)
-	if !ok {
-		return nil, fmt.Errorf("process.listen type option must be a type value")
+	return (*engine.SubscribeRequest)(subscriptionreq.Listener[engine.Channel](topic, expected, wrapMessage, listenHandler)), nil
+}
+
+// listenHandler binds a receiver-local validator and envelope mode.
+func listenHandler(expected *lua.LType, wrapMessage bool) engine.TopicHandler {
+	if expected == nil {
+		if wrapMessage {
+			return MessageHandler
+		}
+		return nil
 	}
-	req.SetListenerContract(expected, wrapMessage)
 	return func(ctx context.Context, state *lua.LState, source pid.PID, topic string, inputs []payload.Payload) lua.LValue {
 		// Decode explicitly: a decoding failure must not masquerade as nil and pass
 		// a listener whose declared type is optional.
@@ -84,5 +88,5 @@ func listenHandler(options lua.LValue, req *engine.SubscribeRequest) (engine.Top
 			return WrapMessage(state, msg)
 		}
 		return data
-	}, nil
+	}
 }

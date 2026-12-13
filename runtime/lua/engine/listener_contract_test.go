@@ -13,6 +13,7 @@ import (
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
+	subscriptionreq "github.com/wippyai/runtime/runtime/lua/internal/subscription"
 )
 
 func TestListenerValidatorsKeepDistinctConstraints(t *testing.T) {
@@ -56,10 +57,14 @@ func TestYieldedHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
         verify_listener()
     `, "host_subscribe.lua"), WithModuleBinder(bindProcessModule), WithModuleBinder(func(l *lua.LState) error {
 		l.SetGlobal("declare_channel", l.NewFunction(func(l *lua.LState) int {
-			req := &SubscribeRequest{Topic: "count", Handler: func(context.Context, *lua.LState, pid.PID, string, []payload.Payload) lua.LValue {
-				return lua.LString("original")
-			}}
-			req.SetListenerContract(nil, true)
+			req := (*SubscribeRequest)(subscriptionreq.Listener[Channel]("count", nil, true, func(*lua.LType, bool) TopicHandler {
+				return func(context.Context, *lua.LState, pid.PID, string, []payload.Payload) lua.LValue {
+					return lua.LString("original")
+				}
+			}))
+			req.RetainOnUpgrade = false
+			// Mutating the host hook must not replace the declared handler.
+			req.Handler = stringHandler
 			l.Push(req)
 			return -1
 		}))

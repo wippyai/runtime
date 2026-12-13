@@ -1137,22 +1137,23 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 		// Handle subscribe request
 		if req, ok := lastYield.(*SubscribeRequest); ok {
 			hadSubscriptions = true
+			handler, binding := req.delivery()
 			var contract *listenerContract
-			if req.contract.declared || req.Handler != nil {
-				contract = &req.contract
+			if binding.declared || handler != nil {
+				contract = &binding
 			}
 			sub, created, err := subs.register(req.Topic, req.BufSize, req.ExistingChannel, contract)
 			if err != nil {
 				var conflict apierror.Error
-				if req.contract.declared && errors.As(err, &conflict) && conflict.Kind() == apierror.AlreadyExists {
+				if binding.declared && errors.As(err, &conflict) && conflict.Kind() == apierror.AlreadyExists {
 					task.resumeError = lua.WrapErrorWithMetadata(conflict, "subscribe", runtimelua.ErrorMetadata)
 				} else {
 					task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
 				}
 			} else {
 				sub.retainOnUpgrade = sub.retainOnUpgrade || req.RetainOnUpgrade
-				if req.Handler != nil && (created || !req.contract.declared) {
-					p.setTopicHandler(req.Topic, req.Handler, req.HandlerOnDelivery)
+				if handler != nil && (created || !binding.declared) {
+					p.setTopicHandler(req.Topic, handler, req.HandlerOnDelivery && !binding.declared)
 				}
 
 				// Flush queued messages for this topic BEFORE returning channel

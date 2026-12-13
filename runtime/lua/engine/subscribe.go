@@ -12,6 +12,7 @@ import (
 	"github.com/wippyai/runtime/api/pid"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
 	runtimelua "github.com/wippyai/runtime/runtime/lua"
+	subscriptionreq "github.com/wippyai/runtime/runtime/lua/internal/subscription"
 )
 
 // TopicHandler processes incoming messages for a topic before channel delivery.
@@ -271,26 +272,14 @@ func subscriptionFrameFromPayloads(payloads payload.Payloads) (*SubscriptionFram
 // SubscribeRequest is yielded to request a topic subscription.
 // If ExistingChannel is nil, subscription creates the channel.
 // If ExistingChannel is set, it is used instead (for externally-owned channels).
-type SubscribeRequest struct {
-	contract        listenerContract
-	Handler         TopicHandler
-	ExistingChannel *Channel
-	Topic           string
-	BufSize         int
-	// RetainOnUpgrade marks ordinary process mailboxes, not incarnation-bound
-	// producer channels. Unread deliveries are replayed through the replacement's
-	// own handler; the old channel and its Lua values never cross the swap.
-	RetainOnUpgrade bool
-	// HandlerOnDelivery defers a side-effect-free, non-filtering formatter for
-	// ordinary messages while its open channel cannot accept a value.
-	// Filtering/consuming handlers must keep the default eager behavior.
-	HandlerOnDelivery bool
-}
+// Native requests use Topic, BufSize, ExistingChannel and Handler. RetainOnUpgrade
+// preserves unread messages across upgrades. HandlerOnDelivery is only for
+// non-filtering formatters without side effects.
+type SubscribeRequest subscriptionreq.Request[Channel, TopicHandler]
 
-// SetListenerContract records the delivery mode and validation type that
-// process.listen promises to readers of this channel.
-func (r *SubscribeRequest) SetListenerContract(expected *lua.LType, message bool) {
-	r.contract = listenerContract{expected: expected, message: message, declared: true}
+func (r *SubscribeRequest) delivery() (TopicHandler, listenerContract) {
+	handler, expected, message, declared := (*subscriptionreq.Request[Channel, TopicHandler])(r).Delivery()
+	return handler, listenerContract{expected: expected, message: message, declared: declared}
 }
 
 func (r *SubscribeRequest) String() string       { return "<subscribe_request>" }
