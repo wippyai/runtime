@@ -37,7 +37,8 @@ func TestVersionedHandleExpiresOnSlotReuse(t *testing.T) {
 	_, ok = table.Remove(current)
 	require.True(t, ok)
 	plain := table.Insert(1, "plain")
-	require.Equal(t, Handle(1), plain)
+	require.NotEqual(t, old, plain)
+	require.Equal(t, plain, Handle(uint32(plain)))
 	_, ok = table.Remove(current)
 	require.False(t, ok)
 	table.Reset()
@@ -49,11 +50,90 @@ func TestVersionedHandleExpiresOnSlotReuse(t *testing.T) {
 
 func TestVersionedHandleExhaustion(t *testing.T) {
 	table := NewTable()
-	table.generation = ^uint32(0) - 1
-	last := table.InsertVersioned(1, "last")
-	require.NotZero(t, last)
-	require.Zero(t, table.InsertVersioned(1, "overflow"))
-	require.NotZero(t, table.Insert(1, "plain"))
+	first := table.InsertVersioned(1, "first")
+	table.entries[0].generation = ^uint32(0)
+	last := Handle(^uint32(0))<<32 | first
+	_, ok := table.Remove(last)
+	require.True(t, ok)
+	fresh := table.InsertVersioned(1, "fresh")
+	require.NotZero(t, fresh)
+	require.NotEqual(t, first, fresh)
+	_, ok = table.Get(first)
+	require.False(t, ok)
 	require.NoError(t, table.Close())
 	require.Zero(t, table.InsertVersioned(1, "closed"))
+}
+
+func TestVersionedAndOrdinarySlotReuseStayIndependent(t *testing.T) {
+	table := NewTable()
+	defer table.Close()
+	var previous Handle
+	for i := 0; i < 1000; i++ {
+		plain := table.Insert(1, "simple")
+		current := table.InsertVersioned(2, "stream")
+		require.Equal(t, Handle(1), plain)
+		require.Equal(t, uint32(2), uint32(current))
+		require.Len(t, table.entries, 2)
+		_, ok := table.Get(previous)
+		require.False(t, ok)
+		previous = current
+		table.Reset()
+	}
+	retired := table.InsertVersioned(2, "stream")
+	table.Clear()
+	next := table.InsertVersioned(2, "next")
+	require.NotEqual(t, retired, next)
+	_, ok := table.Remove(retired)
+	require.False(t, ok)
+	require.Len(t, table.entries, 2)
+}
+
+func TestVersionedHandleRemainsRetiredAfterReopen(t *testing.T) {
+	table := NewTable()
+	old := table.InsertVersioned(1, "before")
+	require.NoError(t, table.Close())
+	table.Reset()
+	defer table.Close()
+	live := table.InsertVersioned(1, "after")
+	require.NotEqual(t, old, live)
+	_, ok := table.Remove(old)
+	require.False(t, ok)
+	value, ok := table.Get(live)
+	require.True(t, ok)
+	require.Equal(t, "after", value)
+}
+
+func TestRepeatedRetirementKeepsOneSlotUntilReset(t *testing.T) {
+	table := NewTable()
+	defer table.Close()
+	for range 10000 {
+		h := table.InsertVersioned(1, "value")
+		_, ok := table.Remove(h)
+		require.True(t, ok)
+	}
+	require.Len(t, table.touched, 1)
+	require.Len(t, table.versionedFree, 1)
+	table.Reset()
+	require.Empty(t, table.touched)
+	require.Len(t, table.versionedFree, 1)
+}
+func BenchmarkResetAfterPeak(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		count int
+	}{{"small", 1}, {"peak", 65536}} {
+		b.Run(tc.name, func(b *testing.B) {
+			table := NewTable()
+			for range tc.count {
+				table.InsertVersioned(2, nil)
+			}
+			table.Reset()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				table.Insert(1, nil)
+				table.Reset()
+			}
+		})
+	}
 }

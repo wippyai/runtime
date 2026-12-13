@@ -132,7 +132,7 @@ func (lw *luaWalker) next(table *resource.Table) (archiveapi.Entry, *walkMember,
 	lw.member = &walkMember{reader: r}
 	lw.member.walker.Store(lw)
 	if table != nil {
-		lw.lastStreamID = streamsys.InsertVersionedWithSize(table, lw.member, e.Size)
+		lw.lastStreamID = streamsys.InsertWithSize(table, lw.member, e.Size)
 		if lw.lastStreamID == 0 {
 			lw.member = nil
 			return e, nil, 0, errors.New("cannot allocate member stream")

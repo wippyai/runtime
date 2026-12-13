@@ -19,18 +19,26 @@ type entry struct {
 	value       any
 	typeID      uint32
 	borrowCount uint32
-	handle      Handle
+	generation  uint32
+	valid       bool
+	versioned   bool
+	touched     bool
 }
 
 // Table manages typed resources with handle allocation and lifecycle tracking.
 // Uses a free list for handle reuse to minimize allocations.
 // Thread-safe for concurrent access.
 type Table struct {
-	entries    []entry
-	freeList   []Handle
-	mu         sync.RWMutex
-	closed     bool
-	generation uint32
+	entries       []entry
+	freeList      []Handle
+	versionedFree []Handle
+	// Record each slot used since the last reset once. A pooled table may
+	// be much larger than the current process's active set.
+	touched      []uint32
+	mu           sync.RWMutex
+	closedSlots  uint32
+	closed       bool
+	hasVersioned bool
 }
 
 // NewTable creates a new resource table.
@@ -41,51 +49,67 @@ func NewTable() *Table {
 	}
 }
 
-// Insert adds a value with the given type ID and returns its handle.
+// Insert adds a value and returns a reusable one-based handle.
 func (t *Table) Insert(typeID uint32, value any) Handle {
+	return t.insert(typeID, value, false)
+}
+
+// InsertVersioned adds a resource whose handle may outlive its slot.
+// Returns zero if closed or full. Callers must retain all 64 bits. Removal retires
+// its handle. The next occupant of the same slot gets a new generation.
+func (t *Table) InsertVersioned(typeID uint32, value any) Handle {
+	return t.insert(typeID, value, true)
+}
+
+func (t *Table) insert(typeID uint32, value any, versioned bool) Handle {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	if t.closed {
 		return 0
 	}
 
-	return t.insert(typeID, value, 0)
-}
-
-// InsertVersioned returns a full-width handle for resources whose consumers
-// can retain a reference past automatic retirement. Unlike Insert, reusing
-// the backing slot never revives an earlier versioned handle. Returns zero
-// if closed or out of versions. Callers must preserve all 64 bits.
-func (t *Table) InsertVersioned(typeID uint32, value any) Handle {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed || t.generation == ^uint32(0) {
-		return 0
+	// Ordinary slots can be reused by clients with 32-bit handles. Never
+	// give them a slot whose first handle belonged to a versioned resource.
+	free := &t.freeList
+	if versioned {
+		free = &t.versionedFree
 	}
-	generation := t.generation + 1
-	h := t.insert(typeID, value, generation)
-	if h != 0 {
-		t.generation = generation
-	}
-	return h
-}
-
-func (t *Table) insert(typeID uint32, value any, generation uint32) Handle {
-	var slot Handle
-	if n := len(t.freeList); n > 0 {
-		slot = t.freeList[n-1]
-		t.freeList = t.freeList[:n-1]
+	var h Handle
+	if n := len(*free); n > 0 {
+		h = (*free)[n-1]
+		*free = (*free)[:n-1]
 	} else {
 		if uint64(len(t.entries)) >= uint64(^uint32(0)) {
 			return 0
 		}
 		t.entries = append(t.entries, entry{})
-		slot = Handle(len(t.entries))
+		h = Handle(len(t.entries))
 	}
-	h := slot | Handle(generation)<<32
-	t.entries[slot-1] = entry{handle: h, typeID: typeID, value: value}
+	if versioned {
+		t.hasVersioned = true
+	}
+	slot := uint32(h)
+	e := &t.entries[slot-1]
+	if !e.touched {
+		t.touched = append(t.touched, slot)
+	}
+	*e = entry{
+		typeID: typeID, value: value, valid: true, touched: true,
+		versioned: versioned, generation: uint32(h >> 32),
+	}
 	return h
+}
+
+func (t *Table) retire(e *entry, slot uint32) {
+	if e.versioned {
+		// Never wrap. One exhausted slot does not prevent other insertions.
+		if e.generation != ^uint32(0) {
+			t.versionedFree = append(t.versionedFree, Handle(e.generation+1)<<32|Handle(slot))
+		}
+	} else {
+		t.freeList = append(t.freeList, Handle(slot))
+	}
+	*e = entry{touched: true}
 }
 
 // lookup requires the table lock. The low word is the one-based slot.
@@ -95,7 +119,7 @@ func (t *Table) lookup(h Handle) *entry {
 		return nil
 	}
 	e := &t.entries[slot-1]
-	if e.handle != h {
+	if !e.valid || e.generation != uint32(h>>32) {
 		return nil
 	}
 	return e
@@ -137,6 +161,10 @@ func (t *Table) GetTyped(handle Handle, typeID uint32) (any, bool) {
 // Calls Drop() on values implementing Dropper.
 // Returns false if handle is invalid or has outstanding borrows.
 func (t *Table) Remove(handle Handle) (any, bool) {
+	return t.remove(handle, nil)
+}
+
+func (t *Table) remove(handle Handle, typeID *uint32) (any, bool) {
 	if handle == 0 {
 		return nil, false
 	}
@@ -149,7 +177,7 @@ func (t *Table) Remove(handle Handle) (any, bool) {
 		return nil, false
 	}
 
-	if e.borrowCount > 0 {
+	if e.borrowCount > 0 || (typeID != nil && e.typeID != *typeID) {
 		return nil, false
 	}
 
@@ -159,8 +187,7 @@ func (t *Table) Remove(handle Handle) (any, bool) {
 		d.Drop()
 	}
 
-	*e = entry{}
-	t.freeList = append(t.freeList, Handle(uint32(handle)))
+	t.retire(e, uint32(handle))
 
 	return value, true
 }
@@ -223,8 +250,8 @@ func (t *Table) Len() int {
 	defer t.mu.RUnlock()
 
 	count := 0
-	for _, e := range t.entries {
-		if e.handle != 0 {
+	for _, slot := range t.touched {
+		if t.entries[slot-1].valid {
 			count++
 		}
 	}
@@ -237,9 +264,9 @@ func (t *Table) Each(fn func(Handle, uint32, any) bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	for _, e := range t.entries {
-		if e.handle != 0 {
-			if !fn(e.handle, e.typeID, e.value) {
+	for i, e := range t.entries {
+		if e.valid {
+			if !fn(Handle(e.generation)<<32|Handle(i+1), e.typeID, e.value) {
 				break
 			}
 		}
@@ -250,58 +277,59 @@ func (t *Table) Each(fn func(Handle, uint32, any) bool) {
 func (t *Table) Clear() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	for i := range t.entries {
-		if t.entries[i].handle != 0 {
-			if d, ok := t.entries[i].value.(Dropper); ok {
-				d.Drop()
-			}
-			t.entries[i] = entry{}
-		}
-	}
+	t.clear()
+	// Ordinary IDs from before Clear remain retired.
 	t.freeList = t.freeList[:0]
 }
 
-// Close releases all resources and prevents further operations.
+func (t *Table) clear() {
+	for _, slot := range t.touched {
+		e := &t.entries[slot-1]
+		if e.valid {
+			if d, ok := e.value.(Dropper); ok {
+				d.Drop()
+			}
+			t.retire(e, slot)
+		}
+		e.touched = false
+	}
+	t.touched = t.touched[:0]
+}
+
+// Close drops all live resources. Keep the retired slots for Reset so
+// queued commands cannot target a resource created after the table reopens.
 func (t *Table) Close() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	if t.closed {
-		return nil
-	}
-	t.closed = true
-
-	for i := range t.entries {
-		if t.entries[i].handle != 0 {
-			if d, ok := t.entries[i].value.(Dropper); ok {
-				d.Drop()
-			}
-			t.entries[i] = entry{}
+	if !t.closed {
+		t.closed = true
+		t.clear()
+		// Keep just the free handles needed to reconstruct the slot space.
+		if t.hasVersioned {
+			t.closedSlots = uint32(len(t.entries))
+		} else {
+			t.freeList = nil
 		}
+		t.entries = nil
+		t.touched = nil
 	}
-
-	t.entries = nil
-	t.freeList = nil
 	return nil
 }
 
-// Reset clears all resources and prepares the table for reuse.
-// Unlike Close, allows the table to be used again.
+// Reset clears the table for reuse, preserving generations across pooled
+// processes because queued stream commands may outlive their submitter.
 func (t *Table) Reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	for i := range t.entries {
-		if t.entries[i].handle != 0 {
-			if d, ok := t.entries[i].value.(Dropper); ok {
-				d.Drop()
-			}
-			t.entries[i] = entry{}
-		}
+	t.clear()
+	if t.closedSlots != 0 {
+		t.entries = make([]entry, t.closedSlots)
+		t.closedSlots = 0
 	}
-	t.entries = t.entries[:0]
-	t.freeList = t.freeList[:0]
+	if !t.hasVersioned {
+		t.entries = t.entries[:0]
+		t.freeList = t.freeList[:0]
+	}
 	t.closed = false
 }
 
@@ -344,10 +372,7 @@ func (t *TypedTable[T]) Get(handle Handle) (T, bool) {
 // Remove drops a resource and returns the value if found.
 func (t *TypedTable[T]) Remove(handle Handle) (T, bool) {
 	var zero T
-	if _, ok := t.table.GetTyped(handle, t.typeID); !ok {
-		return zero, false
-	}
-	v, ok := t.table.Remove(handle)
+	v, ok := t.table.remove(handle, &t.typeID)
 	if !ok {
 		return zero, false
 	}
