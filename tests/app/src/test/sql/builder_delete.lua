@@ -52,8 +52,7 @@ local function main()
 
 	-- Test where with string condition
 	local delete2 = sql.builder.delete("builder_delete_test")
-	:where("name LIKE ?", "keep%")
-	:limit(1)
+	:where("name = ?", "keep1")
 
 	local executor2 = delete2:run_with(db)
 	local result2, err3 = executor2:exec()

@@ -94,3 +94,147 @@ entries:
       - sql
     imports:
       assert_primitives: app.lib:assert
+
+  - name: as_types
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://as_types.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_advanced
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_advanced.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_delete
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_delete.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_edge_cases
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_edge_cases.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_expr
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_expr.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_insert
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_insert.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_joins
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_joins.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_select
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_select.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_subquery
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_subquery.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: builder_update
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://builder_update.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: integer_types
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://integer_types.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert
+
+  - name: statement_errors
+    kind: function.lua
+    meta:
+      type: test
+      suite: sql
+    source: file://statement_errors.lua
+    method: main
+    modules:
+      - sql
+    imports:
+      assert_primitives: app.lib:assert

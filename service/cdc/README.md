@@ -21,6 +21,13 @@ The PostgreSQL implementation separates `service.go` (lifecycle),
 and handoff), and `slots.go` (publication/slot administration). Admission belongs
 to the common source slot, not either database implementation.
 
+Lua passes operation filters to the source when the stream subscribes. The
+built-in SQL sources accept `insert`, `update`, `delete`, `truncate` and
+`snapshot`, ignoring case and surrounding whitespace. The `snapshot` option
+requests the initial rows. For example, `snapshot=true, ops={"snapshot"}`
+requests that initial data and filters out subsequent live operations. A typo
+in a SQL operation returns an invalid-argument error when subscribing.
+
 ## Live delivery, not a durable queue
 
 Changes are committed database observations delivered through Wippy's process
