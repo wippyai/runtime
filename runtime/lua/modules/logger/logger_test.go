@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
@@ -534,4 +535,37 @@ func TestErrorLoggerPreservesOpaqueFieldFormatting(t *testing.T) {
 		require.Equal(t, map[string]any{"component": "test", "error": ""}, entry.ContextMap())
 	}
 	require.Equal(t, map[string]any{"component": "test"}, entries[2].ContextMap())
+}
+
+type diagnosticProbe struct {
+	reads int
+}
+
+func (p *diagnosticProbe) String() string {
+	p.reads++
+	return "detail"
+}
+
+func (*diagnosticProbe) Type() lua.LValueType { return lua.LTUserData }
+
+func TestSampledErrorConvertsOnlyEmittedFields(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	mod, _ := Module.BuildValue()
+	l.SetGlobal("logger", mod)
+	probe := &diagnosticProbe{}
+	l.SetGlobal("probe", probe)
+
+	core, output := observer.New(zap.ErrorLevel)
+	// Accept one occurrence of each message during the interval.
+	sampled := zapcore.NewSamplerWithOptions(core, time.Hour, 1, 0)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(sampled)))
+	require.NoError(t, l.DoString(`
+        local fields = {error = {cause = probe}}
+        logger:error("same message", fields)
+        logger:error("same message", fields)
+        assert(not pcall(function() logger:error("same message", false) end))
+    `))
+	require.Equal(t, 1, output.Len())
+	require.Equal(t, 1, probe.reads)
 }
