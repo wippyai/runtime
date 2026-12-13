@@ -621,12 +621,12 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	name := queueName(queueID, cfg)
 	d.mu.Lock()
 	if existing := d.queues[queueID]; existing != nil && existing.name == name {
-		defer d.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return err
+		err := ctx.Err()
+		if err == nil {
+			existing.cfg = cfg
 		}
-		existing.cfg = cfg
-		return nil
+		d.mu.Unlock()
+		return err
 	}
 	d.mu.Unlock()
 
@@ -639,12 +639,12 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
+	err = ctx.Err()
+	if err == nil {
+		d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg}
 	}
-	d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg}
-	return nil
+	d.mu.Unlock()
+	return err
 }
 
 func (d *Driver) resolveQueueURL(ctx context.Context, queueID registry.ID, name string, cfg *queueapi.Config) (string, error) {
