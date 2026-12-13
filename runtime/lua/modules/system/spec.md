@@ -168,7 +168,7 @@ Sets the Go runtime soft memory limit in bytes and returns the previous limit as
 |-----------|------|-----------|
 | permission denied | errors.PERMISSION_DENIED | no |
 | missing limit argument | errors.INVALID | no |
-| limit < -1 | errors.INVALID | no |
+| fractional, non-finite or out-of-range numeric limit (valid range is -1 through 2^63 - 1) | errors.INVALID | no |
 
 **Permissions:** Requires `system.control` on `memory_limit`.
 
@@ -206,7 +206,7 @@ Forces garbage collection.
 
 ### set_percent(percent: integer) → number, error
 
-Sets GC target percentage and returns previous value.
+Sets the GC target percentage and returns the previous value. Invalid numeric settings leave the current target unchanged.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -220,6 +220,7 @@ Sets GC target percentage and returns previous value.
 |-----------|------|-----------|
 | permission denied | errors.PERMISSION_DENIED | no |
 | missing percent argument | errors.INVALID | no |
+| fractional, non-finite or out-of-range numeric percentage (valid range is -2^63 through 2^31 - 1) | errors.INVALID | no |
 
 **Permissions:** Requires `system.gc` on `gc_percent`.
 
@@ -276,7 +277,7 @@ Gets or sets GOMAXPROCS value.
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
 | permission denied | errors.PERMISSION_DENIED | no |
-| n <= 0 | errors.INVALID | no |
+| fractional, non-finite or out-of-range numeric count (valid range is 1 through 2^31 - 1) | errors.INVALID | no |
 
 ### cpu_count() → number, error
 

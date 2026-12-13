@@ -218,6 +218,19 @@ func heapObjects(l *lua.LState) int {
 	return 2
 }
 
+// settingInteger rejects lossy numeric conversions before changing a process-wide
+// setting. Keep CheckInt64's argument error for non-numeric inputs.
+func settingInteger(l *lua.LState) (int64, bool) {
+	if n, ok := l.Get(1).(lua.LNumber); ok {
+		f := float64(n)
+		if f < -0x1p63 || f >= 0x1p63 || math.Trunc(f) != f {
+			return 0, false
+		}
+		return int64(f), true
+	}
+	return l.CheckInt64(1), true
+}
+
 func setMemoryLimit(l *lua.LState) int {
 	if !security.IsAllowed(l.Context(), "system.control", "memory_limit", nil) {
 		l.Push(lua.LNil)
@@ -231,15 +244,14 @@ func setMemoryLimit(l *lua.LState) int {
 		return 2
 	}
 
-	limit := l.CheckInt64(1)
-	if limit < 0 {
-		if limit == -1 {
-			limit = math.MaxInt64
-		} else {
-			l.Push(lua.LNil)
-			l.Push(lua.NewLuaError(l, "limit must be non-negative or -1").WithKind(lua.Invalid).WithRetryable(false))
-			return 2
-		}
+	limit, ok := settingInteger(l)
+	if !ok || limit < -1 {
+		l.Push(lua.LNil)
+		l.Push(lua.NewLuaError(l, "limit must be a non-negative integer or -1").WithKind(lua.Invalid).WithRetryable(false))
+		return 2
+	}
+	if limit == -1 {
+		limit = math.MaxInt64
 	}
 
 	prev := debug.SetMemoryLimit(limit)
@@ -290,9 +302,18 @@ func setGCPercent(l *lua.LState) int {
 		return 2
 	}
 
-	percent := l.CheckInt(1)
-
-	old := debug.SetGCPercent(percent)
+	// Go narrows the percentage to int32. Normalize negative settings
+	// before conversion so they always disable percentage-based GC.
+	percent, ok := settingInteger(l)
+	if !ok || percent > math.MaxInt32 {
+		l.Push(lua.LNil)
+		l.Push(lua.NewLuaError(l, "percent must be an integer no greater than 2147483647").WithKind(lua.Invalid).WithRetryable(false))
+		return 2
+	}
+	if percent < 0 {
+		percent = -1
+	}
+	old := debug.SetGCPercent(int(percent))
 
 	l.Push(lua.LNumber(old))
 	l.Push(lua.LNil)
@@ -348,13 +369,14 @@ func goMaxProcs(l *lua.LState) int {
 			l.Push(lua.NewLuaError(l, "permission denied: system.control on gomaxprocs").WithKind(lua.PermissionDenied).WithRetryable(false))
 			return 2
 		}
-		n := l.CheckInt(1)
-		if n <= 0 {
+		// The Go scheduler stores the processor count as an int32.
+		n, ok := settingInteger(l)
+		if !ok || n <= 0 || n > math.MaxInt32 {
 			l.Push(lua.LNil)
-			l.Push(lua.NewLuaError(l, "GOMAXPROCS value must be positive").WithKind(lua.Invalid).WithRetryable(false))
+			l.Push(lua.NewLuaError(l, "GOMAXPROCS must be an integer from 1 through 2147483647").WithKind(lua.Invalid).WithRetryable(false))
 			return 2
 		}
-		prev := goruntime.GOMAXPROCS(n)
+		prev := goruntime.GOMAXPROCS(int(n))
 		l.Push(lua.LNumber(prev))
 	} else {
 		if !security.IsAllowed(l.Context(), "system.read", "gomaxprocs", nil) {
