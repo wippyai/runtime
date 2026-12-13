@@ -5,6 +5,7 @@ package component
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"strings"
@@ -20,13 +21,15 @@ func LoadWASM(fsReg fsapi.Registry, fsID, path string) ([]byte, error) {
 		return nil, runtimewasm.NewFilesystemNotFoundError(fsID)
 	}
 
-	// A leading slash in a module entry names the root of its selected
-	// filesystem. Go fs.FS providers use relative names at that root.
-	name := path
-	if relative, rooted := strings.CutPrefix(path, "/"); rooted && fs.ValidPath(relative) {
-		name = relative
+	file, err := source.Open(path)
+	if err != nil {
+		// Some providers accept a rooted name directly. A strict fs.FS
+		// can report that spelling as invalid or missing.
+		if relative, rooted := strings.CutPrefix(path, "/"); rooted && fs.ValidPath(relative) &&
+			(errors.Is(err, fs.ErrInvalid) || errors.Is(err, fs.ErrNotExist)) {
+			file, err = source.Open(relative)
+		}
 	}
-	file, err := source.Open(name)
 	if err != nil {
 		return nil, runtimewasm.NewOpenFileError(path, err)
 	}

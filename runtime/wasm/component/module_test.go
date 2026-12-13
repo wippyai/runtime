@@ -5,7 +5,9 @@ package component
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -71,6 +73,61 @@ func TestLoadWASM(t *testing.T) {
 
 	if _, err := LoadWASM(reg, "app:test", "missing.wasm"); err == nil {
 		t.Fatal("LoadWASM() expected open file error")
+	}
+}
+
+// A registry provider can distinguish paths that have a leading slash.
+type modulePathFS struct {
+	fsapi.FS
+	open func(string) (fs.File, error)
+}
+
+func (f modulePathFS) Open(name string) (fs.File, error) { return f.open(name) }
+
+func TestLoadWASMProviderPath(t *testing.T) {
+	files := fstest.MapFS{
+		"rooted":   {Data: []byte("rooted")},
+		"mod.wasm": {Data: []byte("relative")},
+	}
+	for _, tc := range []struct {
+		name      string
+		path      string
+		firstErr  error
+		wantOpens []string
+		wantData  string
+	}{
+		{"configured name wins", "/mod.wasm", nil, []string{"/mod.wasm"}, "rooted"},
+		{"invalid name", "/mod.wasm", fs.ErrInvalid, []string{"/mod.wasm", "mod.wasm"}, "relative"},
+		{"missing name", "/mod.wasm", fs.ErrNotExist, []string{"/mod.wasm", "mod.wasm"}, "relative"},
+		{"permission denied", "/mod.wasm", fs.ErrPermission, []string{"/mod.wasm"}, ""},
+		{"invalid relative name", "/../mod.wasm", fs.ErrInvalid, []string{"/../mod.wasm"}, ""},
+		{"relative missing", "mod.wasm", fs.ErrNotExist, []string{"mod.wasm"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opened []string
+			source := modulePathFS{open: func(name string) (fs.File, error) {
+				opened = append(opened, name)
+				if name == tc.path {
+					if tc.firstErr != nil {
+						return nil, &fs.PathError{Op: "open", Path: name, Err: tc.firstErr}
+					}
+					return files.Open("rooted")
+				}
+				return files.Open(name)
+			}}
+			reg := testFSRegistry{fsByName: map[string]fsapi.FS{"assets": source}}
+			data, err := LoadWASM(reg, "assets", tc.path)
+			if !slices.Equal(opened, tc.wantOpens) {
+				t.Fatalf("opened %q, want %q", opened, tc.wantOpens)
+			}
+			if tc.wantData == "" {
+				if !errors.Is(err, tc.firstErr) {
+					t.Fatalf("open error = %v, want %v", err, tc.firstErr)
+				}
+			} else if err != nil || string(data) != tc.wantData {
+				t.Fatalf("loaded %q, %v; want %q", data, err, tc.wantData)
+			}
+		})
 	}
 }
 
