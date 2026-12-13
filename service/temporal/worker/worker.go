@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/function"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
@@ -72,12 +73,13 @@ type Worker struct {
 // workerRuntime is the published runtime snapshot used by hot paths.
 // It is replaced atomically on Start/Stop boundaries.
 type workerRuntime struct {
-	worker         worker.Worker
-	temporalClient client.Client
-	funcRegistry   function.Registry
-	clientResource resource.Resource[any]
-	ctx            context.Context
-	taskQueue      string
+	workflowRegistrationErr error
+	worker                  worker.Worker
+	temporalClient          client.Client
+	funcRegistry            function.Registry
+	clientResource          resource.Resource[any]
+	ctx                     context.Context
+	taskQueue               string
 }
 
 // activityRegistration represents a registered activity
@@ -139,6 +141,13 @@ func (w *Worker) Start(ctx context.Context) (<-chan any, error) {
 	if w.runtimeState.Load() != nil {
 		statusCh <- supervisor.StatusFailed
 		return statusCh, fmt.Errorf("worker is already started")
+	}
+
+	// Recheck any workflows registered before the final options were available.
+	registrationErr := validateWorkflowRegistration(&w.config.WorkerOptions)
+	if registrationErr != nil && len(w.workflows) != 0 {
+		statusCh <- supervisor.StatusFailed
+		return statusCh, registrationErr
 	}
 
 	// Acquire client resource
@@ -262,12 +271,13 @@ func (w *Worker) Start(ctx context.Context) (<-chan any, error) {
 	// Create Temporal SDK worker
 	sdkWorker := worker.New(temporalClient, taskQueue, options)
 	runtimeState := &workerRuntime{
-		worker:         sdkWorker,
-		temporalClient: temporalClient,
-		funcRegistry:   funcRegistry,
-		clientResource: clientRes,
-		ctx:            appCtx,
-		taskQueue:      taskQueue,
+		workflowRegistrationErr: registrationErr,
+		worker:                  sdkWorker,
+		temporalClient:          temporalClient,
+		funcRegistry:            funcRegistry,
+		clientResource:          clientRes,
+		ctx:                     appCtx,
+		taskQueue:               taskQueue,
 	}
 
 	// Keep legacy fields synchronized for tests that manually wire dependencies.
@@ -452,6 +462,25 @@ func (w *Worker) UnregisterActivity(name string) error {
 	return nil
 }
 
+// A worker can run activities without a workflow versioning behavior.
+// The SDK panics for disabled workflows or missing behavior. Wippy
+// registers workflows by name and relies on the worker's default behavior.
+func validateWorkflowRegistration(opts *api.WorkerOptionsConfig) error {
+	if opts.DisableWorkflowWorker {
+		return apierror.New(apierror.Invalid, "cannot register workflows with disable_workflow_worker enabled").WithRetryable(apierror.False)
+	}
+	if !opts.UseVersioning {
+		return nil
+	}
+	if opts.DeploymentName == "" || opts.BuildID == "" {
+		return apierror.New(apierror.Invalid, "versioned workflows require deployment_name and build_id").WithRetryable(apierror.False)
+	}
+	if mapVersioningBehavior(opts.DefaultVersioningBehavior) == workflow.VersioningBehaviorUnspecified {
+		return apierror.New(apierror.Invalid, "versioned workflows require default_versioning_behavior pinned or auto_upgrade").WithRetryable(apierror.False)
+	}
+	return nil
+}
+
 // RegisterWorkflow registers a workflow with this worker
 func (w *Worker) RegisterWorkflow(_ context.Context, name string, handler any) error {
 	w.mu.Lock()
@@ -459,6 +488,16 @@ func (w *Worker) RegisterWorkflow(_ context.Context, name string, handler any) e
 
 	if _, exists := w.workflows[name]; exists {
 		return fmt.Errorf("workflow %s already registered", name)
+	}
+
+	// Use the live SDK worker's options until the next start.
+	runtimeState := w.runtimeState.Load()
+	if runtimeState != nil {
+		if runtimeState.workflowRegistrationErr != nil {
+			return runtimeState.workflowRegistrationErr
+		}
+	} else if err := validateWorkflowRegistration(&w.config.WorkerOptions); err != nil {
+		return err
 	}
 
 	reg := &workflowRegistration{
@@ -469,7 +508,7 @@ func (w *Worker) RegisterWorkflow(_ context.Context, name string, handler any) e
 	w.workflows[name] = reg
 
 	// If worker is already running, register immediately
-	if runtimeState := w.runtimeState.Load(); runtimeState != nil && runtimeState.worker != nil {
+	if runtimeState != nil && runtimeState.worker != nil {
 		w.registerWorkflow(runtimeState, reg)
 	}
 
