@@ -271,6 +271,16 @@ func TestStreamRejectsInvalidBuffer(t *testing.T) {
 	`))
 }
 
+func TestStreamPassesOperationNamesToSource(t *testing.T) {
+	l := newStateWithInspector(t, &fakeInspector{})
+	require.NoError(t, l.DoString(`
+		stream = assert(cdc.stream("source", {snapshot=true, ops={"snapshot", "custom_op", " INSERT "}}))
+	`))
+	stream := l.GetGlobal("stream").(*lua.LUserData).Value.(*Stream)
+	require.Equal(t, []string{"snapshot", "custom_op", " INSERT "}, stream.Options.Ops)
+	require.True(t, stream.Options.Snapshot)
+}
+
 func TestStreamRejectsMalformedOptions(t *testing.T) {
 	cases := map[string]string{
 		"tables type":          `{ tables = "accounts" }`,
