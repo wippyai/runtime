@@ -3,8 +3,6 @@
 package system
 
 import (
-	"github.com/wippyai/go-lua/types/contract"
-	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 )
@@ -51,15 +49,14 @@ var sourceType = typ.NewInterface("system.source", []typ.Method{
 	{Name: "load", Type: typ.Func().Returns(loadedSourcesType, typ.NewOptional(typ.LuaError)).Build()},
 })
 
-var memoryLimitResult = contract.NewSpec().WithEffects(effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})
-
-// memory submodule type
+// Keep the numeric success type for direct reads, as for other memory methods.
+// The current checker makes every read optional with an ErrorReturn effect.
 var memoryType = typ.NewInterface("system.memory", []typ.Method{
 	{Name: "stats", Type: typ.Func().Returns(memStatsType, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "allocated", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "heap_objects", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "set_limit", Type: typ.Func().Param("limit", typ.Number).Returns(typ.NewOptional(typ.Integer), typ.NewOptional(typ.LuaError)).Spec(memoryLimitResult).Build()},
-	{Name: "get_limit", Type: typ.Func().Returns(typ.NewOptional(typ.Integer), typ.NewOptional(typ.LuaError)).Spec(memoryLimitResult).Build()},
+	{Name: "set_limit", Type: typ.Func().Param("limit", typ.Number).Returns(typ.Integer, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "get_limit", Type: typ.Func().Returns(typ.Integer, typ.NewOptional(typ.LuaError)).Build()},
 })
 
 // gc submodule type

@@ -41,7 +41,11 @@ func TestMemoryLimitResultTypes(t *testing.T) {
 			invalid   bool
 		}{
 			{"checked", "if err then return nil, err end\nlocal bytes: integer = value\nreturn bytes", false},
-			{"unchecked", "local bytes: number = value\nreturn bytes", true},
+			{"number", "local bytes: number = value\nreturn bytes", false},
+			{"restore", "return system.memory.set_limit(value)", false},
+			{"arithmetic", "return value + 1024", false},
+			{"wrong type", "local bytes: string = value\nreturn bytes", true},
+			{"checked wrong type", "if err then return nil, err end\nlocal bytes: string = value\nreturn bytes", true},
 		} {
 			t.Run(call+"/"+tc.name, func(t *testing.T) {
 				checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
