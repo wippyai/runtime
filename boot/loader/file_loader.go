@@ -101,17 +101,10 @@ func NewFileLoader(log *zap.Logger) *FileLoader {
 	}
 }
 
-// shouldSkipDir returns true if the directory should be skipped
+// Match complete slash-separated io/fs paths at any depth.
 func (l *FileLoader) shouldSkipDir(name string) bool {
-	return l.skipDirs[name]
-}
-
-// A walk may start below an excluded directory. Match whole components
-// even in that case. io/fs paths always use forward slashes.
-func (l *FileLoader) inSkippedDirectory(path string) bool {
-	path = "/" + path
 	for dir := range l.skipDirs {
-		if strings.Contains(path, "/"+dir+"/") {
+		if name == dir || strings.HasSuffix(name, "/"+dir) {
 			return true
 		}
 	}
@@ -131,66 +124,41 @@ func (l *FileLoader) LoadFile(fSys fs.FS, path string) (*FilePayload, error) {
 
 // LoadFS loads all supported files from FS and returns their FilePayloads
 func (l *FileLoader) LoadFS(fSys fs.FS) ([]*FilePayload, error) {
-	payloads := make([]*FilePayload, 0)
-	err := fs.WalkDir(fSys, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		if d.IsDir() {
-			if l.shouldSkipDir(d.Name()) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-
-		if l.inSkippedDirectory(path) {
-			return nil
-		}
-
-		ext := filepath.Ext(path)
-		format, ok := l.ext[ext]
-		if !ok {
-			return nil // Skip unsupported file types
-		}
-
-		p, err := l.loadFileAsPayload(fSys, path, format)
-		if err != nil {
-			l.log.Error("load file as payload",
-				zap.String("path", path),
-				zap.Error(err))
-			return err
-		}
-
-		payloads = append(payloads, p)
-		return nil
-	})
+	payloads, err := l.walk(fSys, ".")
 	if err != nil {
 		return nil, NewWalkFilesystemError(err)
 	}
-
 	return payloads, nil
 }
 
 func (l *FileLoader) LoadDir(fSys fs.FS, dirPath string) ([]*FilePayload, error) {
+	payloads, err := l.walk(fSys, dirPath)
+	if err != nil {
+		return nil, NewWalkDirectoryError(dirPath, err)
+	}
+	return payloads, nil
+}
+
+func (l *FileLoader) walk(fSys fs.FS, root string) ([]*FilePayload, error) {
 	payloads := make([]*FilePayload, 0)
-	err := fs.WalkDir(fSys, dirPath, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fSys, root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-
+		// WalkDir never visits ancestors above the requested root.
+		if path == root {
+			for i, char := range root {
+				if char == '/' && l.shouldSkipDir(root[:i]) {
+					return fs.SkipAll
+				}
+			}
+		}
 		if d.IsDir() {
-			if l.shouldSkipDir(d.Name()) {
+			if l.shouldSkipDir(path) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-
-		if l.inSkippedDirectory(path) {
-			return nil
-		}
-
-		// Process only supported file types
 		ext := filepath.Ext(path)
 		format, ok := l.ext[ext]
 		if !ok {
@@ -208,11 +176,7 @@ func (l *FileLoader) LoadDir(fSys fs.FS, dirPath string) ([]*FilePayload, error)
 		payloads = append(payloads, p)
 		return nil
 	})
-	if err != nil {
-		return nil, NewWalkDirectoryError(dirPath, err)
-	}
-
-	return payloads, nil
+	return payloads, err
 }
 
 // loadFileAsPayload loads the file content and creates a FilePayload.
