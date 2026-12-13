@@ -317,6 +317,8 @@ Returns the source text for this node.
 
 Returned by `treesitter.query()`. Executes tree-sitter queries on syntax trees.
 
+Pattern indices are zero-based. A fractional or out-of-range pattern index raises an argument error.
+
 **Query execution:**
 
 | Method | Signature | Returns | Notes |
@@ -329,8 +331,9 @@ Returned by `treesitter.query()`. Executes tree-sitter queries on syntax trees.
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | pattern_count | () | integer | number of patterns in query |
+| string_count | () | integer | distinct predicate operators and string operands across all patterns |
 | capture_count | () | integer | number of captures defined |
-| capture_name_for_id | (id: integer) | string \| nil | capture name for ID |
+| capture_name_for_id | (id: integer) | string \| nil | capture name, or nil for a fractional or out-of-range ID |
 | capture_index_for_name | (name: string) | integer \| nil | ID for capture name |
 | start_byte_for_pattern | (pattern: integer) | integer | start byte of pattern |
 | end_byte_for_pattern | (pattern: integer) | integer | end byte of pattern |
@@ -341,12 +344,12 @@ Returned by `treesitter.query()`. Executes tree-sitter queries on syntax trees.
 |--------|-----------|---------|-------|
 | set_byte_range | (start: integer, end: integer) | - | limits query to byte range |
 | set_point_range | (start_point: table, end_point: table) | - | limits query to point range |
-| set_match_limit | (limit: integer) | - | sets max matches |
+| set_match_limit | (limit: integer) | - | bounds in-progress matches |
 | get_match_limit | () | integer | returns match limit |
 | did_exceed_match_limit | () | boolean | true if limit exceeded |
 | set_timeout | (duration: string\|number) | - | sets timeout (string like "1s" or nanoseconds) |
 | get_timeout | () | integer | returns timeout in nanoseconds |
-| set_max_start_depth | (depth: integer) | - | sets max traversal depth |
+| set_max_start_depth | (depth: integer) | - | sets maximum depth at which a match can start |
 
 **Pattern control:**
 
@@ -357,7 +360,7 @@ Returned by `treesitter.query()`. Executes tree-sitter queries on syntax trees.
 | is_pattern_rooted | (pattern: integer) | boolean | true if pattern is rooted |
 | is_pattern_non_local | (pattern: integer) | boolean | true if pattern is non-local |
 | is_pattern_guaranteed | (byte_offset: integer) | boolean | true if pattern guaranteed at offset |
-| capture_quantifier | (pattern: integer, id: integer) | number \| nil | quantifier for capture |
+| capture_quantifier | (pattern: integer, id: integer) | number \| nil | quantifier, or nil for a fractional or out-of-range capture ID |
 
 **Predicate methods:**
 
