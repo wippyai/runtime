@@ -457,7 +457,8 @@ so a removed observer does not block Strong names forever.
 
 **Errors (kinds):**
 - `PermissionDenied` — capability gate failed (scope or foreign-pid axis).
-- `AlreadyExists` — a conflicting local or global owner, a conflicting pending reservation, or an EVENTUAL registration error.
+- `AlreadyExists` — another owner holds the name, or a pending reservation conflicts. An unclassified error from a custom EVENTUAL registrar also uses this kind.
+- `Unavailable` — the EVENTUAL registry has stopped.
 - `Invalid` — `scope` was supplied but did not equal a numeric scope constant, or `pid` was not a parseable PID string.
 - `Internal` — registry not available, raft not ready, or transport error.
 - Lua callers should inspect the returned error rather than relying on Go-specific error fields.
