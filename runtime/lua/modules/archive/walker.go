@@ -172,7 +172,11 @@ func walkerWalkNext(l *lua.LState) int {
 	table := resource.GetTable(ctx)
 	l.Push(entryTable(l, e))
 	if table != nil && !e.IsDir {
-		id := streamsys.InsertWithSize(table, readNopCloser{r}, e.Size)
+		id := streamsys.InsertVersionedWithSize(table, readNopCloser{r}, e.Size)
+		if id == 0 {
+			l.RaiseError("archive walk: cannot allocate member stream")
+			return 0
+		}
 		lw.lastStreamID = id
 		l.Push(streammod.NewStream(l, id))
 	} else {
@@ -191,6 +195,7 @@ func walkerExtractAll(l *lua.LState) int {
 		return invalidError(l, "destination must be an fs handle")
 	}
 	prefix, strip, filterFn := extractOptions(l, 3)
+	lw.dropLastStream(l.Context())
 	maxTotal := maxTotalBytes(lw.opts)
 	var total int64
 	count := 0

@@ -19,6 +19,7 @@ type entry struct {
 	value       any
 	typeID      uint32
 	borrowCount uint32
+	generation  uint32
 	valid       bool
 }
 
@@ -26,10 +27,11 @@ type entry struct {
 // Uses a free list for handle reuse to minimize allocations.
 // Thread-safe for concurrent access.
 type Table struct {
-	entries  []entry
-	freeList []Handle
-	mu       sync.RWMutex
-	closed   bool
+	entries    []entry
+	freeList   []Handle
+	mu         sync.RWMutex
+	closed     bool
+	generation uint32
 }
 
 // NewTable creates a new resource table.
@@ -49,21 +51,51 @@ func (t *Table) Insert(typeID uint32, value any) Handle {
 		return 0
 	}
 
-	e := entry{
-		typeID: typeID,
-		value:  value,
-		valid:  true,
-	}
+	return t.insert(typeID, value, 0)
+}
 
-	if len(t.freeList) > 0 {
-		handle := t.freeList[len(t.freeList)-1]
-		t.freeList = t.freeList[:len(t.freeList)-1]
-		t.entries[handle-1] = e
-		return handle
+// InsertVersioned returns a full-width handle for resources whose consumers
+// can retain a reference past automatic retirement. Unlike Insert, reusing
+// the backing slot never revives an earlier versioned handle. Returns zero
+// if closed or out of versions. Callers must preserve all 64 bits.
+func (t *Table) InsertVersioned(typeID uint32, value any) Handle {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.generation == ^uint32(0) {
+		return 0
 	}
+	t.generation++
+	return t.insert(typeID, value, t.generation)
+}
 
-	t.entries = append(t.entries, e)
-	return Handle(len(t.entries))
+func (t *Table) insert(typeID uint32, value any, generation uint32) Handle {
+	e := entry{typeID: typeID, value: value, valid: true, generation: generation}
+	var slot Handle
+	if n := len(t.freeList); n > 0 {
+		slot = t.freeList[n-1]
+		t.freeList = t.freeList[:n-1]
+		t.entries[slot-1] = e
+	} else {
+		if uint64(len(t.entries)) >= uint64(^uint32(0)) {
+			return 0
+		}
+		t.entries = append(t.entries, e)
+		slot = Handle(len(t.entries))
+	}
+	return slot | Handle(generation)<<32
+}
+
+// lookup requires the table lock. The low word is the one-based slot.
+func (t *Table) lookup(h Handle) *entry {
+	slot := uint32(h)
+	if slot == 0 || uint64(slot) > uint64(len(t.entries)) {
+		return nil
+	}
+	e := &t.entries[slot-1]
+	if !e.valid || e.generation != uint32(h>>32) {
+		return nil
+	}
+	return e
 }
 
 // Get retrieves a value by handle, regardless of type.
@@ -75,13 +107,8 @@ func (t *Table) Get(handle Handle) (any, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	idx := handle - 1
-	if int(idx) >= len(t.entries) {
-		return nil, false
-	}
-
-	e := t.entries[idx]
-	if !e.valid {
+	e := t.lookup(handle)
+	if e == nil {
 		return nil, false
 	}
 	return e.value, true
@@ -96,13 +123,8 @@ func (t *Table) GetTyped(handle Handle, typeID uint32) (any, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	idx := handle - 1
-	if int(idx) >= len(t.entries) {
-		return nil, false
-	}
-
-	e := t.entries[idx]
-	if !e.valid || e.typeID != typeID {
+	e := t.lookup(handle)
+	if e == nil || e.typeID != typeID {
 		return nil, false
 	}
 	return e.value, true
@@ -119,13 +141,8 @@ func (t *Table) Remove(handle Handle) (any, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	idx := handle - 1
-	if int(idx) >= len(t.entries) {
-		return nil, false
-	}
-
-	e := &t.entries[idx]
-	if !e.valid {
+	e := t.lookup(handle)
+	if e == nil {
 		return nil, false
 	}
 
@@ -142,7 +159,7 @@ func (t *Table) Remove(handle Handle) (any, bool) {
 	e.valid = false
 	e.value = nil
 	e.borrowCount = 0
-	t.freeList = append(t.freeList, handle)
+	t.freeList = append(t.freeList, Handle(uint32(handle)))
 
 	return value, true
 }
@@ -156,13 +173,8 @@ func (t *Table) Borrow(handle Handle) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	idx := handle - 1
-	if int(idx) >= len(t.entries) {
-		return false
-	}
-
-	e := &t.entries[idx]
-	if !e.valid {
+	e := t.lookup(handle)
+	if e == nil {
 		return false
 	}
 
@@ -179,13 +191,8 @@ func (t *Table) ReturnBorrow(handle Handle) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	idx := handle - 1
-	if int(idx) >= len(t.entries) {
-		return false
-	}
-
-	e := &t.entries[idx]
-	if !e.valid || e.borrowCount == 0 {
+	e := t.lookup(handle)
+	if e == nil || e.borrowCount == 0 {
 		return false
 	}
 
@@ -202,13 +209,8 @@ func (t *Table) TypeID(handle Handle) (uint32, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	idx := handle - 1
-	if int(idx) >= len(t.entries) {
-		return 0, false
-	}
-
-	e := t.entries[idx]
-	if !e.valid {
+	e := t.lookup(handle)
+	if e == nil {
 		return 0, false
 	}
 	return e.typeID, true
@@ -236,7 +238,7 @@ func (t *Table) Each(fn func(Handle, uint32, any) bool) {
 
 	for i, e := range t.entries {
 		if e.valid {
-			if !fn(Handle(i+1), e.typeID, e.value) {
+			if !fn(Handle(i+1)|Handle(e.generation)<<32, e.typeID, e.value) {
 				break
 			}
 		}

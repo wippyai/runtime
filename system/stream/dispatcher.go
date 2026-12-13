@@ -100,6 +100,16 @@ func Insert(table *resource.Table, stream io.Closer) uint64 {
 
 // InsertWithSize adds a stream with known size to the table.
 func InsertWithSize(table *resource.Table, stream io.Closer, size int64) uint64 {
+	return uint64(table.Insert(TypeStream, newEntry(stream, size)))
+}
+
+// InsertVersionedWithSize gives a short-lived stream a distinct handle even
+// when the resource table recycles the preceding stream's slot.
+func InsertVersionedWithSize(table *resource.Table, stream io.Closer, size int64) uint64 {
+	return uint64(table.InsertVersioned(TypeStream, newEntry(stream, size)))
+}
+
+func newEntry(stream io.Closer, size int64) *Entry {
 	entry := &Entry{
 		closer: stream,
 		size:   size,
@@ -118,7 +128,7 @@ func InsertWithSize(table *resource.Table, stream io.Closer, size int64) uint64 
 		entry.caps.Seekable = true
 	}
 
-	return uint64(table.Insert(TypeStream, entry))
+	return entry
 }
 
 // Get retrieves a stream entry by handle.
