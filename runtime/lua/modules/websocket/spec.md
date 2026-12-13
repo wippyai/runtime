@@ -179,12 +179,12 @@ Closes the WebSocket connection.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| code | integer | no | 1000 | Close code (1000-4999) |
-| reason | string | no | "" | Close reason |
+| code | integer | no | 1000 | 1000-1003, 1007-1014 or 3000-4999. NO_STATUS (1005) requests an empty close frame |
+| reason | string | no | "" | Valid UTF-8 up to 123 bytes. Must be empty with NO_STATUS |
 
-**Yields:** until close sent
+Invalid codes and malformed or oversized reasons return `nil, error` before dispatch. The owner still needs to close the client with valid arguments.
 
-Success returns no values. Failure returns `nil, error`. Check the second result for a close failure.
+A valid call yields while the runtime closes the connection. Success returns no values. Argument and registry errors return `nil, error`. The transport logs close-handshake errors at debug level.
 
 ```lua
 client:close(websocket.CLOSE_CODES.NORMAL, "done")
