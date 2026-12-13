@@ -512,3 +512,26 @@ func TestDiagnosticTableShapes(t *testing.T) {
 		"out_of_order": []any{"a", "b"},
 	}, diagnosticTable(l.GetGlobal("detail").(*lua.LTable), nil))
 }
+
+func TestErrorLoggerPreservesOpaqueFieldFormatting(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	core, output := observer.New(zap.DebugLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	opaque := l.NewUserData()
+	opaque.Value = struct{}{}
+	l.SetGlobal("opaque", opaque)
+	require.NoError(t, l.DoString(`
+		logger:error("callback", {error = function() end, component = "test"})
+		logger:error("handle", {error = opaque, component = "test"})
+		logger:error("missing", {component = "test"})
+	`))
+	entries := output.All()
+	require.Len(t, entries, 3)
+	for _, entry := range entries[:2] {
+		require.Equal(t, map[string]any{"component": "test", "error": ""}, entry.ContextMap())
+	}
+	require.Equal(t, map[string]any{"component": "test"}, entries[2].ContextMap())
+}
