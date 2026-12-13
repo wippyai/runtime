@@ -3,8 +3,10 @@
 package loader
 
 import (
+	"encoding/json"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	ctxapi "github.com/wippyai/runtime/api/context"
@@ -152,8 +154,78 @@ func TestYAMLBatchTimestampAndInvalidValues(t *testing.T) {
 	entries, err := load("{day: 2026-12-12}")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"day": "2026-12-12T00:00:00Z"}, entries[0].Data.Data())
-	for _, value := range []string{".inf", ".nan", "{1: text}"} {
+	for _, value := range []string{".inf", ".nan", "{true: text}"} {
 		_, err := load(value)
 		require.Error(t, err, value)
+	}
+}
+
+func TestYAMLFileKeepsNonNumericPayloadRepresentations(t *testing.T) {
+	suite := NewTestSuite()
+	ldr := NewLoader(suite.transcoder, nil, interpolate.NewEntryInterpolator(suite.transcoder))
+	const fields = "{stamp: 2001-02-03, binary: !!binary //8=, id: 9007199254740993}"
+	const headers = "namespace: app\nmeta: {detail: " + fields + "}\n"
+	for _, tc := range []struct {
+		name   string
+		body   string
+		single bool
+	}{
+		{"single explicit", "name: record\nkind: registry.entry\ndata: {detail: " + fields + "}", true},
+		{"single flat", "name: record\nkind: registry.entry\ndetail: " + fields, true},
+		{"batch explicit", "entries: [{name: record, kind: registry.entry, data: {detail: " + fields + "}}]", false},
+		{"batch flat", "entries: [{name: record, kind: registry.entry, detail: " + fields + "}]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := fstest.MapFS{"_index.yaml": {Data: []byte(headers + tc.body)}}
+			entries, err := ldr.LoadFS(ctxapi.NewRootContext(), files)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			data := entries[0].Data.Data().(map[string]any)["detail"].(map[string]any)
+			meta := entries[0].Meta["detail"].(map[string]any)
+			require.Equal(t, "2001-02-03T00:00:00Z", meta["stamp"])
+			require.Equal(t, "\uFFFD\uFFFD", meta["binary"])
+			require.EqualValues(t, int64(9007199254740993), meta["id"])
+			require.Equal(t, meta["id"], data["id"])
+			if tc.single {
+				require.Equal(t, time.Date(2001, 2, 3, 0, 0, 0, 0, time.UTC), data["stamp"])
+				require.Equal(t, "\xff\xff", data["binary"])
+			} else {
+				require.Equal(t, meta, data)
+			}
+		})
+	}
+}
+
+func TestYAMLBatchUsesJSONKeyRules(t *testing.T) {
+	suite := NewTestSuite()
+	ldr := NewLoader(suite.transcoder, nil, interpolate.NewEntryInterpolator(suite.transcoder))
+	for _, tc := range []struct {
+		keys    any
+		name    string
+		mapping string
+	}{
+		{map[any]any{1: 1}, "integer", "{1: 9007199254740993}"},
+		{map[any]any{true: 1}, "boolean", "{true: 9007199254740993}"},
+		{map[any]any{"\xff": 1}, "binary", "{!!binary /w==: 9007199254740993}"},
+		{map[string]any{"\xff": 1}, "merged binary", "{<<: {!!binary /w==: 9007199254740993}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The historical Go JSON decoder determines which key kinds a build supports.
+			encoded, codecErr := json.Marshal(tc.keys)
+			doc := "namespace: app\nentries: [{name: record, kind: registry.entry, data: " + tc.mapping + "}]"
+			entries, err := ldr.LoadFS(ctxapi.NewRootContext(), fstest.MapFS{"_index.yaml": {Data: []byte(doc)}})
+			if codecErr != nil {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			var expected map[string]int
+			require.NoError(t, json.Unmarshal(encoded, &expected))
+			data := entries[0].Data.Data().(map[string]any)
+			require.Len(t, data, len(expected))
+			for key := range expected {
+				require.EqualValues(t, int64(9007199254740993), data[key])
+			}
+		})
 	}
 }
