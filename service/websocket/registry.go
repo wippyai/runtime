@@ -25,14 +25,15 @@ var registryKey = &ctxapi.Key{Name: "websocket.registry", Inherit: false}
 
 // connEntry holds an active WebSocket connection with its message channel.
 type connEntry struct {
-	ctx         context.Context
-	conn        *websocket.Conn
-	msgCh       chan wsapi.Message
-	cancel      context.CancelFunc
-	log         *zap.Logger
-	readTimeout time.Duration
-	closeOnce   sync.Once
-	closed      atomic.Bool
+	ctx          context.Context
+	conn         *websocket.Conn
+	msgCh        chan wsapi.Message
+	cancel       context.CancelFunc
+	log          *zap.Logger
+	readTimeout  time.Duration
+	writeTimeout time.Duration
+	closeOnce    sync.Once
+	closed       atomic.Bool
 	// reclaimedByProcess marks a process-initiated teardown (conn:close or a
 	// subscription reclaim via close/drain/overflow). The relay read loop reads
 	// it to suppress the terminal frame: the process already removed the
@@ -136,18 +137,23 @@ func NewRegistry(table *resource.Table, log *zap.Logger) *Registry {
 
 // Register adds a connection to the registry and starts the read loop.
 func (r *Registry) Register(ctx context.Context, conn *websocket.Conn, bufferSize int, readTimeout time.Duration) uint64 {
+	return r.register(ctx, conn, bufferSize, readTimeout, 0)
+}
+
+func (r *Registry) register(ctx context.Context, conn *websocket.Conn, bufferSize int, readTimeout, writeTimeout time.Duration) uint64 {
 	if bufferSize <= 0 {
 		bufferSize = 16
 	}
 
 	connCtx, cancel := context.WithCancel(ctx)
 	entry := &connEntry{
-		conn:        conn,
-		msgCh:       make(chan wsapi.Message, bufferSize),
-		ctx:         connCtx,
-		cancel:      cancel,
-		readTimeout: readTimeout,
-		log:         r.log,
+		conn:         conn,
+		msgCh:        make(chan wsapi.Message, bufferSize),
+		ctx:          connCtx,
+		cancel:       cancel,
+		readTimeout:  readTimeout,
+		writeTimeout: writeTimeout,
+		log:          r.log,
 	}
 
 	go entry.readLoop()

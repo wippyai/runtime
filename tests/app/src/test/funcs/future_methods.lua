@@ -2,19 +2,18 @@
 
 -- Test: Future methods (is_complete, result, error)
 local assert = require("assert2")
-local funcs = require("funcs")
-
+local gate = require("gate")
 
 local function main()
--- Test is_complete before completion
-	local future = funcs.async("app.test.funcs:slow", 100, "test")
-	assert.not_nil(future, "future created")
+	local futures, release = gate.start(1)
+	local future = futures[1]
+	if not future then error("missing pending future") end
 
 	-- Initially not complete
 	local complete = future:is_complete()
 	assert.eq(complete, false, "future not complete initially")
 
-	-- result() returns (nil, error) when not complete
+	-- result() returns (nil, nil) when not complete
 	local val, rerr = future:result()
 	assert.is_nil(val, "result() returns nil value when not complete")
 	assert.is_nil(rerr, "result() returns nil error when not complete")
@@ -24,10 +23,11 @@ local function main()
 	assert.eq(ok2, false, "error() returns false when not complete")
 	assert.is_nil(err, "error() returns nil when not complete")
 
+	release()
 	-- Wait for completion
 	local payload = future:response():receive()
 	assert.not_nil(payload, "receive returns payload")
-	assert.eq(payload:data().delayed, true, "result is from slow func")
+	assert.eq(payload:data(), 1, "result is from the gated worker")
 
 	-- After completion, is_complete returns true
 	complete = future:is_complete()

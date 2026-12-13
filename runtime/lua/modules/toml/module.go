@@ -46,8 +46,13 @@ func encodeFunc(l *lua.LState) int {
 		return invalidError(l, "table expected")
 	}
 
+	goVal, err := value.ToGoAnyPreservingKeys(luaVal)
+	if err != nil {
+		return invalidError(l, err.Error())
+	}
+
 	var buf bytes.Buffer
-	if err := tomllib.NewEncoder(&buf).Encode(value.ToGoAny(luaVal)); err != nil {
+	if err := tomllib.NewEncoder(&buf).Encode(goVal); err != nil {
 		return internalError(l, err, "encode failed")
 	}
 	if buf.Len() > maxEncodeBytes {

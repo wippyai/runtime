@@ -249,3 +249,32 @@ func TestLuaScanMaxTotalBytesDoesNotLeaveOverBudgetFile(t *testing.T) {
 		t.Fatalf("over-budget scanned file exists or stat failed unexpectedly: %v", err)
 	}
 }
+
+func TestCreateRejectsFormatBeforeOpeningDestination(t *testing.T) {
+	l, dir, _ := setupEngine(t)
+	path := filepath.Join(dir, "keep.zip")
+	require.NoError(t, os.WriteFile(path, []byte("original"), 0o600))
+	run(t, l, `
+		local writer, err = archive.create(appfs, "keep.zip", {format="missing-codec"})
+		assert(writer == nil and err ~= nil)
+		writer, err = archive.create(appfs, "unknown.ext")
+		assert(writer == nil and err ~= nil)
+	`)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(got))
+	require.NoFileExists(t, filepath.Join(dir, "unknown.ext"))
+}
+
+func TestCreateAcceptsExtraOptionFields(t *testing.T) {
+	l, _, _ := setupEngine(t)
+	run(t, l, `
+		local opts = {format="zip", trace_id="job-1"}
+		local writer = assert(archive.create(appfs, "result.zip", opts))
+		assert(writer:add("entry", "value"))
+		assert(writer:close())
+		local reader = assert(archive.open(appfs, "result.zip", opts))
+		assert(reader:read("entry") == "value")
+		assert(reader:close())
+	`)
+}

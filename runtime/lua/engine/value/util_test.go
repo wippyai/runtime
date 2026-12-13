@@ -767,3 +767,21 @@ func TestToGoAny_EmptyTableShape(t *testing.T) {
 		assert.Equal(t, "value", m["key"])
 	})
 }
+
+func TestToGoAnyPreservingKeysRejectsCollidingHashKeys(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	first := lua.NewLuaError(l, "same message")
+	second := lua.NewLuaError(l, "same message")
+	table := l.NewTable()
+	table.RawSet(first, lua.LFalse)
+	table.RawSet(second, lua.LTrue)
+
+	converted, err := ToGoAnyPreservingKeys(table)
+	assert.Nil(t, converted)
+	assert.ErrorContains(t, err, "multiple mapping keys")
+	table.RawSet(second, lua.LNil)
+	converted, err = ToGoAnyPreservingKeys(table)
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]any{"same message": false}, converted)
+}
