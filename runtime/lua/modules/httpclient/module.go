@@ -562,10 +562,6 @@ requests:
 			break
 		}
 		method := strings.ToUpper(methodVal.String())
-		if method == "" {
-			parseErr = "method required"
-			break
-		}
 
 		urlVal := reqTable.RawGetInt(2)
 		if urlVal.Type() != lua.LTString {
@@ -573,10 +569,6 @@ requests:
 			break
 		}
 		urlStr := urlVal.String()
-		if urlStr == "" {
-			parseErr = "URL required"
-			break
-		}
 
 		// Check security
 		if !security.IsAllowed(ctx, "http_client.request", urlStr, nil) {

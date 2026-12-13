@@ -57,8 +57,8 @@ func TestBatchShape(t *testing.T) {
 		{"non-array key", "{{'GET',url},extra={'GET',url}}", "dense array"},
 		{"named tuple", "{{method='GET',url=url}}", "method must be a string"},
 		{"streaming", "{{'GET',url},{'GET',url,{stream=true}}}", "streaming not supported"},
-		{"empty method", "{{'',url}}", "method required"},
-		{"empty URL", "{{'GET',''}}", "URL required"},
+		{"missing method", "{{nil,url}}", "method must be a string"},
+		{"missing URL", "{{'GET'}}", "URL must be a string"},
 		{"non-table options", "{{'GET',url},{'POST',url,'payload'}}", "options must be a table"},
 		{"ordered tuples", "{{'get',url},{'post',url,{body='payload'}}}", ""},
 	} {
