@@ -14,6 +14,7 @@ import (
 
 	ctxapi "github.com/wippyai/runtime/api/context"
 	envapi "github.com/wippyai/runtime/api/env"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	config "github.com/wippyai/runtime/api/service/cdc"
@@ -295,4 +296,34 @@ func TestBuildDSNsCarriesOptions(t *testing.T) {
 	au, err := url.Parse(admin)
 	require.NoError(t, err)
 	assert.Equal(t, "require", au.Query().Get("sslmode"))
+}
+
+func TestManagerStreamReportsSubscriptionError(t *testing.T) {
+	id := registry.NewID("test", "cdc")
+	src := NewSource(SourceOptions{Name: id.String(), Slot: "slot_a"})
+	info := config.SourceInfo{Name: id.String()}
+	manager := &Manager{
+		sources: map[registry.ID]*Source{id: src},
+		infos:   map[registry.ID]config.SourceInfo{id: info},
+	}
+
+	stream, gotInfo, err := manager.Stream(t.Context(), id.String(), config.StreamOptions{Ops: []string{"insert", "udpate"}})
+	require.Nil(t, stream)
+	require.Equal(t, info, gotInfo)
+	var invalid apierror.Error
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, apierror.Invalid, invalid.Kind())
+	require.Equal(t, apierror.False, invalid.Retryable())
+	require.ErrorContains(t, err, "ops[2]")
+	require.Empty(t, src.subs)
+
+	stream, _, err = manager.Stream(t.Context(), id.String(), config.StreamOptions{Ops: []string{" INSERT "}})
+	require.NoError(t, err)
+	require.NotNil(t, stream)
+	stream.Close()
+
+	src.MarkForSlotDrop()
+	stream, _, err = manager.Stream(t.Context(), id.String(), config.StreamOptions{})
+	require.ErrorIs(t, err, config.ErrSourceNotReady)
+	require.Nil(t, stream)
 }

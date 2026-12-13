@@ -53,3 +53,23 @@ end
 `)
 	require.True(t, code.HasErrors(diagnostics), "numeric timeout passed the type check")
 }
+
+func TestSQLExpressionAndTypeHintContracts(t *testing.T) {
+	for _, call := range []string{
+		"sql.as.text('hello')", "sql.as.binary('bytes')",
+		"sql.builder.eq({id = 7})",
+		"sql.builder.and_({sql.builder.gt({score = 5}), {active = 1}})",
+		"sql.builder.or_({sql.builder.eq({a = 1}), sql.builder.eq({b = 2})})",
+	} {
+		diagnostics := checkSQLTypes(t, "local sql = require('sql')\nreturn "+call)
+		require.False(t, code.HasErrors(diagnostics), "%s: %v", call, diagnostics)
+	}
+	for _, call := range []string{
+		"sql.as.string('hello')", "sql.as.bool(true)", "sql.as.json({})",
+		"sql.builder.eq('id', 7)", "sql.builder.and_(sql.builder.eq({a = 1}), sql.builder.eq({b = 2}))",
+		"sql.builder.or_({42})",
+	} {
+		diagnostics := checkSQLTypes(t, "local sql = require('sql')\nreturn "+call)
+		require.True(t, code.HasErrors(diagnostics), "unexpectedly accepted %s", call)
+	}
+}

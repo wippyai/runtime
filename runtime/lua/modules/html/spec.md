@@ -288,7 +288,11 @@ local html = require("html")
 local policy = html.sanitize.new_policy()
 policy:allow_elements("p", "strong", "em", "a")
 policy:allow_attrs("href"):on_elements("a")
-policy:allow_attrs("class"):matching("^[a-zA-Z0-9_-]+$"):globally()
+local builder, err = policy:allow_attrs("class"):matching("^[a-zA-Z0-9_-]+$")
+if err then
+    error(err)
+end
+builder:globally()
 local clean = policy:sanitize('<p class="intro">Hello <strong>world</strong>!</p>')
 
 -- UGC policy with URL restrictions
@@ -310,5 +314,5 @@ policy2:allow_elements("a", "img")
     :allow_url_schemes("https")
     :require_nofollow_on_links(true)
     :allow_images()
-local result = policy2:sanitize(user_input)
+local result = policy2:sanitize('<a href="https://example.com">Example</a>')
 ```

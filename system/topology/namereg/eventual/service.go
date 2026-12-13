@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wippyai/runtime/api/cluster"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/metrics"
 	"github.com/wippyai/runtime/api/pid"
@@ -22,7 +23,7 @@ import (
 
 var (
 	// ErrServiceStopped is returned when calls land on a stopped service.
-	ErrServiceStopped = errors.New("eventualreg: service stopped")
+	ErrServiceStopped error = apierror.New(apierror.Unavailable, "eventualreg: service stopped")
 	// ErrNameAlreadyRegistered is returned when a name conflicts with a
 	// different PID held locally (the cluster-wide check is best-effort
 	// because EVENTUAL is — by design — eventually consistent).

@@ -30,6 +30,7 @@ func TestPublishRespectsSQSByteLimit(t *testing.T) {
 
 	// Capture SDK sends before transport. ElasticMQ 1.6 enforces a smaller batch limit.
 	var batchLengths []int
+	var singleDelay int32
 	d.client = sqs.NewFromConfig(aws.Config{Region: "us-east-1"}, func(o *sqs.Options) {
 		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
 			return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("countPublish", func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
@@ -38,6 +39,7 @@ func TestPublishRespectsSQSByteLimit(t *testing.T) {
 					batchLengths = append(batchLengths, len(input.Entries))
 					return middleware.InitializeOutput{Result: &sqs.SendMessageBatchOutput{}}, middleware.Metadata{}, nil
 				case *sqs.SendMessageInput:
+					singleDelay = input.DelaySeconds
 					batchLengths = append(batchLengths, 1)
 					return middleware.InitializeOutput{Result: &sqs.SendMessageOutput{}}, middleware.Metadata{}, nil
 				}
@@ -50,7 +52,15 @@ func TestPublishRespectsSQSByteLimit(t *testing.T) {
 	for range 10 {
 		msgs = append(msgs, queueapi.NewMessage(payload.NewPayload(strings.Repeat("x", 80<<10), payload.Golang)))
 	}
+	// Framing splits the final message into a single send. Validate its
+	// delay before sending any batch and preserve it on the single send.
+	last := msgs[len(msgs)-1]
+	last.Headers.Set(publishDelaySeconds, 1.5)
+	require.ErrorContains(t, d.Publish(ctx, q, msgs...), publishDelaySeconds)
+	require.Empty(t, batchLengths)
+	last.Headers.Set(publishDelaySeconds, 900)
 	require.NoError(t, d.Publish(ctx, q, msgs...))
+	require.Equal(t, int32(900), singleDelay)
 	require.Equal(t, []int{9, 1}, batchLengths)
 
 	batchLengths = nil
