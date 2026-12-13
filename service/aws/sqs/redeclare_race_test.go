@@ -29,8 +29,9 @@ func TestDeclareQueue_RedeclarationIsRaceFree(t *testing.T) {
 
 	queueID := registry.NewID("app", "orders")
 	driver.queues[queueID] = &declaredQueue{
-		url: "http://local/queues/app-orders",
-		cfg: &queueapi.Config{Codec: "json"},
+		name: queueID.Name,
+		url:  "http://local/queues/app-orders",
+		cfg:  &queueapi.Config{Codec: "json"},
 	}
 
 	ctx := context.Background()

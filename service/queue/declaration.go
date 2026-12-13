@@ -43,14 +43,19 @@ func (h *DeclarationHandler) Add(ctx context.Context, entry registry.Entry) erro
 }
 
 func (h *DeclarationHandler) Update(ctx context.Context, entry registry.Entry) error {
-	if err := h.deleteQueue(ctx, entry.ID); err != nil {
-		return err
-	}
 	return h.addOrUpdateQueue(ctx, entry, "updated")
 }
 
 func (h *DeclarationHandler) Delete(ctx context.Context, entry registry.Entry) error {
-	return h.deleteQueue(ctx, entry.ID)
+	if err := SendAndAwaitManagerAck(ctx, h.bus, event.Event{
+		System: queueapi.System,
+		Kind:   queueapi.Delete,
+		Path:   entry.ID.String(),
+	}, "queue delete"); err != nil {
+		return err
+	}
+	h.logger.Info("queue deleted", zap.String("id", entry.ID.String()))
+	return nil
 }
 
 func (h *DeclarationHandler) addOrUpdateQueue(ctx context.Context, entry registry.Entry, action string) error {
@@ -102,18 +107,6 @@ func (h *DeclarationHandler) addOrUpdateQueue(ctx context.Context, entry registr
 	h.logger.Info("queue "+action,
 		zap.String("id", entry.ID.String()),
 		zap.String("driver", cfg.Driver.String()))
-
-	return nil
-}
-
-func (h *DeclarationHandler) deleteQueue(ctx context.Context, id registry.ID) error {
-	h.bus.Send(ctx, event.Event{
-		System: queueapi.System,
-		Kind:   queueapi.Delete,
-		Path:   id.String(),
-	})
-
-	h.logger.Info("queue deleted", zap.String("id", id.String()))
 
 	return nil
 }

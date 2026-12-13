@@ -4,6 +4,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -105,20 +106,23 @@ func TestDeclarationHandler_Add_DriverNotFound(t *testing.T) {
 }
 
 func TestDeclarationHandler_Delete(t *testing.T) {
-	ctx := context.Background()
-	bus := eventbus.NewBus()
-	queueMgr := &mockQueueManagerForDecl{}
-	dtt := &mockDTTForDecl{}
+	mgr, bus := setupTest()
+	ctx := newDeclarationTestContext(t, bus)
+	require.NoError(t, mgr.Start(ctx))
+	t.Cleanup(func() { require.NoError(t, mgr.Stop()) })
+	handler := NewDeclarationHandler(bus, mgr, &mockDTTForDecl{}, zap.NewNop())
 
-	handler := NewDeclarationHandler(bus, queueMgr, dtt, zap.NewNop())
+	id := registry.NewID("app", "tasks")
+	mgr.queues.Store(id, &queueapi.Queue{ID: id})
+	entry := registry.Entry{ID: id, Kind: queuecfg.Kind}
+	require.NoError(t, handler.Delete(ctx, entry))
+	_, exists := mgr.GetQueue(id)
+	require.False(t, exists)
 
-	entry := registry.Entry{
-		ID:   registry.NewID("app", "tasks"),
-		Kind: queuecfg.Kind,
-	}
-
-	err := handler.Delete(ctx, entry)
-	require.NoError(t, err)
+	cfg := newTestConfig("unavailable")
+	mgr.drivers.Store(cfg.Driver, &rejectingQueueDriver{})
+	entry.Data = payload.New(cfg)
+	require.ErrorContains(t, handler.Add(ctx, entry), "queue unavailable")
 }
 
 func TestDeclarationHandler_Update(t *testing.T) {
@@ -140,6 +144,32 @@ func TestDeclarationHandler_Update(t *testing.T) {
 
 	err := handler.Update(ctx, entry)
 	require.NoError(t, err)
+}
+
+type rejectingQueueDriver struct{ mockDriver }
+
+func (*rejectingQueueDriver) DeclareQueue(context.Context, registry.ID, *queueapi.Config) error {
+	return errors.New("queue unavailable")
+}
+
+func TestRejectedQueueUpdateKeepsPreviousRoute(t *testing.T) {
+	mgr, bus := setupTest()
+	ctx := newDeclarationTestContext(t, bus)
+	require.NoError(t, mgr.Start(ctx))
+	t.Cleanup(func() { require.NoError(t, mgr.Stop()) })
+	current := &mockDriver{}
+	cfg := newTestConfig("current")
+	mgr.drivers.Store(cfg.Driver, current)
+	handler := NewDeclarationHandler(bus, mgr, &mockDTTForDecl{}, zap.NewNop())
+	entry := registry.Entry{ID: registry.NewID("app", "tasks"), Kind: queuecfg.Kind, Data: payload.New(cfg)}
+	require.NoError(t, handler.Add(ctx, entry))
+
+	next := newTestConfig("next")
+	mgr.drivers.Store(next.Driver, &rejectingQueueDriver{})
+	entry.Data = payload.New(next)
+	require.ErrorContains(t, handler.Update(ctx, entry), "queue unavailable")
+	require.NoError(t, mgr.Publish(ctx, entry.ID))
+	require.True(t, current.publishCalled)
 }
 
 type mockQueueManagerForDecl struct {
