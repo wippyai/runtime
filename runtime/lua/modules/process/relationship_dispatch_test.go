@@ -83,6 +83,9 @@ func TestLuaProcessRelationshipDispatch(t *testing.T) {
 				require.ErrorAs(t, result.err, &classified)
 				require.Equal(t, goKind, classified.Kind())
 				require.Equal(t, apierror.False, classified.Retryable())
+				if topo == nil {
+					require.ErrorIs(t, result.err, sysprocess.NewTopologyNotAvailableError())
+				}
 				require.Len(t, values, 2)
 				require.Equal(t, lua.LNil, values[0])
 				luaErr, ok := lua.AsError(values[1])
@@ -94,8 +97,8 @@ func TestLuaProcessRelationshipDispatch(t *testing.T) {
 			call("unmonitor", "", lua.Unknown)
 			call("unlink", "", lua.Unknown)
 			if topo == nil {
-				call("monitor", apierror.Unavailable, lua.Unavailable)
-				call("link", apierror.Unavailable, lua.Unavailable)
+				call("monitor", apierror.Internal, lua.Internal)
+				call("link", apierror.Internal, lua.Internal)
 				return
 			}
 			call("monitor", "", lua.Unknown)

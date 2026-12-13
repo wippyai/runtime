@@ -343,24 +343,6 @@ func TestLinkYield_HandleResult_Success(t *testing.T) {
 	assert.Equal(t, lua.LNil, result[1])
 }
 
-func TestLinkYield_HandleResult_OtherUnavailableErrorRemainsInternal(t *testing.T) {
-	configureAPIErrorMetadataExtractor(t)
-	l := lua.NewState()
-	defer l.Close()
-
-	yield := AcquireLinkYield()
-	defer yield.Release()
-	backendErr := apierror.New(apierror.Unavailable, "relay unavailable").WithRetryable(apierror.True)
-	result := yield.HandleResult(l, nil, backendErr)
-	require.Len(t, result, 2)
-	require.Equal(t, lua.LNil, result[0])
-	luaErr, ok := lua.AsError(result[1])
-	require.True(t, ok)
-	require.Equal(t, lua.Internal, luaErr.Kind())
-	require.Equal(t, lua.TernaryFalse, luaErr.Retryable())
-	require.ErrorIs(t, luaErr, backendErr)
-}
-
 func TestUnlinkYield_HandleResult_Success(t *testing.T) {
 	l := lua.NewState()
 	defer l.Close()

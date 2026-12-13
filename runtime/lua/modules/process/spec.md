@@ -202,7 +202,7 @@ fails the monitoring process, whatever its `trap_links` setting.
 **Errors:**
 - `"monitor requires a destination argument"`
 - `"not allowed to monitor: <pid>"` - permission denied
-- A host without process topology returns a nonretryable `errors.UNAVAILABLE`.
+- A host without process topology returns a nonretryable `errors.INTERNAL`.
 
 ### unmonitor(destination: string) -> boolean, error
 
@@ -231,7 +231,7 @@ Creates bidirectional link with another process. LINK_DOWN events are sent when 
 **Errors:**
 - `"link requires a destination argument"`
 - `"not allowed to link: <pid>"` - permission denied
-- A host without process topology returns a nonretryable `errors.UNAVAILABLE`.
+- A host without process topology returns a nonretryable `errors.INTERNAL`.
 
 **Notes:**
 - LINK_DOWN is only received if `trap_links = true` in process options
