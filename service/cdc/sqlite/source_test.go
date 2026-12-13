@@ -749,3 +749,15 @@ func TestSourceMalformedMutationFaultsClosedStream(t *testing.T) {
 	assert.Equal(t, cdcapi.SourceStateFaulted, source.Info().State)
 	assert.NoError(t, source.Stop(context.Background()))
 }
+
+func TestSnapshotTableIntersectionRespectsSchema(t *testing.T) {
+	tables, empty := intersectTables([]string{"main.items"}, []string{"other.items"})
+	require.True(t, empty)
+	require.Empty(t, tables)
+	tables, empty = intersectTables([]string{"main.items"}, []string{" Items ", "MAIN.items"})
+	require.False(t, empty)
+	require.Equal(t, []string{"main.items"}, tables)
+	tables, empty = intersectTables(nil, nil)
+	require.False(t, empty)
+	require.Empty(t, tables)
+}

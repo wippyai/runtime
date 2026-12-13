@@ -622,3 +622,25 @@ func TestQueryTimeout(t *testing.T) {
 		t.Errorf("query timeout test failed: %v", err)
 	}
 }
+
+func TestAdvertisedLanguagesResolve(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(context.Background())
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+   for name in pairs(treesitter.supported_languages()) do
+     local lang,err=treesitter.language(name)
+     assert(lang, tostring(err))
+   end
+   for _,name in ipairs({"typescript+jsx","tsx"}) do
+     local tree,err=treesitter.parse(name,"const x = <div/>;")
+     assert(tree, tostring(err))
+     assert(not tree:root_node():has_error())
+     tree:close()
+   end
+ `); err != nil {
+		t.Fatal(err)
+	}
+}

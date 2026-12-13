@@ -11,10 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
+	"github.com/wippyai/runtime/api/metrics"
 	"github.com/wippyai/runtime/api/payload"
 	queueapi "github.com/wippyai/runtime/api/queue"
 	"github.com/wippyai/runtime/api/registry"
 	consumerapi "github.com/wippyai/runtime/api/service/queue/consumer"
+	"github.com/wippyai/runtime/internal/telemetrytest"
 	"go.uber.org/zap"
 )
 
@@ -161,4 +163,28 @@ func TestConsumer_SkipsAutoAck_WhenHandlerAlreadyNacked(t *testing.T) {
 		"consumer must not auto-ack when handler already nacked")
 	assert.Equal(t, int32(1), nackCalls.Load(),
 		"consumer must not double-nack when handler already nacked")
+}
+
+func TestConsumer_DeliverySettledBeforeInvocation(t *testing.T) {
+	for outcome, callErr := range map[string]error{"auto_ack": nil, "auto_ack_handler_error": context.DeadlineExceeded} {
+		t.Run(outcome, func(t *testing.T) {
+			rec := telemetrytest.NewRecorder()
+			reg := &mockFuncRegistry{callErr: callErr}
+			cfg := &consumerapi.Config{ConsumerOptions: queueapi.ConsumerOptions{
+				Queue: registry.NewID("test", "jobs"),
+				Func:  registry.NewID("test", "handle"),
+			}}
+			c := NewConsumer(registry.NewID("test", "consumer"), cfg, &mockDriver{}, reg, zap.NewNop(), rec)
+			fail := func(context.Context) error {
+				t.Fatal("unexpected settlement")
+				return nil
+			}
+			d := &queueapi.Delivery{Message: queueapi.NewMessage(payload.New("work")), Ack: fail, Nack: fail}
+			require.True(t, d.MarkSettled())
+			c.processDelivery(context.Background(), d, 1)
+			require.True(t, reg.callCalled.Load())
+			require.True(t, d.Released())
+			require.Equal(t, 1.0, rec.CounterValue(metricMessagesTotal, metrics.Labels{"queue": "test:jobs", "result": outcome}))
+		})
+	}
 }
