@@ -342,6 +342,9 @@ func TestDownloadObjectYieldHandleResult(t *testing.T) {
 
 			result := y.HandleResult(l, tt.data, tt.err)
 
+			if !tt.wantErr && (len(result) != 1 || result[0] != lua.LTrue) {
+				t.Fatalf("expected boolean success, got %v", result)
+			}
 			if tt.wantErr {
 				if len(result) != 2 {
 					t.Fatalf("expected 2 return values for error, got %d", len(result))
@@ -987,7 +990,7 @@ func TestMultipartYields_UnsupportedError(t *testing.T) {
 	}
 }
 
-func newStorageCallState(t *testing.T) (*lua.LState, *lua.LUserData) {
+func newStorageCallState(t testing.TB) (*lua.LState, *lua.LUserData) {
 	t.Helper()
 	l := lua.NewState()
 	t.Cleanup(l.Close)
@@ -1242,5 +1245,145 @@ func assertInvalidLuaResult(t *testing.T, l *lua.LState, returns int) {
 	}
 	if luaErr.Kind() != lua.Invalid {
 		t.Fatalf("error kind = %s, want %s", luaErr.Kind(), lua.Invalid)
+	}
+}
+
+func TestDeleteKeysValidatedBeforeDispatch(t *testing.T) {
+	for _, expr := range []string{`{"a", false}`, `{"a", 42}`, `{"a", ""}`, `{[1]="a",[3]="c"}`, `{"a", extra="b"}`} {
+		t.Run(expr, func(t *testing.T) {
+			l, storage := newStorageCallState(t)
+			if err := l.DoString("keys=" + expr); err != nil {
+				t.Fatal(err)
+			}
+			l.Push(storage)
+			l.Push(l.GetGlobal("keys"))
+			assertInvalidLuaResult(t, l, storageDeleteObjects(l))
+		})
+	}
+}
+func TestDeleteKeysPreserveOrder(t *testing.T) {
+	l, storage := newStorageCallState(t)
+	if err := l.DoString(`keys={"b","042","a"}`); err != nil {
+		t.Fatal(err)
+	}
+	l.Push(storage)
+	l.Push(l.GetGlobal("keys"))
+	if storageDeleteObjects(l) != -1 {
+		t.Fatal("expected dispatch")
+	}
+	y := l.Get(-1).(*DeleteObjectsYield)
+	defer ReleaseDeleteObjectsYield(y)
+	if len(y.Keys) != 3 || y.Keys[0] != "b" || y.Keys[1] != "042" || y.Keys[2] != "a" {
+		t.Fatalf("keys=%q", y.Keys)
+	}
+}
+
+func TestMultipartRejectsNonArrayEntries(t *testing.T) {
+	for _, tc := range []struct {
+		call func(*lua.LState) int
+		expr string
+	}{
+		{storagePresignedPartURLs, `{parts={1,extra=2}}`},
+		{storageCompleteMultipartUpload, `{{part_number=1,etag="ok"},extra={part_number=2,etag="other"}}`},
+	} {
+		l, storage := newStorageCallState(t)
+		if err := l.DoString("arg=" + tc.expr); err != nil {
+			t.Fatal(err)
+		}
+		l.Push(storage)
+		l.Push(lua.LString("object"))
+		l.Push(lua.LString("upload"))
+		l.Push(l.GetGlobal("arg"))
+		assertInvalidLuaResult(t, l, tc.call(l))
+	}
+}
+
+func TestMultipartCreationRejectsUploadConditions(t *testing.T) {
+	for _, field := range []string{"if_match", "if_none_match", "only_if_absent"} {
+		l, storage := newStorageCallState(t)
+		opts := l.CreateTable(0, 1)
+		if field == "only_if_absent" {
+			opts.RawSetString(field, lua.LTrue)
+		} else {
+			opts.RawSetString(field, lua.LString("*"))
+		}
+		l.Push(storage)
+		l.Push(lua.LString("object"))
+		l.Push(opts)
+		assertInvalidLuaResult(t, l, storageCreateMultipartUpload(l))
+	}
+}
+
+func TestMultipartCreationAcceptsDisabledUploadConditions(t *testing.T) {
+	l, storage := newStorageCallState(t)
+	opts := l.CreateTable(0, 4)
+	opts.RawSetString("only_if_absent", lua.LFalse)
+	opts.RawSetString("if_match", lua.LString(""))
+	opts.RawSetString("if_none_match", lua.LString(""))
+	opts.RawSetString("content_type", lua.LString("text/plain"))
+	l.Push(storage)
+	l.Push(lua.LString("object"))
+	l.Push(opts)
+	if got := storageCreateMultipartUpload(l); got != -1 {
+		t.Fatalf("disabled conditions should allow dispatch, got %d return values", got)
+	}
+	y := l.Get(-1).(*CreateMultipartUploadYield)
+	defer ReleaseCreateMultipartUploadYield(y)
+	if y.Options == nil || y.Options.ContentType != "text/plain" {
+		t.Fatalf("multipart options not preserved: %+v", y.Options)
+	}
+}
+
+func TestBatchLengthUsesLiveIntegerKeys(t *testing.T) {
+	l, _ := newStorageCallState(t)
+	parts := l.CreateTable(0, 0)
+	parts.RawSetH(lua.LNumber(1), lua.LString("first"))
+	parts.RawSetH(lua.LNumber(2), lua.LString("second"))
+	if n, dense := denseArrayLength(parts); !dense || n != 2 {
+		t.Fatalf("two contiguous integer keys: length %d, dense %v", n, dense)
+	}
+	parts.RawSetH(lua.LNumber(1), lua.LNil)
+	if _, dense := denseArrayLength(parts); dense {
+		t.Fatal("a missing first part must be rejected")
+	}
+}
+
+func BenchmarkPresignedPartBatch(b *testing.B) {
+	const size = 512
+	for _, tc := range []struct {
+		name     string
+		trailing int
+	}{
+		{"dense", 0},
+		{"cleared_tail", 4096},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			l, storage := newStorageCallState(b)
+			parts := l.CreateTable(size+tc.trailing, 0)
+			for i := 1; i <= size+tc.trailing; i++ {
+				parts.RawSetInt(i, lua.LInteger(i))
+			}
+			for i := size + 1; i <= size+tc.trailing; i++ {
+				parts.RawSetInt(i, lua.LNil)
+			}
+			opts := l.CreateTable(0, 1)
+			opts.RawSetString("parts", parts)
+			l.Push(storage)
+			l.Push(lua.LString("key"))
+			l.Push(lua.LString("upload"))
+			l.Push(opts)
+			b.ReportAllocs()
+			for b.Loop() {
+				if storagePresignedPartURLs(l) != -1 {
+					b.Fatalf("expected a presign command, got %v", l.Get(-1))
+				}
+				y := l.Get(-1).(*PresignedPartURLsYield)
+				if len(y.Options.PartNumbers) != size {
+					b.Fatalf("got %d parts", len(y.Options.PartNumbers))
+				}
+				y.Release()
+				l.Pop(1)
+			}
+		})
 	}
 }

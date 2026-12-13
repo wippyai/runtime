@@ -18,7 +18,11 @@ local function main()
 	})
 	assert.not_nil(actor, "actor should be created")
 
-	local scope = security.new_scope()
+	local spawn_policy, spawn_err = security.policy("app.test.process:spawn_inheritance_grandchild")
+	assert.is_nil(spawn_err, "load grandchild spawn policy")
+	local host_policy, host_err = security.policy("app.test.process:use_inheritance_host")
+	assert.is_nil(host_err, "load process host policy")
+	local scope = security.new_scope({spawn_policy, host_policy})
 	assert.not_nil(scope, "scope should be created")
 
 	-- Spawn the parent worker WITH explicit actor/scope
@@ -47,8 +51,8 @@ local function main()
 	assert.eq(event.from, child_pid, "event from child")
 
 	-- If there's an error, the grandchild didn't inherit security context
-	if event.error then
-		return false, "inheritance failed: " .. tostring(event.error)
+	if event.result.error then
+		return false, "inheritance failed: " .. tostring(event.result.error)
 	end
 
 	return true

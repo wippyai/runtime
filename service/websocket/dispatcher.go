@@ -180,7 +180,7 @@ func (d *Dispatcher) executeConnect(ctx context.Context, cmd wsapi.ConnectCmd, t
 	}
 	conn.SetReadLimit(readLimit)
 
-	id := registry.Register(ctx, conn, cmd.ChannelCapacity, cmd.ReadTimeout)
+	id := registry.register(ctx, conn, cmd.ChannelCapacity, cmd.ReadTimeout, cmd.WriteTimeout)
 	receiver.CompleteYield(tag, id, nil)
 }
 
@@ -202,6 +202,11 @@ func (d *Dispatcher) executeSend(ctx context.Context, cmd wsapi.SendCmd, tag uin
 		msgType = websocket.MessageBinary
 	}
 
+	if entry.writeTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, entry.writeTimeout)
+		defer cancel()
+	}
 	if err := entry.conn.Write(ctx, msgType, cmd.Data); err != nil {
 		receiver.CompleteYield(tag, nil, NewSendError(cmd.ConnID, err))
 		return

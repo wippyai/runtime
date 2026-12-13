@@ -20,7 +20,7 @@ import (
 func TestInvalidVisibilityCannotReplaceCachedConfig(t *testing.T) {
 	id := registry.NewID("app", "orders")
 	old := &queueapi.Config{}
-	d := &Driver{cfg: mustSQSCfg(), queues: map[registry.ID]*declaredQueue{id: {cfg: old}}}
+	d := &Driver{cfg: mustSQSCfg(), queues: map[registry.ID]*declaredQueue{id: {cfg: old, name: id.Name}}}
 	for _, v := range []any{int64(4294967297), 43201, -1, "10", 2.5} {
 		cfg := &queueapi.Config{DriverOptions: attrs.Bag{"sqs": attrs.Bag{optionQueueDefaultVisibilityTimeout: v}}}
 		require.ErrorContains(t, d.DeclareQueue(t.Context(), id, cfg), optionQueueDefaultVisibilityTimeout)
@@ -31,13 +31,19 @@ func TestInvalidVisibilityCannotReplaceCachedConfig(t *testing.T) {
 func TestDeclareQueueSetsVisibilityOnBroker(t *testing.T) {
 	driver := setupDriver(t)
 	id := registry.NewID("app", "visibility-"+uuid.NewString())
-	cfg := &queueapi.Config{DriverOptions: attrs.Bag{"sqs": attrs.Bag{
-		optionQueueDefaultVisibilityTimeout: 120,
-		optionVisibilityTimeout:             45,
-	}}}
+	require.NoError(t, driver.DeclareQueue(t.Context(), id, &queueapi.Config{}))
+	previousURL := driver.queues[id].url
+	cfg := &queueapi.Config{
+		QueueName: id.Name + "-replacement",
+		DriverOptions: attrs.Bag{"sqs": attrs.Bag{
+			optionQueueDefaultVisibilityTimeout: 120,
+			optionVisibilityTimeout:             45,
+		}},
+	}
 	require.NoError(t, driver.DeclareQueue(t.Context(), id, cfg))
 
 	url := aws.String(driver.queues[id].url)
+	require.NotEqual(t, previousURL, *url)
 	got, err := driver.client.GetQueueAttributes(t.Context(), &awssqs.GetQueueAttributesInput{
 		QueueUrl:       url,
 		AttributeNames: []types.QueueAttributeName{types.QueueAttributeNameVisibilityTimeout},

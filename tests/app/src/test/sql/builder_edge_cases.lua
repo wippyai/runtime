@@ -45,7 +45,7 @@ local function main()
 	:from("edge_test")
 	:where({active = 1})
 	:where({category = "A"})
-	:where("value > ?", 100)
+	:where("value > ?", 100.5)
 
 	local rows1, err1 = multi_where:run_with(db):query()
 	assert.is_nil(err1, "multi where should not error")
@@ -130,14 +130,18 @@ local function main()
 
 	-- Test INSERT with prefix and suffix
 	local insert_full = sql.builder.insert("edge_test")
-	:prefix("OR REPLACE")
+	:prefix("WITH input(name, value, active, category) AS (VALUES (?, ?, ?, ?))", "eve", 400, 1, "D")
 	:columns("name", "value", "active", "category")
-	:values("eve", 400, 1, "D")
-	:suffix("RETURNING id")
+	:select(sql.builder.select("name", "value", "active", "category"):from("input"))
+	:suffix("RETURNING value")
 
 	local insert_sql, _ = insert_full:to_sql()
-	assert.contains(insert_sql, "OR REPLACE", "should have prefix")
+	assert.contains(insert_sql, "WITH input", "should have prefix")
 	assert.contains(insert_sql, "RETURNING", "should have suffix")
+	local inserted, insert_err = insert_full:run_with(db):query()
+	assert.is_nil(insert_err, "prefixed insert should execute")
+	assert.eq(#inserted, 1, "RETURNING should yield the inserted row")
+	assert.eq(inserted[1].value, 400, "prefix should bind the inserted value")
 
 	-- Test UPDATE with suffix
 	local update_suffix = sql.builder.update("edge_test")

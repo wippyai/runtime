@@ -126,8 +126,22 @@ local function main()
     assert(updated.op == "update" and updated.before.value == "hello" and updated.after.value == "updated")
     local released, release_err = snapshot:close()
     assert(released and not release_err)
-    db:release()
     io.print("PASS CDC snapshot/live handoff, before images and close")
+
+    local bad_filter = assert(cdc.stream("app:changes", {ops={"insert","udpate"}}))
+    local bad_ch, bad_err = bad_filter:channel()
+    assert(not bad_ch and bad_err and bad_err:kind() == "Invalid", tostring(bad_err))
+    bad_filter:close()
+
+    local filtered = assert(cdc.stream("app:changes", {tables={"items"}, snapshot=true, ops={"snapshot"," INSERT "}}))
+    assert(receive(filtered).op == "snapshot" and receive(filtered).op == "snapshot")
+    execute(db, "UPDATE items SET value='filtered' WHERE id=0")
+    execute(db, "INSERT INTO items VALUES(4, 'after filter', NULL)")
+    local inserted = receive(filtered)
+    assert(inserted.op == "insert" and inserted.after.id == 4)
+    assert(filtered:close())
+    db:release()
+    io.print("PASS CDC snapshot and live operation filters")
 end
 
 return {main = main}
