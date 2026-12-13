@@ -53,6 +53,24 @@ func TestPublishOptionalHeadersAndScalarData(t *testing.T) {
 	}
 }
 
+func TestPublishTableDataAfterRemovingLastField(t *testing.T) {
+	mgr := newMockManager()
+	mgr.addQueue("test:jobs")
+	l := setupStateWithManager(mgr)
+	defer l.Close()
+	require.NoError(t, l.DoString(`
+		for _, key in ipairs({"name", 8, false}) do
+			local body = {[key] = false}
+			assert(queue.publish("test:jobs", body))
+			local cleared = {[key] = false}
+			cleared[key] = nil
+			local ok, err = queue.publish("test:jobs", cleared)
+			assert(ok == nil and err:kind() == errors.INVALID)
+		end
+	`))
+	require.Len(t, mgr.getPublished(), 3)
+}
+
 func TestPublishHeaderValidationFollowsPermissionChecks(t *testing.T) {
 	for _, action := range []string{"queue.publish", "queue.publish.queue"} {
 		t.Run(action, func(t *testing.T) {

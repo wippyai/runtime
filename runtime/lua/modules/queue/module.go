@@ -138,13 +138,8 @@ func publish(l *lua.LState) int {
 	}
 
 	data := l.CheckAny(2)
-	if tbl, ok := data.(*lua.LTable); ok && tbl.Len() == 0 && tbl.RawGetString("") == lua.LNil {
-		// Check if table is completely empty (no array or map entries)
-		empty := true
-		tbl.ForEach(func(_, _ lua.LValue) { empty = false })
-		if empty {
-			return invalidError(l, "message data cannot be empty")
-		}
+	if tbl, ok := data.(*lua.LTable); ok && emptyMessageTable(tbl) {
+		return invalidError(l, "message data cannot be empty")
 	}
 	// Export may freeze the caller's Lua table. Validate all metadata first.
 	msg := queueapi.NewMessage(nil)
@@ -360,6 +355,25 @@ func info(l *lua.LState) int {
 	l.Push(tbl)
 	l.Push(lua.LNil)
 	return 2
+}
+
+func emptyMessageTable(tbl *lua.LTable) bool {
+	for _, v := range tbl.Strdict {
+		if v != lua.LNil {
+			return false
+		}
+	}
+	for _, v := range tbl.Dict {
+		if v != lua.LNil {
+			return false
+		}
+	}
+	for _, v := range tbl.Array {
+		if v != lua.LNil {
+			return false
+		}
+	}
+	return true
 }
 
 func setPublishHeaders(msg *queueapi.Message, raw lua.LValue) string {
