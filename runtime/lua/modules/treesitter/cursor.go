@@ -24,15 +24,15 @@ func pushCursor(l *lua.LState, cw *CursorWrapper) {
 type CursorWrapper struct {
 	cursor        *treesitter.TreeCursor
 	cancelCleanup func()
-	source        nodeSource
+	source        *nodeSource
 	closed        bool
 }
 
 func NewCursor(ctx context.Context, cursor *treesitter.TreeCursor, source *string) *CursorWrapper {
-	return newCursor(ctx, cursor, nodeSource{text: source})
+	return newCursor(ctx, cursor, &nodeSource{text: source})
 }
 
-func newCursor(ctx context.Context, cursor *treesitter.TreeCursor, source nodeSource) *CursorWrapper {
+func newCursor(ctx context.Context, cursor *treesitter.TreeCursor, source *nodeSource) *CursorWrapper {
 	wrapper := &CursorWrapper{
 		cursor: cursor,
 		source: source,
@@ -58,7 +58,7 @@ func (c *CursorWrapper) Close() {
 		return
 	}
 	c.closed = true
-	c.source = nodeSource{}
+	c.source = nil
 	if c.cursor != nil {
 		c.cursor.Close()
 		c.cursor = nil
@@ -220,12 +220,13 @@ func cursorGotoFirstChildForPoint(l *lua.LState) int {
 }
 
 func cursorReset(l *lua.LState) int {
-	cursor := checkCursor(l, 1)
+	cursor := checkOpenCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
 	ud := l.CheckUserData(2)
 	if node, ok := ud.Value.(*NodeWrapper); ok {
+		node.source.checkTree(l, 2)
 		cursor.cursor.Reset(*node.node)
 		cursor.source = node.source
 		return 0
@@ -234,7 +235,7 @@ func cursorReset(l *lua.LState) int {
 }
 
 func cursorResetTo(l *lua.LState) int {
-	cursor := checkCursor(l, 1)
+	cursor := checkOpenCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -277,6 +278,13 @@ func cursorClose(l *lua.LState) int {
 
 // Helper functions
 func checkCursor(l *lua.LState, index int) *CursorWrapper {
+	cursor := checkOpenCursor(l, index)
+	cursor.source.checkTree(l, index)
+	return cursor
+}
+
+// Reset replaces the cursor's previous tree and only requires a live destination cursor.
+func checkOpenCursor(l *lua.LState, index int) *CursorWrapper {
 	ud := l.CheckUserData(index)
 	if v, ok := ud.Value.(*CursorWrapper); ok {
 		if v.closed || v.cursor == nil {

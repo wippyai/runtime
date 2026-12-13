@@ -16,17 +16,25 @@ const typeNode = "treesitter.Node"
 // first byte together when navigating an offset subtree.
 type nodeSource struct {
 	text   *string
+	tree   *TreeWrapper
 	offset uint
+}
+
+// checkTree rejects borrows after their owning Lua tree has been closed.
+func (s *nodeSource) checkTree(l *lua.LState, index int) {
+	if s.tree != nil && s.tree.closed {
+		l.ArgError(index, "Tree is closed")
+	}
 }
 
 // NodeWrapper wraps a tree-sitter Node for Lua integration
 type NodeWrapper struct {
 	node   *treesitter.Node
-	source nodeSource
+	source *nodeSource
 }
 
 // pushNode pushes a Node userdata to the stack
-func pushNode(l *lua.LState, node *treesitter.Node, source nodeSource) {
+func pushNode(l *lua.LState, node *treesitter.Node, source *nodeSource) {
 	value.PushTypedUserData(l, &NodeWrapper{node: node, source: source}, typeNode)
 }
 
@@ -391,6 +399,7 @@ func nodeToSexp(l *lua.LState) int {
 func checkNode(l *lua.LState) *NodeWrapper {
 	ud := l.CheckUserData(1)
 	if v, ok := ud.Value.(*NodeWrapper); ok {
+		v.source.checkTree(l, 1)
 		return v
 	}
 

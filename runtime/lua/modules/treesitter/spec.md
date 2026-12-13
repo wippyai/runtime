@@ -178,7 +178,7 @@ Returned by `treesitter.parse()` or `parser:parse()`. Represents a parsed syntax
 
 #### tree:root_node() → Node, error
 
-Returns the root node of the syntax tree.
+Returns the root node of the syntax tree. Nodes, including query captures, borrow their tree. After the tree closes, using a borrowed node or navigating its cursor raises a Lua argument error. An open cursor can still be reset onto another live tree or closed.
 
 **Returns:**
 - Success: `Node` - root node

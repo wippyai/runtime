@@ -96,7 +96,7 @@ func TestClosedHandlesReleaseSource(t *testing.T) {
 			tree.Close()
 		}
 		assert.Empty(t, tree.source)
-		assert.Nil(t, cursor.source.text)
+		assert.Nil(t, cursor.source)
 		if !storeClose {
 			cleanup()
 		}
@@ -128,4 +128,76 @@ local text, err = tree:root_node():text("")
 			require.Equal(t, tc.wantDiagnostic, code.HasErrors(diagnostics), "%v", diagnostics)
 		})
 	}
+}
+
+func TestBorrowedNodesAndCursorsFollowTreeLifetime(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(context.Background())
+	module, _ := Module.Build()
+	l.SetGlobal(Module.Name, module)
+	require.NoError(t, l.DoString(`
+		local text = "local one = 1"
+		local tree = assert(treesitter.parse("lua", text))
+		local live = assert(treesitter.parse("lua", "return 2"))
+		local query = assert(treesitter.query("lua", "(identifier) @id"))
+		local root = tree:root_node()
+		local offset = tree:root_node_with_offset(2, {row=0, column=2})
+		local cursor = tree:walk()
+		local copy = cursor:copy()
+		local other = live:walk()
+		local nodes = {
+			root, root:child(0), offset, cursor:current_node(),
+			query:captures(root, text)[1].node,
+			query:matches(root, text)[1].captures[1].node,
+		}
+		-- Rebinding before close must detach the cursor from the old tree.
+		cursor:reset(live:root_node())
+		tree:close()
+		local function closed(f)
+			local ok, err = pcall(f)
+			assert(not ok and tostring(err):find("Tree is closed", 1, true), tostring(err))
+		end
+		for _, node in ipairs(nodes) do
+			closed(function() node:text() end)
+		end
+		closed(function() query:matches(root, text) end)
+		closed(function() query:captures(root, text) end)
+		closed(function() other:reset(root) end)
+		closed(function() other:reset_to(copy) end)
+		closed(function() copy:current_node() end)
+		assert(other:current_node():text() == "return 2")
+		assert(cursor:current_node():text() == "return 2")
+		copy:reset_to(cursor)
+		assert(copy:current_node():text() == "return 2")
+
+		local third = assert(treesitter.parse("lua", "return 3"))
+		live:close()
+		copy:reset(third:root_node())
+		assert(copy:current_node():text() == "return 3")
+		other:close()
+		cursor:close()
+		copy:close()
+		query:close()
+		third:close()
+	`))
+}
+
+func TestBorrowedNodeAfterStoreCleanup(t *testing.T) {
+	ctx, cleanup := setupLeakCtx(t)
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(ctx)
+	module, _ := Module.Build()
+	l.SetGlobal(Module.Name, module)
+	require.NoError(t, l.DoString(`
+		local tree = assert(treesitter.parse("lua", "return 1"))
+		node = tree:root_node()
+	`))
+	cleanup()
+	l.SetContext(context.Background())
+	require.NoError(t, l.DoString(`
+		local ok, err = pcall(function() node:text() end)
+		assert(not ok and tostring(err):find("Tree is closed", 1, true))
+	`))
 }
