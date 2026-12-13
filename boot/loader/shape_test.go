@@ -132,15 +132,20 @@ func TestLoadYAMLNumericKinds(t *testing.T) {
 		data := entries[0].Data.Data().(map[string]any)
 		require.Equal(t, 1, data["small"])
 		require.Equal(t, 1.0, data["fractional"])
-		switch n := data["large"].(type) {
-		case int:
-			require.Equal(t, int64(9007199254740993), int64(n))
-		case int64:
-			require.Equal(t, int64(9007199254740993), n)
-		default:
-			t.Fatalf("large YAML integer decoded as %T", n)
-		}
+		requireYAMLInteger(t, int64(9007199254740993), data["large"])
 		require.Equal(t, data["large"], data["nested"].([]any)[0])
+	}
+}
+
+func requireYAMLInteger(t *testing.T, want int64, got any) {
+	t.Helper()
+	switch n := got.(type) {
+	case int:
+		require.Equal(t, want, int64(n))
+	case int64:
+		require.Equal(t, want, n)
+	default:
+		t.Fatalf("expected YAML integer %d, got %T (%v)", want, got, got)
 	}
 }
 
@@ -184,7 +189,7 @@ func TestYAMLFileKeepsNonNumericPayloadRepresentations(t *testing.T) {
 			meta := entries[0].Meta["detail"].(map[string]any)
 			require.Equal(t, "2001-02-03T00:00:00Z", meta["stamp"])
 			require.Equal(t, "\uFFFD\uFFFD", meta["binary"])
-			require.EqualValues(t, int64(9007199254740993), meta["id"])
+			requireYAMLInteger(t, int64(9007199254740993), meta["id"])
 			require.Equal(t, meta["id"], data["id"])
 			if tc.single {
 				require.Equal(t, time.Date(2001, 2, 3, 0, 0, 0, 0, time.UTC), data["stamp"])
@@ -210,7 +215,7 @@ func TestYAMLBatchUsesJSONKeyRules(t *testing.T) {
 		{map[string]any{"\xff": 1}, "merged binary", "{<<: {!!binary /w==: 9007199254740993}}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The historical Go JSON decoder determines which key kinds a build supports.
+			// The Go JSON encoder determines which key kinds a build supports.
 			encoded, codecErr := json.Marshal(tc.keys)
 			doc := "namespace: app\nentries: [{name: record, kind: registry.entry, data: " + tc.mapping + "}]"
 			entries, err := ldr.LoadFS(ctxapi.NewRootContext(), fstest.MapFS{"_index.yaml": {Data: []byte(doc)}})
@@ -224,7 +229,7 @@ func TestYAMLBatchUsesJSONKeyRules(t *testing.T) {
 			data := entries[0].Data.Data().(map[string]any)
 			require.Len(t, data, len(expected))
 			for key := range expected {
-				require.EqualValues(t, int64(9007199254740993), data[key])
+				requireYAMLInteger(t, int64(9007199254740993), data[key])
 			}
 		})
 	}
