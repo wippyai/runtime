@@ -1,41 +1,23 @@
 -- SPDX-License-Identifier: MPL-2.0
 
--- Worker: Listen, receive one message, unlisten, verify no more
 local time = require("time")
 
-local function main()
-	local inbox_ch = process.inbox()
-	local topic_ch = process.listen("test_topic")
+local function main(parent)
+	local inbox = process.inbox()
+	local topic = process.listen("test_topic")
+	assert(process.send(parent, "ready", "subscribed"))
 
-	local received_count = 0
+	local first = channel.select { topic:case_receive(), time.after("2s"):case_receive() }
+	assert(first.channel == topic and first.value == "msg1", "first message did not reach the topic")
+	process.unlisten(topic)
+	assert(process.send(parent, "ready", "unsubscribed"))
 
-	-- Wait for first message on topic
-	local timeout = time.after("2s")
-	local result = channel.select {
-		topic_ch:case_receive(),
-		timeout:case_receive(),
-	}
-
-	if result.channel ~= topic_ch then
-		error("timeout waiting for first message")
-	end
-	received_count = received_count + 1
-
-	-- Unlisten from topic
-	process.unlisten(topic_ch)
-
-	-- Wait for done signal on inbox (second message on test_topic should be dropped)
-	timeout = time.after("2s")
-	result = channel.select {
-		inbox_ch:case_receive(),
-		timeout:case_receive(),
-	}
-
-	if result.channel ~= inbox_ch then
-		error("timeout waiting for done signal")
-	end
-
-	return true
+	local retired = channel.select { topic:case_receive(), default = true }
+	assert(retired.channel == topic and retired.ok == false, "retired listener should be closed")
+	local second = channel.select { inbox:case_receive(), time.after("2s"):case_receive() }
+	assert(second.channel == inbox, "second message did not reach the inbox")
+	assert(second.value:topic() == "test_topic", "unexpected inbox topic")
+	return second.value:data()
 end
 
 return { main = main }
