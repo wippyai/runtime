@@ -15,7 +15,17 @@ import (
 )
 
 // waitSources owns host resource references only, never guest memory.
-type waitSources struct{ sources []preview2.Pollable }
+type waitSources struct {
+	sources           []preview2.Pollable
+	executionDeadline time.Time
+}
+
+func newWaitSources(ctx context.Context, sources []preview2.Pollable) *waitSources {
+	// Function pools dispatch yields with the caller context. Carry the guest's
+	// shorter execution deadline across suspension without retaining its frame.
+	deadline, _ := ctx.Deadline()
+	return &waitSources{sources: sources, executionDeadline: deadline}
+}
 
 func (*waitSources) CmdID() wasmengine.CommandID {
 	return wasmengine.CommandID(socketapi.SocketPollWait)
@@ -36,6 +46,13 @@ func (w *waitSources) ready() []uint32 {
 }
 
 func (w *waitSources) wait(ctx context.Context) ([]uint32, error) {
+	if !w.executionDeadline.IsZero() {
+		if d, ok := ctx.Deadline(); !ok || w.executionDeadline.Before(d) {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, w.executionDeadline)
+			defer cancel()
+		}
+	}
 	// One dispatcher goroutine per suspended poll, no goroutine per source.
 	cases := make([]reflect.SelectCase, 1, len(w.sources)+2)
 	cases[0] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())}
