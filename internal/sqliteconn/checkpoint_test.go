@@ -164,8 +164,6 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 					}
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
 			// The worker may be occupying its sole connection. An independent
 			// read-only connection can inspect the WAL without backfilling it.
 			observer, err := sql.Open("sqlite3", "file:"+file+"?mode=ro&_busy_timeout=0")
@@ -174,12 +172,27 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 				return
 			}
 			defer observer.Close()
-			var busy, frames, backfilled int
-			err = observer.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
-			if err != nil {
-				t.Logf("checkpoint snapshot unavailable: %v", err)
-			} else {
-				t.Logf("checkpoint snapshot: busy=%d frames=%d backfilled=%d", busy, frames, backfilled)
+			snapshot := func(phase string) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				before := commits.Load()
+				var busy, frames, backfilled int
+				err := observer.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
+				t.Logf("%s: batches %d..%d, writer active: %t, WAL bytes: %d",
+					phase, before, commits.Load(), active.Load(), sizeOf(t, file+"-wal"))
+				if err != nil {
+					t.Logf("%s: checkpoint snapshot unavailable: %v", phase, err)
+				} else {
+					t.Logf("%s: checkpoint snapshot: busy=%d frames=%d backfilled=%d", phase, busy, frames, backfilled)
+				}
+			}
+			snapshot("at failure")
+			if active.Load() {
+				stopWriter()
+				// Let the existing worker run without new commits. Physical WAL
+				// length can exceed the threshold even after all frames are reclaimed.
+				time.Sleep(time.Second)
+				snapshot("after one second without writes")
 			}
 		}
 	}()
