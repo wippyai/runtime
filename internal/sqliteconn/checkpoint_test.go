@@ -155,7 +155,7 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 			t.Logf("committed batches: %d; writer active: %t; WAL bytes: %d; threshold: %d", commits.Load(), active.Load(), sizeOf(t, file+"-wal"), threshold)
 			t.Logf("maintenance pool: %+v; writer pool: %+v; truncating: %t",
 				c.checkpointer.own.Stats(), db.Stats(), c.checkpointer.truncating.Load() != nil)
-			// Capture the worker before issuing another command on its sole connection.
+			// Capture the worker before collecting the SQLite snapshot.
 			var stacks bytes.Buffer
 			if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err == nil {
 				for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
@@ -166,8 +166,16 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
+			// The worker may be occupying its sole connection. An independent
+			// read-only connection can inspect the WAL without backfilling it.
+			observer, err := sql.Open("sqlite3", "file:"+file+"?mode=ro&_busy_timeout=0")
+			if err != nil {
+				t.Logf("checkpoint snapshot unavailable: %v", err)
+				return
+			}
+			defer observer.Close()
 			var busy, frames, backfilled int
-			err := c.checkpointer.own.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
+			err = observer.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
 			if err != nil {
 				t.Logf("checkpoint snapshot unavailable: %v", err)
 			} else {
