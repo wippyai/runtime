@@ -151,6 +151,10 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 			return apierror.New(apierror.Invalid, "sqs marshal body").WithCause(err).WithRetryable(apierror.False)
 		}
 
+		if codec == payload.MsgPack && len(body) == 0 {
+			return apierror.New(apierror.Invalid, "sqs: empty MessagePack body").WithRetryable(apierror.False)
+		}
+
 		entry := types.SendMessageBatchRequestEntry{
 			Id:          aws.String(strconv.Itoa(i)),
 			MessageBody: aws.String(encodeBody(codec, body)),

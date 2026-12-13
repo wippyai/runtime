@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	queueapi "github.com/wippyai/runtime/api/queue"
 	"github.com/wippyai/runtime/api/registry"
@@ -41,6 +42,28 @@ func TestMessagePackBodyRoundTrip(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
+}
+
+func TestPublishRejectsEmptyMessagePackBeforeSendingBatch(t *testing.T) {
+	d := setupDriver(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	q := registry.NewID("test", fmt.Sprintf("mp-empty-%d", time.Now().UnixNano()))
+	require.NoError(t, d.DeclareQueue(ctx, q, &queueapi.Config{Codec: payload.MsgPack}))
+	msgs := make([]*queueapi.Message, sqsBatchLimit+1)
+	for i := range msgs {
+		msgs[i] = queueapi.NewMessage(payload.NewPayload([]byte{42}, payload.MsgPack))
+	}
+	// A pre-encoded payload bypasses transcoding. Place it after a full wire batch.
+	msgs[sqsBatchLimit].Body = payload.NewPayload([]byte{}, payload.MsgPack)
+	err := d.Publish(ctx, q, msgs...)
+	var invalid apierror.Error
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, apierror.Invalid, invalid.Kind())
+	require.Equal(t, apierror.False, invalid.Retryable())
+	info, err := d.GetQueueInfo(ctx, q)
+	require.NoError(t, err)
+	require.Equal(t, 0, info.GetInt(queueapi.StatsMessageCount, -1))
 }
 
 func TestSQSBodyEncoding(t *testing.T) {
