@@ -106,6 +106,18 @@ func (l *FileLoader) shouldSkipDir(name string) bool {
 	return l.skipDirs[name]
 }
 
+// A walk may start below an excluded directory. Match whole components
+// even in that case. io/fs paths always use forward slashes.
+func (l *FileLoader) inSkippedDirectory(path string) bool {
+	path = "/" + path
+	for dir := range l.skipDirs {
+		if strings.Contains(path, "/"+dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadFile loads a single file and returns its FilePayload
 func (l *FileLoader) LoadFile(fSys fs.FS, path string) (*FilePayload, error) {
 	ext := filepath.Ext(path)
@@ -132,12 +144,8 @@ func (l *FileLoader) LoadFS(fSys fs.FS) ([]*FilePayload, error) {
 			return nil
 		}
 
-		// Skip files in directories that match skip patterns
-		for skipDir := range l.skipDirs {
-			if strings.Contains(path, skipDir+string(filepath.Separator)) ||
-				strings.HasPrefix(path, skipDir+string(filepath.Separator)) {
-				return nil
-			}
+		if l.inSkippedDirectory(path) {
+			return nil
 		}
 
 		ext := filepath.Ext(path)
@@ -178,12 +186,8 @@ func (l *FileLoader) LoadDir(fSys fs.FS, dirPath string) ([]*FilePayload, error)
 			return nil
 		}
 
-		// Skip files in directories that match skip patterns
-		for skipDir := range l.skipDirs {
-			if strings.Contains(path, skipDir+string(filepath.Separator)) ||
-				strings.HasPrefix(path, skipDir+string(filepath.Separator)) {
-				return nil
-			}
+		if l.inSkippedDirectory(path) {
+			return nil
 		}
 
 		// Process only supported file types

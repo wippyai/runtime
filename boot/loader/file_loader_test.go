@@ -310,3 +310,40 @@ func TestFileLoader(t *testing.T) {
 		}
 	})
 }
+
+func TestFileLoaderSkipDirectoryBoundaries(t *testing.T) {
+	t.Setenv("SKIP_TEST_DIRS", "cache,generated/assets")
+	f := fstest.MapFS{
+		"src/cache/pkg/a.yaml":           {},
+		"src/precache/pkg/b.yaml":        {},
+		"src/generated/assets/c.yaml":    {},
+		"src/pregenerated/assets/d.yaml": {},
+		"src/vendor_node_modules/e.yaml": {},
+		"src/node_modules/f.yaml":        {},
+	}
+	loader := NewFileLoader(nil)
+	for _, root := range []string{".", "src", "src/cache/pkg", "src/precache/pkg"} {
+		t.Run(root, func(t *testing.T) {
+			var got []*FilePayload
+			var err error
+			if root == "." {
+				got, err = loader.LoadFS(f)
+			} else {
+				got, err = loader.LoadDir(f, root)
+			}
+			require.NoError(t, err)
+			var names []string
+			for _, file := range got {
+				names = append(names, file.Source())
+			}
+			switch root {
+			case "src/cache/pkg":
+				require.Empty(t, names)
+			case "src/precache/pkg":
+				require.Equal(t, []string{"src/precache/pkg/b.yaml"}, names)
+			default:
+				require.ElementsMatch(t, []string{"src/precache/pkg/b.yaml", "src/pregenerated/assets/d.yaml", "src/vendor_node_modules/e.yaml"}, names)
+			}
+		})
+	}
+}
