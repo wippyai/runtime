@@ -159,9 +159,6 @@ func TestSpawnerSnapshotsTimeValues(t *testing.T) {
 	l.Push(l.GetGlobal("box"))
 	box := l.GetGlobal("box").(*lua.LTable)
 	original := box.RawGetString("stamp")
-	resource := l.NewUserData()
-	resource.Value = &clock.Timer{}
-	box.RawSetString("timer", resource)
 	custom := l.NewUserData()
 	custom.Value = original.(*lua.LUserData).Value
 	meta := l.NewTable()
@@ -181,7 +178,6 @@ func TestSpawnerSnapshotsTimeValues(t *testing.T) {
 		require.NotSame(t, original, stamp)
 		require.NotSame(t, original.(*lua.LUserData).Value, stamp.Value)
 		delivered := values[0].Data().(*lua.LTable)
-		require.Equal(t, lua.LNil, delivered.RawGetString("timer"))
 		copied := delivered.RawGetString("custom").(*lua.LUserData)
 		copiedMeta := copied.Metatable.(*lua.LTable)
 		require.NotSame(t, meta, copiedMeta)
@@ -245,4 +241,26 @@ func TestSpawnerRejectsUntransferableTableKeys(t *testing.T) {
         rejects(function() return with_messages:spawn("app:worker", "app:host") end)
         assert(nested.entries[timer] == "must not disappear")
     `))
+}
+
+func TestSpawnerRejectsUntransferableValues(t *testing.T) {
+	l, _ := newLuaWithPID(t)
+	handle := l.NewUserData()
+	handle.Value = &clock.Timer{}
+	l.SetGlobal("timer", handle)
+	require.NoError(t, l.DoString(`
+        local plain = process.with_context({})
+        local worker, host = "app:worker", "app:host"
+        local function rejects(f, expected)
+            local ok, err = pcall(f)
+            assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
+        end
+        rejects(function() return plain:exec(worker, host, nil, timer) end, "argument 2 contains userdata")
+        local nested = {records = {{value = timer}}}
+        rejects(function() return plain:spawn(worker, host, nested) end, "argument 1 contains userdata")
+        local staged = plain:with_message("first", nil, false):with_message("second", nested)
+        rejects(function() return staged:spawn(worker, host) end, 'startup message 2 ("second"): argument 1 contains userdata')
+        assert(nested.records[1].value == timer)
+    `))
+	require.Equal(t, lua.LNil, luaconv.ExportPayload(handle).Data())
 }

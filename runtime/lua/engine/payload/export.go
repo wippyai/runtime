@@ -51,7 +51,7 @@ func ExportPayload(value lua.LValue) payload.Payload {
 
 // ExportPayloads snapshots a reusable builder's arguments together. The caller
 // copies supported Go values and returns nil for other userdata. A snapshot
-// fails if conversion would erase a table key.
+// fails if conversion would erase a key or replace unsupported userdata with nil.
 func ExportPayloads(values []lua.LValue, copyUserdata func(any) *lua.LUserData) (payload.Payloads, error) {
 	if len(values) == 0 {
 		return nil, nil
@@ -62,8 +62,8 @@ func ExportPayloads(values []lua.LValue, copyUserdata func(any) *lua.LUserData) 
 	out := make(payload.Payloads, len(values))
 	for i, v := range values {
 		copied := snapshot.copyValue(v)
-		if snapshot.invalidKey {
-			return nil, fmt.Errorf("argument %d contains a table key that cannot be transferred", i+1)
+		if snapshot.failure != "" {
+			return nil, fmt.Errorf("argument %d %s", i+1, snapshot.failure)
 		}
 		out[i] = payload.NewPayload(copied, payload.Lua)
 	}
@@ -74,7 +74,7 @@ type graphCopy struct {
 	tables       map[*lua.LTable]*lua.LTable
 	userdata     map[*lua.LUserData]lua.LValue
 	copyUserdata func(any) *lua.LUserData
-	invalidKey   bool
+	failure      string
 	builder      bool
 }
 
@@ -194,7 +194,7 @@ func (g *graphCopy) deepCopyTable(original *lua.LTable) *lua.LTable {
 		for key, v := range original.Dict {
 			newKey := g.copyValue(key)
 			if newKey == lua.LNil && g.builder {
-				g.invalidKey = true
+				g.failure = "contains a table key that cannot be transferred"
 				return newTable
 			}
 			newValue := g.copyValue(v)
@@ -225,13 +225,10 @@ func (g *graphCopy) copyValue(value lua.LValue) lua.LValue {
 		if luavalue.IsJSONValue(v) {
 			return v
 		}
-		if v.Value == nil {
-			return lua.LNil
-		}
 		if copied := g.userdata[v]; copied != nil {
 			return copied
 		}
-		if g.copyUserdata != nil {
+		if g.copyUserdata != nil && v.Value != nil {
 			if copied := g.copyUserdata(v.Value); copied != nil {
 				g.rememberUserdata(v, copied)
 				if v.Metatable != copied.Metatable {
@@ -246,6 +243,9 @@ func (g *graphCopy) copyValue(value lua.LValue) lua.LValue {
 				g.rememberUserdata(v, copied)
 			}
 			return copied
+		}
+		if g.builder && g.failure == "" {
+			g.failure = "contains userdata that cannot be transferred"
 		}
 		return lua.LNil
 	default:
