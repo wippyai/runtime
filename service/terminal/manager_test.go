@@ -199,6 +199,49 @@ func TestRedirectedInputSurvivesHostUpdate(t *testing.T) {
 	require.Equal(t, "replacement", string(rest))
 }
 
+func TestReattachRedirectedInput(t *testing.T) {
+	for _, mode := range []string{"add", "update"} {
+		t.Run(mode, func(t *testing.T) {
+			previous := os.Stdin
+			t.Cleanup(func() { os.Stdin = previous })
+			input := func(data string) *os.File {
+				r, w, err := os.Pipe()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = r.Close() })
+				_, err = io.WriteString(w, data)
+				require.NoError(t, w.Close())
+				require.NoError(t, err)
+				return r
+			}
+			a, b := input("one\ntwo\n"), input("three\n")
+			manager := NewManager(&mockBus{}, &mockTranscoder{}, &mockCommandRegistry{}, &mockFactory{}, zap.NewNop())
+			first := registry.Entry{ID: registry.NewID("test", "first"), Kind: terminal.Host, Data: payload.New(nil)}
+			other := first
+			other.ID = registry.NewID("test", "other")
+			os.Stdin = a
+			require.NoError(t, manager.Add(t.Context(), first))
+			line, err := manager.hosts[first.ID].stdin.(*streamInput).ReadString('\n')
+			require.NoError(t, err)
+			require.Equal(t, "one\n", line)
+			os.Stdin = b
+			require.NoError(t, manager.Add(t.Context(), other))
+			os.Stdin = a
+			if mode == "update" {
+				require.NoError(t, manager.Update(t.Context(), first))
+			} else {
+				first.ID = registry.NewID("test", "third")
+				require.NoError(t, manager.Add(t.Context(), first))
+			}
+			rest, err := io.ReadAll(manager.hosts[first.ID].stdin)
+			require.NoError(t, err)
+			require.Equal(t, "two\n", string(rest))
+			rest, err = io.ReadAll(manager.hosts[other.ID].stdin)
+			require.NoError(t, err)
+			require.Equal(t, "three\n", string(rest))
+		})
+	}
+}
+
 func TestManager_Delete(t *testing.T) {
 	bus := &mockBus{}
 	dtt := &mockTranscoder{}
