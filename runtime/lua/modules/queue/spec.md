@@ -10,6 +10,12 @@ Message queue operations for publishing and consuming messages. IO, nondetermini
 local queue = require("queue")
 ```
 
+## SQS MessagePack bodies
+
+Consumers on an `application/msgpack` queue accept legacy raw bytes and bodies beginning with `wippy:msgpack:v1:` followed by standard padded Base64. The driver decodes the envelope before delivering the message. An unknown envelope version, empty encoded body or invalid Base64 leaves the message on SQS for redelivery or the queue's configured dead-letter policy.
+
+Upgrade every reader of a shared queue before sending framed bodies. An older reader can interpret the first byte of the prefix as the integer `119` and acknowledge the wrong value.
+
 ## Functions
 
 ### publish(queue_id: string, data: any, headers?: table) → boolean, error
