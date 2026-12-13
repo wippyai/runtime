@@ -4,6 +4,7 @@ package amqp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -49,8 +50,11 @@ const (
 )
 
 type declaredQueue struct {
-	cfg  *queueapi.Config
-	name string
+	cfg        *queueapi.Config
+	name       string
+	limits     queueLimits
+	durable    bool
+	autoDelete bool
 }
 
 // amqpAttachment is a live consumer subscription that must survive
@@ -233,49 +237,63 @@ func deliverOrRelease(
 	}
 }
 
-// buildQueueArgs constructs the amqp091.Table arguments for QueueDeclare.
-// Per-queue AMQP options (in Config.DriverOptions["amqp"]) win; the driver's
-// DefaultQueueTTL / DefaultQueueExpiry serve as fallbacks.
-func (d *Driver) buildQueueArgs(cfg *queueapi.Config) (amqp091.Table, error) {
-	bag := cfg.DriverBag("amqp")
-	args := amqp091.Table{}
-	for _, limit := range []struct {
-		key, arg string
-		fallback time.Duration
-	}{
-		{optionMessageTTL, amqp091.QueueMessageTTLArg, d.cfg.DefaultQueueTTL},
-		{optionQueueExpiry, amqp091.QueueTTLArg, d.cfg.DefaultQueueExpiry},
-	} {
-		duration := limit.fallback
-		if raw, ok := bag[limit.key]; ok {
-			value, ok := raw.(string)
-			parsed, err := time.ParseDuration(value)
-			if !ok || err != nil {
-				return nil, apierror.New(apierror.Invalid, "amqp "+limit.key+" requires a duration string")
-			}
-			duration = parsed
+type queueLimits struct {
+	messageTTLMillis  int64
+	queueExpiryMillis int64
+	maxLength         int64
+}
+
+func queueDurationMillis(bag attrs.Bag, key string, fallback time.Duration) (int64, error) {
+	duration := fallback
+	if raw, ok := bag[key]; ok {
+		value, ok := raw.(string)
+		parsed, err := time.ParseDuration(value)
+		if !ok || err != nil {
+			return 0, apierror.New(apierror.Invalid, "amqp "+key+" requires a duration string")
 		}
-		if duration < 0 || duration%time.Millisecond != 0 {
-			return nil, apierror.New(apierror.Invalid, "amqp "+limit.key+" requires nonnegative whole milliseconds")
-		}
-		// A zero override explicitly suppresses the driver default.
-		if duration > 0 {
-			args[limit.arg] = queueLimitValue(duration.Milliseconds())
-		}
+		duration = parsed
 	}
+	if duration < 0 || duration%time.Millisecond != 0 {
+		return 0, apierror.New(apierror.Invalid, "amqp "+key+" requires nonnegative whole milliseconds")
+	}
+	return duration.Milliseconds(), nil
+}
+
+func (d *Driver) queueLimits(bag attrs.Bag) (queueLimits, error) {
+	ttl, err := queueDurationMillis(bag, optionMessageTTL, d.cfg.DefaultQueueTTL)
+	if err != nil {
+		return queueLimits{}, err
+	}
+	expiry, err := queueDurationMillis(bag, optionQueueExpiry, d.cfg.DefaultQueueExpiry)
+	if err != nil {
+		return queueLimits{}, err
+	}
+	limits := queueLimits{messageTTLMillis: ttl, queueExpiryMillis: expiry}
 	if raw, ok := bag[optionMaxLength]; ok {
 		n, ok := attrs.AsInt(raw)
 		if !ok || n < 0 {
-			return nil, apierror.New(apierror.Invalid, "amqp max_length requires a nonnegative integer")
+			return queueLimits{}, apierror.New(apierror.Invalid, "amqp max_length requires a nonnegative integer")
 		}
-		if n > 0 {
-			args[amqp091.QueueMaxLenArg] = queueLimitValue(int64(n))
-		}
+		limits.maxLength = int64(n)
 	}
-	if len(args) == 0 {
-		return nil, nil
+	return limits, nil
+}
+
+func (limits queueLimits) arguments() amqp091.Table {
+	if limits == (queueLimits{}) {
+		return nil
 	}
-	return args, nil
+	args := amqp091.Table{}
+	if limits.messageTTLMillis > 0 {
+		args[amqp091.QueueMessageTTLArg] = queueLimitValue(limits.messageTTLMillis)
+	}
+	if limits.queueExpiryMillis > 0 {
+		args[amqp091.QueueTTLArg] = queueLimitValue(limits.queueExpiryMillis)
+	}
+	if limits.maxLength > 0 {
+		args[amqp091.QueueMaxLenArg] = queueLimitValue(limits.maxLength)
+	}
+	return args
 }
 
 // Preserve the existing table field type for small limits and widen exactly
@@ -784,33 +802,26 @@ func (d *Driver) DeclareQueue(_ context.Context, queueID registry.ID, cfg *queue
 		return err
 	}
 
-	args, err := d.buildQueueArgs(cfg)
+	bag := cfg.DriverBag("amqp")
+	limits, err := d.queueLimits(bag)
 	if err != nil {
 		return err
 	}
+	name := queueName(queueID, cfg)
+	durable := bag.GetBool(optionDurable, true)
+	autoDelete := bag.GetBool(optionAutoDelete, false)
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Redeclare updates the stored cfg so subsequent Publish / Attach see
-	// the new options. AMQP does not allow a broker-side QueueDeclare with
-	// different args on an existing queue (that's a 406 channel error), so
-	// we do not re-call ch.QueueDeclare here — the cfg update covers
-	// publish-time / consume-time driver behavior.
-	if existing, exists := d.queues[queueID]; exists {
-		existing.cfg = cfg
-		return nil
+	if existing := d.queues[queueID]; existing != nil {
+		// This registration already routes consumers and publishers to this name.
+		name = existing.name
+		if existing.durable == durable && existing.autoDelete == autoDelete && existing.limits == limits {
+			existing.cfg = cfg
+			return nil
+		}
 	}
-
-	name := queueName(queueID, cfg)
-
-	durable := true
-	autoDelete := false
-	if cfg != nil {
-		bag := cfg.DriverBag("amqp")
-		durable = bag.GetBool(optionDurable, true)
-		autoDelete = bag.GetBool(optionAutoDelete, false)
-	}
-
 	ch, err := d.getChannelLocked()
 	if err != nil {
 		return err
@@ -818,20 +829,27 @@ func (d *Driver) DeclareQueue(_ context.Context, queueID registry.ID, cfg *queue
 	defer ch.Close()
 
 	_, err = ch.QueueDeclare(
-		name,       // name
-		durable,    // durable
-		autoDelete, // auto-delete
-		false,      // exclusive
-		false,      // no-wait
-		args,       // args
+		name,               // name
+		durable,            // durable
+		autoDelete,         // auto-delete
+		false,              // exclusive
+		false,              // no-wait
+		limits.arguments(), // args
 	)
 	if err != nil {
+		var brokerErr *amqp091.Error
+		if errors.As(err, &brokerErr) && brokerErr.Code == amqp091.PreconditionFailed {
+			return apierror.New(apierror.Invalid, "amqp declare queue").WithCause(err).WithRetryable(apierror.False)
+		}
 		return apierror.New(apierror.Unavailable, "amqp declare queue").WithCause(err).WithRetryable(apierror.True)
 	}
 
 	d.queues[queueID] = &declaredQueue{
-		name: name,
-		cfg:  cfg,
+		name:       name,
+		cfg:        cfg,
+		limits:     limits,
+		durable:    durable,
+		autoDelete: autoDelete,
 	}
 
 	d.logger.Debug("queue declared",
@@ -1018,20 +1036,6 @@ func (d *Driver) watchConnection(amqpCfg amqp091.Config) {
 // Caller must hold d.mu write lock.
 func (d *Driver) redeclareQueuesLocked() {
 	for queueID, q := range d.queues {
-		durable := true
-		autoDelete := false
-		if q.cfg != nil {
-			bag := q.cfg.DriverBag("amqp")
-			durable = bag.GetBool(optionDurable, true)
-			autoDelete = bag.GetBool(optionAutoDelete, false)
-		}
-
-		args, err := d.buildQueueArgs(q.cfg)
-		if err != nil {
-			d.logger.Error("amqp redeclare: invalid queue limits", zap.String("queue", queueID.String()), zap.Error(err))
-			continue
-		}
-
 		ch, err := d.channelFromConn(d.conn)
 		if err != nil {
 			d.logger.Error("amqp redeclare: failed to open channel",
@@ -1040,7 +1044,7 @@ func (d *Driver) redeclareQueuesLocked() {
 			continue
 		}
 
-		_, err = ch.QueueDeclare(q.name, durable, autoDelete, false, false, args)
+		_, err = ch.QueueDeclare(q.name, q.durable, q.autoDelete, false, false, q.limits.arguments())
 		ch.Close()
 		if err != nil {
 			d.logger.Error("amqp redeclare queue failed",

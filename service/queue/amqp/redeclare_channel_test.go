@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	amqp091 "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
 	queueapi "github.com/wippyai/runtime/api/queue"
@@ -48,7 +49,7 @@ func TestAMQPDriver_Redeclare_IndependentChannelsPerQueue(t *testing.T) {
 	t.Cleanup(func() { _ = driver.Stop(ctx) })
 
 	// Declare one queue with max_length=5 — this will be the conflict
-	// queue once we mutate its recorded cfg below.
+	// queue once we replace its broker definition below.
 	tag := time.Now().Format("150405.000")
 	conflictID := registry.NewID("test", "redeclare-conflict-"+tag)
 	conflictCfg := &queueapi.Config{
@@ -69,17 +70,17 @@ func TestAMQPDriver_Redeclare_IndependentChannelsPerQueue(t *testing.T) {
 		cleanIDs = append(cleanIDs, id)
 	}
 
-	// Mutate the conflict queue's recorded max_length to 99 so that the
-	// redeclare call raises PRECONDITION_FAILED against the existing
-	// broker-side queue (which has max_length=5).
-	driver.mu.Lock()
-	newBag := attrs.NewBag()
-	newBag.Set("amqp", attrs.Bag{optionMaxLength: 99})
-	driver.queues[conflictID].cfg = &queueapi.Config{
-		QueueName:     conflictID.Name,
-		DriverOptions: newBag,
-	}
-	driver.mu.Unlock()
+	// Replace the broker queue with a conflicting definition. Reconnecting
+	// must attempt the original accepted definition and receive a 406.
+	ch, err := driver.getChannel()
+	require.NoError(t, err)
+	defer ch.Close()
+	_, err = ch.QueueDelete(conflictID.Name, false, false, false)
+	require.NoError(t, err)
+	_, err = ch.QueueDeclare(conflictID.Name, true, false, false, false, amqp091.Table{
+		amqp091.QueueMaxLenArg: int32(99),
+	})
+	require.NoError(t, err)
 
 	// Delete the clean queues server-side so the redeclare pass must
 	// actually recreate them — otherwise durable queues persist across

@@ -11,6 +11,7 @@ import (
 	amqp091 "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
+	apierror "github.com/wippyai/runtime/api/error"
 	queueapi "github.com/wippyai/runtime/api/queue"
 	"github.com/wippyai/runtime/api/registry"
 	amqpapi "github.com/wippyai/runtime/api/service/queue/amqp"
@@ -63,15 +64,52 @@ func TestQueueLimitDeclaration(t *testing.T) {
 	}
 }
 
+func TestQueueLimitChangeRequiresBrokerAcceptance(t *testing.T) {
+	d := setupDriver(t)
+	ctx := context.Background()
+	id := registry.NewID("test", "limit-update-"+uuid.NewString())
+	current := &queueapi.Config{DriverOptions: attrs.Bag{"amqp": attrs.Bag{optionMessageTTL: "10s"}}}
+	require.NoError(t, d.DeclareQueue(ctx, id, current))
+	ch, err := d.getChannel()
+	require.NoError(t, err)
+	defer ch.Close()
+	t.Cleanup(func() {
+		c, err := d.getChannel()
+		if err == nil {
+			defer c.Close()
+			_, _ = c.QueueDelete(id.Name, false, false, false)
+		}
+	})
+	next := &queueapi.Config{DriverOptions: attrs.Bag{"amqp": attrs.Bag{optionMessageTTL: "12s"}}}
+	err = d.DeclareQueue(ctx, id, next)
+	var rejected apierror.Error
+	require.ErrorAs(t, err, &rejected)
+	require.Equal(t, apierror.Invalid, rejected.Kind())
+	require.Equal(t, apierror.False, rejected.Retryable())
+	var brokerErr *amqp091.Error
+	require.ErrorAs(t, err, &brokerErr)
+	require.Equal(t, amqp091.PreconditionFailed, brokerErr.Code)
+	require.Same(t, current, d.queues[id].cfg)
+	_, err = ch.QueueDeclare(id.Name, true, false, false, false, amqp091.Table{amqp091.QueueMessageTTLArg: int32(10000)})
+	require.NoError(t, err)
+
+	// A fresh declaration can install the new limit after the old queue is gone.
+	_, err = ch.QueueDelete(id.Name, false, false, false)
+	require.NoError(t, err)
+	require.NoError(t, d.DeclareQueue(ctx, id, next))
+	_, err = ch.QueueDeclare(id.Name, true, false, false, false, amqp091.Table{amqp091.QueueMessageTTLArg: int32(12000)})
+	require.NoError(t, err)
+}
+
 func TestQueueLimitDefaults(t *testing.T) {
 	d := &Driver{cfg: &amqpapi.Config{DefaultQueueTTL: time.Second, DefaultQueueExpiry: 2 * time.Second}}
-	args, err := d.buildQueueArgs(nil)
+	limits, err := d.queueLimits(nil)
 	require.NoError(t, err)
-	require.Equal(t, amqp091.Table{"x-message-ttl": int32(1000), "x-expires": int32(2000)}, args)
-	args, err = d.buildQueueArgs(&queueapi.Config{DriverOptions: attrs.Bag{"amqp": attrs.Bag{optionMessageTTL: "0s", optionQueueExpiry: "0s", optionMaxLength: 0}}})
+	require.Equal(t, amqp091.Table{"x-message-ttl": int32(1000), "x-expires": int32(2000)}, limits.arguments())
+	limits, err = d.queueLimits(attrs.Bag{optionMessageTTL: "0s", optionQueueExpiry: "0s", optionMaxLength: 0})
 	require.NoError(t, err)
-	require.Nil(t, args)
+	require.Nil(t, limits.arguments())
 	d.cfg.DefaultQueueTTL = time.Microsecond
-	_, err = d.buildQueueArgs(nil)
+	_, err = d.queueLimits(nil)
 	require.Error(t, err)
 }
