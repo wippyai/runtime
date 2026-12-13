@@ -11,6 +11,7 @@ import (
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/go-lua/compiler/parse"
 	"github.com/wippyai/go-lua/types/io"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/runtime/lua/code"
 	"github.com/wippyai/runtime/runtime/lua/engine"
 	processmod "github.com/wippyai/runtime/runtime/lua/modules/process"
@@ -28,9 +29,9 @@ func TestTypedListenFiltersAtProcessDelivery(t *testing.T) {
  local stream, err = process.listen("request", {message = true, type = Request})
  if not stream then return nil, tostring(err) end
  type Other = {count: string}
- local incompatible, conflict = process.listen("request", {message = true, type = Other})
+ local incompatible, conflict = pcall(process.listen, "request", {message = true, type = Other})
  if incompatible or not conflict then return nil, "changed validation type" end
- local untyped, missing = process.listen("request", {message = true})
+ local untyped, missing = pcall(process.listen, "request", {message = true})
  if untyped or not missing then return nil, "removed validation" end
  local repeated, retryErr = process.listen("request", {message = true, type = Request})
  if retryErr or repeated ~= stream then return nil, "lost original channel" end
@@ -81,17 +82,25 @@ func TestListenRejectsConflictingDeliveryModes(t *testing.T) {
 	frame, receiver := tc.frameCtxPID(t)
 	proc := newProcessLeakProcess(t, `
  local me = process.pid()
+ local invalid, bad = process.listen("")
+ assert(invalid == nil and bad:kind() == "Invalid")
+ local called, missing, invalidOption = pcall(process.listen, "jobs", {message="yes"})
+ assert(called and missing == nil and invalidOption:kind() == "Invalid")
+ assert(select("#", process.listen("jobs")) == 1)
  local raw = assert(process.listen("jobs"))
  assert(raw == process.listen("jobs", {message=false}))
  assert(process.send(me, "jobs", 1))
- local mixed, err = process.listen("jobs", {message=true})
- assert(not mixed and err)
+ local mixed, err = pcall(process.listen, "jobs", {message=true})
+ assert(not mixed and err:kind() == "AlreadyExists" and not err:retryable())
+ local child = coroutine.create(function() return process.listen("jobs", {message=true}) end)
+ local ran, childErr = coroutine.resume(child)
+ assert(not ran and childErr:kind() == "AlreadyExists")
  assert(process.send(me, "jobs", 2))
  assert(raw:receive()==1 and raw:receive()==2)
  assert(process.unlisten(raw))
  local envelopes = assert(process.listen("jobs", {message=true}))
- local other, conflict = process.listen("jobs")
- assert(not other and conflict)
+ local other, conflict = pcall(function() return process.listen("jobs") end)
+ assert(not other and conflict:kind() == "AlreadyExists")
  assert(process.send(me, "jobs", 17))
  local msg, ok = envelopes:receive()
  assert(ok and msg:topic()=="jobs")
@@ -104,4 +113,25 @@ func TestListenRejectsConflictingDeliveryModes(t *testing.T) {
 	require.NotNil(t, result)
 	require.Nil(t, result.Error, "script: %v", result.Error)
 	require.Equal(t, int64(17), extractProcessInt64(result.Value.Data()))
+}
+
+func TestUncaughtListenConflictStopsCallingProcess(t *testing.T) {
+	tc := setupProcessLeakTest(t, 2)
+	defer tc.Close(t)
+	frame, receiver := tc.frameCtxPID(t)
+	proc := newProcessLeakProcess(t, `
+        assert(process.listen("jobs"))
+        process.listen("jobs", {message = true})
+        error("continued after conflicting subscription")
+    `)
+	ctx, cancel := context.WithTimeout(frame, 5*time.Second)
+	defer cancel()
+	result, err := tc.scheduler.Execute(ctx, receiver, proc, "", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.NotNil(t, result.Error)
+	var conflict apierror.Error
+	require.ErrorAs(t, result.Error, &conflict)
+	require.Equal(t, apierror.AlreadyExists, conflict.Kind())
+	require.Contains(t, result.Error.Error(), "jobs")
 }

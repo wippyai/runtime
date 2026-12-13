@@ -309,7 +309,7 @@ Returns channel for receiving lifecycle events (CANCEL, EXIT, LINK_DOWN, MONITOR
 ### listen(topic: string, options?: table) -> channel?, error?
 
 Subscribe to a nonempty application topic. The `@` prefix is reserved.
-Check for `nil, error` before receiving. Unknown options fail validation.
+Invalid topics and options return `nil, error`. Check the error or assert the channel before receiving.
 
 | Field | Type | Default | Meaning |
 |-------|------|---------|---------|
@@ -318,8 +318,8 @@ Check for `nil, error` before receiving. Unknown options fail validation.
 
 Repeated calls in one process with the same topic and delivery mode reuse one channel when their
 validation contracts match. Independently declared records can match. The
-runtime also checks validation constraints and module-local type bindings. Readers compete for deliveries. A conflicting request
-returns an error and leaves the existing listener intact. To change modes,
+runtime also checks validation constraints and module-local type bindings. Readers compete for deliveries. A conflicting registration raises a nonretryable
+`AlreadyExists` error that Lua can catch with `pcall`. The first listener retains its channel and queued messages. To change modes,
 coordinate the readers and unsubscribe first.
 
 ### unlisten(channel: channel) -> boolean, error?

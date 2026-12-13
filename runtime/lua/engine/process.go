@@ -1138,7 +1138,12 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 				sub, created, err = subs.addWithContract(req.Topic, req.BufSize, &req.contract)
 			}
 			if err != nil {
-				task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
+				var conflict apierror.Error
+				if req.contract.declared && errors.As(err, &conflict) && conflict.Kind() == apierror.AlreadyExists {
+					task.resumeError = lua.WrapErrorWithMetadata(conflict, "subscribe", runtimelua.ErrorMetadata)
+				} else {
+					task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
+				}
 			} else {
 				sub.retainOnUpgrade = sub.retainOnUpgrade || req.RetainOnUpgrade
 				if req.Handler != nil && (created || !req.contract.declared) {
@@ -1904,7 +1909,7 @@ func (p *Process) vmStep(tasks ...*Task) ([]*Task, error) {
 		// The receive is observed when its arguments enter the VM, not when
 		// another coroutine merely wakes this task during a message flush.
 		task.releaseDelivery()
-		state, values, err := p.state.ResumeInto(thread, task.Function(), task.retBuf, task.Resumed...)
+		state, values, err := task.resume(p.state)
 		// ResumeInto copied the arguments into the VM. The task must not keep
 		// the consumed payload alive while its next operation is blocked.
 		clear(task.resumeBuf)

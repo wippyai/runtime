@@ -60,7 +60,8 @@ func TestUntypedListenMessageCompatibility(t *testing.T) {
 	tc := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
 	_, diagnostics, err := tc.Check(`
 local process = require("process")
-local messages = process.listen("request", {message = true})
+local messages, err = process.listen("request", {message = true})
+if err then error(tostring(err)) end
 local msg: process.Message = messages:receive()
 local sender: string = msg:from()
 local topic: string = msg:topic()
@@ -72,4 +73,27 @@ end
 `, "listen_compatibility.lua", map[string]*io.Manifest{"process": ModuleTypes()})
 	require.NoError(t, err)
 	require.False(t, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
+}
+
+func TestListenRequiresCheckingForFailure(t *testing.T) {
+	checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+	for _, options := range []string{"", ", {message = true}", ", {type = Item}", ", {message = true, type = Item}", ", {message = want}", ", {message = want, type = Item}"} {
+		t.Run(options, func(t *testing.T) {
+			const prefix = `local process = require("process")
+type Item = {value: integer}
+local function setup(want: boolean)
+local ch, err = process.listen("jobs"`
+			for _, test := range []struct {
+				guard      string
+				diagnostic bool
+			}{
+				{"", true}, {"if err then error(tostring(err)) end", false},
+			} {
+				source := prefix + options + ")\n" + test.guard + "\nreturn ch:case_receive()\nend"
+				_, diagnostics, err := checker.Check(source, "listen.lua", map[string]*io.Manifest{"process": ModuleTypes()})
+				require.NoError(t, err)
+				require.Equal(t, test.diagnostic, code.HasErrors(diagnostics), "%v", diagnostics)
+			}
+		})
+	}
 }
