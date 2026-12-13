@@ -41,7 +41,8 @@ return b:on_elements("p")`, true},
 func TestSanitizerSpecExample(t *testing.T) {
 	spec, err := os.ReadFile("spec.md")
 	require.NoError(t, err)
-	_, section, found := strings.Cut(string(spec), "\n## Example\n\n```lua\n")
+	markdown := strings.ReplaceAll(string(spec), "\r\n", "\n")
+	_, section, found := strings.Cut(markdown, "\n## Example\n\n```lua\n")
 	require.True(t, found, "missing Lua example")
 	example, _, found := strings.Cut(section, "\n```")
 	require.True(t, found, "missing end of Lua example")
