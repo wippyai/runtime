@@ -3,6 +3,7 @@
 package process
 
 import (
+	"fmt"
 	"strings"
 
 	lua "github.com/wippyai/go-lua"
@@ -239,7 +240,7 @@ type startupMessage struct {
 	values []lua.LValue
 }
 
-func spawnerArguments(l *lua.LState) payload.Payloads {
+func spawnerArguments(l *lua.LState) (payload.Payloads, error) {
 	args := make([]lua.LValue, l.GetTop()-3)
 	for i := range args {
 		args[i] = l.Get(4 + i)
@@ -247,18 +248,25 @@ func spawnerArguments(l *lua.LState) payload.Payloads {
 	return luaconv.ExportPayloads(args, clock.CopyValue)
 }
 
-func (s *Spawner) launchMessages() []*relay.Message {
+func (s *Spawner) launchMessages() ([]*relay.Message, error) {
 	if len(s.messages) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]*relay.Message, len(s.messages))
 	for i, template := range s.messages {
+		values, err := luaconv.ExportPayloads(template.values, clock.CopyValue)
+		if err != nil {
+			for _, msg := range out[:i] {
+				relay.ReleaseMessage(msg)
+			}
+			return nil, fmt.Errorf("startup message %d (%q): %w", i+1, template.topic, err)
+		}
 		msg := relay.AcquireMessage()
 		msg.Topic = template.topic
-		msg.Payloads = luaconv.ExportPayloads(template.values, clock.CopyValue)
+		msg.Payloads = values
 		out[i] = msg
 	}
-	return out
+	return out, nil
 }
 
 // spawnerWithMessage adds a message to be sent after spawn (or to existing process if name taken)
@@ -544,7 +552,11 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		return 0
 	}
 
-	payloads := spawnerArguments(l)
+	payloads, err := spawnerArguments(l)
+	if err != nil {
+		l.RaiseError("%s", err)
+		return 0
+	}
 
 	options := attrs.NewBag()
 	if spawner.hasOpts && spawner.options != nil {
@@ -561,6 +573,11 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		options.Set(process.ProcessLinkKey, true)
 	}
 
+	messages, err := spawner.launchMessages()
+	if err != nil {
+		l.RaiseError("%s", err)
+		return 0
+	}
 	yield := AcquireSpawnYield()
 	yield.Start = &process.Start{
 		HostID:   hostID,
@@ -568,7 +585,7 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		Input:    payloads,
 		Context:  buildSpawnerContext(spawner),
 		Options:  options,
-		Messages: spawner.launchMessages(),
+		Messages: messages,
 	}
 
 	l.Push(yield)
@@ -622,7 +639,11 @@ func spawnerExec(l *lua.LState) int {
 		return 0
 	}
 
-	payloads := spawnerArguments(l)
+	payloads, err := spawnerArguments(l)
+	if err != nil {
+		l.RaiseError("%s", err)
+		return 0
+	}
 
 	yield := AcquireExecYield()
 	yield.Source = regID

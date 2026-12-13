@@ -3,6 +3,7 @@
 package process
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -197,4 +198,51 @@ func TestSpawnerSnapshotsTimeValues(t *testing.T) {
 		`))
 	}
 	require.Equal(t, lua.LNil, luaconv.ExportPayload(original).Data())
+}
+
+func TestSpawnerKeepsWrappedErrorKeyIdentity(t *testing.T) {
+	l, _ := newLuaWithPID(t)
+	key := l.NewUserData()
+	key.Value = errors.New("upstream failure")
+	l.SetGlobal("cause", key)
+	require.NoError(t, l.DoString(`
+        entries = {[cause] = "kept"}
+        assert(next(entries) == cause)
+        builder = process.with_context({}):with_message("errors", entries, cause)
+    `))
+	l.SetTop(0)
+	l.Push(l.GetGlobal("builder"))
+	l.Push(lua.LString("app:worker"))
+	l.Push(lua.LString("app:host"))
+	require.Equal(t, -1, spawnerSpawn(l))
+	y := l.Get(-1).(*SpawnYield)
+	defer y.Release()
+	msg := y.Start.Messages[0]
+	defer relay.ReleaseMessage(msg)
+	entries := msg.Payloads[0].Data().(*lua.LTable)
+	cause := msg.Payloads[1].Data().(*lua.Error)
+	require.Equal(t, lua.LString("kept"), entries.RawGetH(cause))
+	k, v := entries.Next(lua.LNil)
+	require.Same(t, cause, k)
+	require.Equal(t, lua.LString("kept"), v)
+}
+
+func TestSpawnerRejectsUntransferableTableKeys(t *testing.T) {
+	l, _ := newLuaWithPID(t)
+	timer := l.NewUserData()
+	timer.Value = &clock.Timer{}
+	l.SetGlobal("timer", timer)
+	require.NoError(t, l.DoString(`
+        local nested = {entries = {[timer] = "must not disappear"}}
+        local plain = process.with_context({})
+        local with_messages = plain:with_message("first", 1):with_message("second", nested)
+        local function rejects(f)
+            local ok, err = pcall(f)
+            assert(not ok and tostring(err):find("table key", 1, true), tostring(err))
+        end
+        rejects(function() return plain:spawn("app:worker", "app:host", nested) end)
+        rejects(function() return plain:exec("app:worker", "app:host", nested) end)
+        rejects(function() return with_messages:spawn("app:worker", "app:host") end)
+        assert(nested.entries[timer] == "must not disappear")
+    `))
 }

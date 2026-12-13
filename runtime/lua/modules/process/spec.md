@@ -609,7 +609,7 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
 
-A builder can launch more than once. Each launch copies the current table values in its queued messages. Later edits in the caller or receiver do not change a message already sent. If two arguments in one launch or one startup message refer to the same table, the receiver sees the same copied table through both arguments. Builder arguments and startup messages also preserve timestamps, durations and locations, including when used as table keys. Timer and ticker handles remain local to their owner.
+A builder can launch more than once. Each launch copies the current table values in its queued messages. Later edits in the caller or receiver do not change a message already sent. If two arguments in one launch or one startup message refer to the same table, the receiver sees the same copied table through both arguments. Builder arguments and startup messages also preserve timestamps, durations and locations, including when used as table keys. Timer and ticker handles remain local to their owner. If a table key cannot cross the process boundary, the builder raises an error before dispatching the launch or its startup messages.
 
 A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 

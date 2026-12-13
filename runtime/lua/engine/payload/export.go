@@ -4,6 +4,7 @@ package payload
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 
 	lua "github.com/wippyai/go-lua"
@@ -49,25 +50,32 @@ func ExportPayload(value lua.LValue) payload.Payload {
 }
 
 // ExportPayloads snapshots a reusable builder's arguments together. The caller
-// copies supported Go values and returns nil for other userdata.
-func ExportPayloads(values []lua.LValue, copyUserdata func(any) *lua.LUserData) payload.Payloads {
+// copies supported Go values and returns nil for other userdata. A snapshot
+// fails if conversion would erase a table key.
+func ExportPayloads(values []lua.LValue, copyUserdata func(any) *lua.LUserData) (payload.Payloads, error) {
 	if len(values) == 0 {
-		return nil
+		return nil, nil
 	}
 	tables := visitedMapPool.Get().(map[*lua.LTable]*lua.LTable)
 	defer releaseVisited(tables)
-	snapshot := graphCopy{tables: tables, copyUserdata: copyUserdata}
+	snapshot := graphCopy{tables: tables, copyUserdata: copyUserdata, builder: true}
 	out := make(payload.Payloads, len(values))
 	for i, v := range values {
-		out[i] = payload.NewPayload(snapshot.copyValue(v), payload.Lua)
+		copied := snapshot.copyValue(v)
+		if snapshot.invalidKey {
+			return nil, fmt.Errorf("argument %d contains a table key that cannot be transferred", i+1)
+		}
+		out[i] = payload.NewPayload(copied, payload.Lua)
 	}
-	return out
+	return out, nil
 }
 
 type graphCopy struct {
 	tables       map[*lua.LTable]*lua.LTable
-	userdata     map[*lua.LUserData]*lua.LUserData
+	userdata     map[*lua.LUserData]lua.LValue
 	copyUserdata func(any) *lua.LUserData
+	invalidKey   bool
+	builder      bool
 }
 
 func releaseVisited(visited map[*lua.LTable]*lua.LTable) {
@@ -185,6 +193,10 @@ func (g *graphCopy) deepCopyTable(original *lua.LTable) *lua.LTable {
 		newTable.Dict = make(map[lua.LValue]lua.LValue, len(original.Dict))
 		for key, v := range original.Dict {
 			newKey := g.copyValue(key)
+			if newKey == lua.LNil && g.builder {
+				g.invalidKey = true
+				return newTable
+			}
 			newValue := g.copyValue(v)
 			newTable.Dict[newKey] = newValue
 		}
@@ -216,15 +228,12 @@ func (g *graphCopy) copyValue(value lua.LValue) lua.LValue {
 		if v.Value == nil {
 			return lua.LNil
 		}
+		if copied := g.userdata[v]; copied != nil {
+			return copied
+		}
 		if g.copyUserdata != nil {
-			if copied := g.userdata[v]; copied != nil {
-				return copied
-			}
 			if copied := g.copyUserdata(v.Value); copied != nil {
-				if g.userdata == nil {
-					g.userdata = make(map[*lua.LUserData]*lua.LUserData)
-				}
-				g.userdata[v] = copied
+				g.rememberUserdata(v, copied)
 				if v.Metatable != copied.Metatable {
 					copied.Metatable = g.copyValue(v.Metatable)
 				}
@@ -232,10 +241,21 @@ func (g *graphCopy) copyValue(value lua.LValue) lua.LValue {
 			}
 		}
 		if err, ok := v.Value.(error); ok {
-			return lua.WrapError(err, "export")
+			copied := lua.WrapError(err, "export")
+			if g.builder {
+				g.rememberUserdata(v, copied)
+			}
+			return copied
 		}
 		return lua.LNil
 	default:
 		return value
 	}
+}
+
+func (g *graphCopy) rememberUserdata(source *lua.LUserData, copied lua.LValue) {
+	if g.userdata == nil {
+		g.userdata = make(map[*lua.LUserData]lua.LValue)
+	}
+	g.userdata[source] = copied
 }
