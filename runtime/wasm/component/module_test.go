@@ -93,15 +93,15 @@ func TestLoadWASMProviderPath(t *testing.T) {
 		name      string
 		path      string
 		firstErr  error
-		wantOpens []string
 		wantData  string
+		wantOpens []string
 	}{
-		{"configured name wins", "/mod.wasm", nil, []string{"/mod.wasm"}, "rooted"},
-		{"invalid name", "/mod.wasm", fs.ErrInvalid, []string{"/mod.wasm", "mod.wasm"}, "relative"},
-		{"missing name", "/mod.wasm", fs.ErrNotExist, []string{"/mod.wasm", "mod.wasm"}, "relative"},
-		{"permission denied", "/mod.wasm", fs.ErrPermission, []string{"/mod.wasm"}, ""},
-		{"invalid relative name", "/../mod.wasm", fs.ErrInvalid, []string{"/../mod.wasm"}, ""},
-		{"relative missing", "mod.wasm", fs.ErrNotExist, []string{"mod.wasm"}, ""},
+		{"configured name wins", "/mod.wasm", nil, "rooted", []string{"/mod.wasm"}},
+		{"invalid name", "/mod.wasm", fs.ErrInvalid, "relative", []string{"/mod.wasm", "mod.wasm"}},
+		{"missing name", "/mod.wasm", fs.ErrNotExist, "relative", []string{"/mod.wasm", "mod.wasm"}},
+		{"permission denied", "/mod.wasm", fs.ErrPermission, "", []string{"/mod.wasm"}},
+		{"invalid relative name", "/../mod.wasm", fs.ErrInvalid, "", []string{"/../mod.wasm"}},
+		{"relative missing", "mod.wasm", fs.ErrNotExist, "", []string{"mod.wasm"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var opened []string
