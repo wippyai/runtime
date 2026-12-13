@@ -30,9 +30,10 @@ properties correctly. On the consumer side, `Message:header()` and
 `Message:headers()` normalize every value to a string; missing or nil values
 are exposed as nil.
 
-Use neutral metadata such as `correlation_id` for application tracing.
-Driver-prefixed keys such as `amqp.expiration` can control broker behavior.
-Check the selected driver before assuming a field will be returned to the consumer.
+Neutral keys include `correlation_id`, `reply_to`, `content_type`, `message_type`,
+`encoding`, `schema`, `source`, `traceparent` and `tracestate`. Driver-prefixed
+keys such as `amqp.expiration` and `sqs.delay_seconds` set broker properties.
+The selected driver determines which of those properties reach the consumer.
 
 The keys `attempts`, `x_original_queue`, `x_dead_letter_reason` and
 `x_dead_letter_time` are reserved for delivery bookkeeping. Omit headers
