@@ -92,3 +92,31 @@ func TestLifecycleEventsSurviveUpgradeInOrderExactlyOnce(t *testing.T) {
 	require.Equal(t, processapi.StepIdle, out.Status())
 	require.Equal(t, "3", next.State().GetGlobal("processed").String())
 }
+
+func TestTrappedLinkFailureSurvivesUpgrade(t *testing.T) {
+	old := newLifecycleUpgradeProcess(t, `
+  assert(process.set_options({trap_links=true}))
+  upgrade_gate():receive()
+  process.upgrade()
+ `)
+	var out processapi.StepOutput
+	require.NoError(t, old.Step(nil, &out))
+	require.Equal(t, processapi.StepIdle, out.Status())
+	target := pid.PID{Host: "test", UniqID: "owner"}
+	child := pid.PID{Host: "test", UniqID: "child"}
+	require.NoError(t, old.Step([]processapi.Event{
+		{Type: processapi.EventMessage, Data: relay.NewPackage(topology.SystemPID, target, topology.TopicEvents, payload.New(&topology.ExitEvent{Kind: topology.LinkDown, From: child}))},
+		{Type: processapi.EventMessage, Data: relay.NewPackage(child, target, "upgrade-gate", payload.New("go"))},
+	}, &out))
+	require.Equal(t, processapi.StepUpgrade, out.Status())
+	next := newLifecycleUpgradeProcess(t, `
+  assert(process.set_options({trap_links=true}))
+  local event=process.events():receive()
+  assert(event.kind==process.event.LINK_DOWN)
+  observed=event.from
+  process.events():receive()
+ `)
+	require.NoError(t, old.TransferUpgradeState(next))
+	require.NoError(t, next.Step(nil, &out))
+	require.Equal(t, child.String(), next.State().GetGlobal("observed").String())
+}

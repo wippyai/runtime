@@ -99,13 +99,17 @@ func (s *sourceAdapter) Info() config.SourceInfo {
 	source.mu.Lock()
 	state := source.state
 	sourceErr := source.sourceErr
+	publication := source.activePublication
+	if publication == "" {
+		publication = source.publication
+	}
 	source.mu.Unlock()
 
 	info := config.SourceInfo{
 		Kind:        config.Postgres,
 		Name:        source.name,
 		Slot:        source.slot,
-		Publication: source.publication,
+		Publication: publication,
 		Tables:      append([]string(nil), source.tables...),
 		// Streaming is a legacy field describing the configured pgoutput
 		// protocol mode, not the current lifecycle state. State is exposed by

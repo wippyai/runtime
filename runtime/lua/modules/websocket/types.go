@@ -31,10 +31,11 @@ func init() {
 		}
 	}
 
+	subscription := typ.Func().Param("self", typ.Self).Returns(messageChannelType, typ.NewOptional(typ.LuaError)).Build()
 	clientType = typ.NewInterface("websocket.Client", []typ.Method{
 		{Name: "send", Type: typ.Func().Param("self", typ.Self).Param("message", typ.String).OptParam("type", typ.Number).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "receive", Type: typ.Func().Param("self", typ.Self).Returns(messageType, typ.NewOptional(typ.LuaError)).Build()},
-		{Name: "channel", Type: typ.Func().Param("self", typ.Self).Returns(messageChannelType, typ.NewOptional(typ.LuaError)).Build()},
+		{Name: "receive", Type: subscription},
+		{Name: "channel", Type: subscription},
 		{Name: "close", Type: typ.Func().Param("self", typ.Self).OptParam("code", typ.Number).OptParam("message", typ.String).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "ping", Type: typ.Func().Param("self", typ.Self).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	})

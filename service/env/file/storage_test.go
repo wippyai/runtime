@@ -270,3 +270,19 @@ func BenchmarkStorage_List(b *testing.B) {
 		_, _ = storage.List(ctx)
 	}
 }
+
+func TestStorage_ListMatchesGetForDuplicateKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.env")
+	require.NoError(t, os.WriteFile(path, []byte("MODE=compact # initial\nSIZE=\n MODE = wide\nSIZE=25\nOTHER=ok\n"), 0600))
+	store := NewStorage(path, false, 0, 0)
+	ctx := context.Background()
+	listed, err := store.List(ctx)
+	require.NoError(t, err)
+	for key, want := range map[string]string{"MODE": "compact", "SIZE": "", "OTHER": "ok"} {
+		got, err := store.Get(ctx, key)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Contains(t, listed, key)
+		assert.Equal(t, got, listed[key], key)
+	}
+}

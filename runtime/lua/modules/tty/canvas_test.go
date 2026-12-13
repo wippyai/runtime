@@ -78,3 +78,21 @@ func TestCanvasPutRowsClipsAndValidatesRows(t *testing.T) {
 		for _, row in ipairs(canvas:rows()) do assert(row == "....") end
 	`))
 }
+
+func TestCanvasNewlineStopsDamageAtFirstRow(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	bindTTY(l)
+	require.NoError(t, l.DoString(`
+		local c = tty.canvas(5, 4)
+		c:clear("ab")
+		c:put(2, 1, "Z\nxx")
+		c:put_rows(2, 2, {"\nignored", "\27[31m界\27[0m\nmore"})
+		c:put(0, 4, "AB\nskip", 4)
+		local rows = c:rows()
+		assert(rows[1] == "aZaba", rows[1])
+		assert(rows[2] == "ababa", rows[2])
+		assert(tty.text.plain(rows[3]) == "a界ba", rows[3])
+		assert(rows[4] == "Bbaba", rows[4])
+	`))
+}
