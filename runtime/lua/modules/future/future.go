@@ -258,9 +258,13 @@ func futureError(l *lua.LState) int {
 	}
 
 	if ok, err := f.Error(); ok {
-		luaErr := lua.WrapErrorWithLua(l, err, "async call failed").
-			WithKind(lua.Internal).
-			WithRetryable(false)
+		luaErr := lua.WrapErrorWithLua(l, err, "async call failed")
+		if luaErr.Kind() == lua.Unknown {
+			luaErr = luaErr.WithKind(lua.Internal)
+			if luaErr.Retryable() == lua.TernaryUnknown {
+				luaErr = luaErr.WithRetryable(false)
+			}
+		}
 		l.Push(luaErr)
 		l.Push(lua.LTrue)
 		return 2

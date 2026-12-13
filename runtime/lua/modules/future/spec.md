@@ -93,7 +93,7 @@ end
 
 #### future:error() -> error, boolean
 
-Returns error if the future completed with error.
+Returns the cached failure, including its kind, retryability and details. A classified failure with unspecified retryability keeps that value unspecified. An unclassified error defaults to Internal, with retryability false when unspecified.
 
 **Returns:**
 - Has error: `error, true`
