@@ -3,11 +3,15 @@
 package html
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/runtime/runtime/lua/code"
+	"github.com/wippyai/runtime/runtime/lua/engine/loadlib"
 )
 
 func TestAttrBuilderContract(t *testing.T) {
@@ -32,4 +36,27 @@ return b:on_elements("p")`, true},
 			require.Equal(t, tc.invalid, code.HasErrors(d), "diagnostics: %v", d)
 		})
 	}
+}
+
+func TestSanitizerSpecExample(t *testing.T) {
+	spec, err := os.ReadFile("spec.md")
+	require.NoError(t, err)
+	_, section, found := strings.Cut(string(spec), "\n## Example\n\n```lua\n")
+	require.True(t, found, "missing Lua example")
+	example, _, found := strings.Cut(section, "\n```")
+	require.True(t, found, "missing end of Lua example")
+
+	checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+	_, diagnostics, err := checker.Check(example, "example.lua", map[string]*io.Manifest{"html": ModuleTypes()})
+	require.NoError(t, err)
+	require.False(t, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
+
+	l := lua.NewState()
+	defer l.Close()
+	lua.OpenBase(l)
+	loadlib.OpenRestrictedPackage(l)
+	l.Pop(1)
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	require.NoError(t, l.DoString(example))
 }
