@@ -138,17 +138,10 @@ func templateSetRender(l *lua.LState) int {
 			WithRetryable(false))
 	}
 
-	args := l.OptTable(3, lua.CreateTable(0, 0))
-
-	// Jet binds a map of named variables. An array at the root would
-	// otherwise be converted to an empty map and silently lose its values.
-	invalidKey := false
-	args.ForEach(func(key, _ lua.LValue) {
-		if _, ok := key.(lua.LString); !ok {
-			invalidKey = true
-		}
-	})
-	if invalidKey {
+	args := l.OptTable(3, nil)
+	if args == nil {
+		args = lua.CreateTable(0, 0)
+	} else if hasUnnamedVariable(args) {
 		return pushError(l, lua.NewLuaError(l, "template data requires string keys at the top level").
 			WithKind(lua.Invalid).
 			WithRetryable(false))
@@ -170,6 +163,22 @@ func templateSetRender(l *lua.LState) int {
 	l.Push(lua.LString(result))
 	l.Push(lua.LNil)
 	return 2
+}
+
+// Keys in Strdict are already names. Inspect only the storage that can
+// contain positional or other non-string keys, skipping deleted entries.
+func hasUnnamedVariable(data *lua.LTable) bool {
+	for _, v := range data.Array {
+		if v != lua.LNil {
+			return true
+		}
+	}
+	for key, v := range data.Dict {
+		if _, named := key.(lua.LString); !named && v != lua.LNil {
+			return true
+		}
+	}
+	return false
 }
 
 func templateSetRelease(l *lua.LState) int {

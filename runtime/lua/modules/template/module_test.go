@@ -401,6 +401,9 @@ func TestTemplateRenderRequiresNamedVariables(t *testing.T) {
    local result,err=views:render("global",data)
    assert(result==nil and err:kind()=="Invalid" and not err:retryable())
  end
+ local named = {name="Jet", [7]="removed", [false]="removed"}
+ named[7], named[false] = nil, nil
+ assert(views:render("welcome",named)=="Hello, Jet!")
  local result,err=views:render("list",{items={"a","b"}})
  assert(err==nil and result=="Items: a, b")
  assert(views:render("global",{})=="Site: Test Site, Version: 1.0")
