@@ -4,6 +4,7 @@ package msgpack
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"sync"
 
@@ -18,11 +19,6 @@ var (
 	bufferPool = sync.Pool{
 		New: func() any {
 			return new(bytes.Buffer)
-		},
-	}
-	readerPool = sync.Pool{
-		New: func() any {
-			return new(bytes.Reader)
 		},
 	}
 )
@@ -83,13 +79,13 @@ func (t *FromMsgPack) Transcode(p payload.Payload) (payload.Payload, error) {
 		return nil, syspayload.NewInvalidDataTypeError("MsgPack=>Golang", "[]byte", typeName(p.Data()))
 	}
 
-	reader := readerPool.Get().(*bytes.Reader)
-	reader.Reset(data)
-	defer readerPool.Put(reader)
-
 	var result any
-	decoder := codec.NewDecoder(reader, getHandle())
+	decoder := codec.NewDecoderBytes(data, getHandle())
 	if err := decoder.Decode(&result); err != nil {
+		return nil, syspayload.NewUnmarshalError("MsgPack", err)
+	}
+	if decoder.NumBytesRead() != len(data) {
+		err := errors.New("trailing data after MessagePack value")
 		return nil, syspayload.NewUnmarshalError("MsgPack", err)
 	}
 
