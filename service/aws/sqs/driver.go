@@ -4,6 +4,7 @@ package sqs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -109,8 +110,11 @@ func queueCodec(cfg *queueapi.Config) string {
 	return payload.JSON
 }
 
-// sqsBatchLimit is the maximum number of messages per SQS SendMessageBatch call.
-const sqsBatchLimit = 10
+// SQS limits both individual messages and the combined size of each send batch.
+const (
+	sqsBatchLimit = 10
+	sqsByteLimit  = 1 << 20
+)
 
 func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queueapi.Message) error {
 	d.mu.RLock()
@@ -135,6 +139,7 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	fifo := isFIFOName(queueName(queueID, cfg))
 
 	entries := make([]types.SendMessageBatchRequestEntry, 0, len(msgs))
+	largest := 0
 	for i, msg := range msgs {
 		if msg.ID == "" {
 			msg.ID = uuid.New().String()
@@ -155,20 +160,22 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 			return apierror.New(apierror.Invalid, "sqs: empty MessagePack body").WithRetryable(apierror.False)
 		}
 
-		entry := types.SendMessageBatchRequestEntry{
-			Id:          aws.String(strconv.Itoa(i)),
-			MessageBody: aws.String(encodeBody(codec, body)),
-		}
+		entry := types.SendMessageBatchRequestEntry{Id: aws.String(strconv.Itoa(i))}
 		applyHeaders(&entry, msg.Headers)
+		attrBytes := messageAttributeBytes(entry.MessageAttributes)
+		bodyLimit := sqsByteLimit - attrBytes
+		if len(body) > bodyLimit || (codec == payload.MsgPack && len(msgpackPrefix)+base64.StdEncoding.EncodedLen(len(body)) > bodyLimit) {
+			return apierror.New(apierror.Invalid, fmt.Sprintf("sqs: message %d exceeds the 1 MiB limit", i+1)).WithRetryable(apierror.False)
+		}
+		wireBody := encodeBody(codec, body)
+		entry.MessageBody = aws.String(wireBody)
+		largest = max(largest, len(wireBody)+attrBytes)
 		entries = append(entries, entry)
 	}
 
-	for start := 0; start < len(entries); start += sqsBatchLimit {
-		end := start + sqsBatchLimit
-		if end > len(entries) {
-			end = len(entries)
-		}
-		chunk := entries[start:end]
+	for len(entries) > 0 {
+		chunk := publishBatch(entries, largest)
+		entries = entries[len(chunk):]
 
 		// Optimize: use SendMessage for single-message batches.
 		if len(chunk) == 1 {
@@ -202,6 +209,32 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	}
 
 	return nil
+}
+
+// All entries have passed the individual size limit. Small messages need only
+// the count limit, so avoid measuring their attributes a second time.
+func publishBatch(entries []types.SendMessageBatchRequestEntry, largest int) []types.SendMessageBatchRequestEntry {
+	batch := entries[:min(len(entries), sqsBatchLimit)]
+	if largest <= sqsByteLimit/len(batch) {
+		return batch
+	}
+	size := 0
+	for i := range batch {
+		size += len(*batch[i].MessageBody) + messageAttributeBytes(batch[i].MessageAttributes)
+		if size > sqsByteLimit {
+			return batch[:i]
+		}
+	}
+	return batch
+}
+
+// SQS counts each user attribute's name, data type and value toward both limits.
+func messageAttributeBytes(attributes map[string]types.MessageAttributeValue) int {
+	size := 0
+	for name, attr := range attributes {
+		size += len(name) + len(aws.ToString(attr.DataType)) + len(aws.ToString(attr.StringValue)) + len(attr.BinaryValue)
+	}
+	return size
 }
 
 // applyHeaders routes merged headers into the SendMessage / batch entry fields.
