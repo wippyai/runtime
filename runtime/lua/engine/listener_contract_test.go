@@ -9,6 +9,7 @@ import (
 	lua "github.com/wippyai/go-lua"
 	typeio "github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
+	ctxapi "github.com/wippyai/runtime/api/context"
 )
 
 func TestListenerValidatorsKeepDistinctConstraints(t *testing.T) {
@@ -37,6 +38,27 @@ func TestHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
 	ch, err := proc.Subscribe("count", 8)
 	require.NoError(t, err)
 	require.Same(t, sub.channel, ch)
+}
+
+func TestYieldedHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
+	proc := mustNewProcess(t, WithScript(`
+        local first = assert(declare_channel())
+        local again, err = process.subscribe("count", 8)
+        assert(again == first, tostring(err))
+    `, "host_subscribe.lua"), WithModuleBinder(bindProcessModule), WithModuleBinder(func(l *lua.LState) error {
+		l.SetGlobal("declare_channel", l.NewFunction(func(l *lua.LState) int {
+			req := &SubscribeRequest{Topic: "count"}
+			req.SetListenerContract(nil, true)
+			l.Push(req)
+			return -1
+		}))
+		return nil
+	}))
+	ctx, fc := ctxapi.OpenFrameContext(t.Context())
+	defer ctxapi.ReleaseFrameContext(fc)
+	require.NoError(t, proc.Init(ctx, "", nil))
+	defer proc.Close()
+	require.NoError(t, runUntilDone(t, proc, 10))
 }
 
 func TestListenerValidatorsKeepModuleBindings(t *testing.T) {

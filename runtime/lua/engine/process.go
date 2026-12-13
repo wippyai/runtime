@@ -1132,9 +1132,13 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 			var sub *subscription
 			var created bool
 			var err error
-			if req.ExistingChannel != nil {
+			switch {
+			case req.ExistingChannel != nil:
 				sub, err = subs.addExisting(req.Topic, req.ExistingChannel)
-			} else {
+			case !req.contract.declared && req.Handler == nil:
+				// A native caller can retrieve a channel without changing its delivery contract.
+				sub, err = subs.add(req.Topic, req.BufSize)
+			default:
 				sub, created, err = subs.addWithContract(req.Topic, req.BufSize, &req.contract)
 			}
 			if err != nil {
