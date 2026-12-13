@@ -53,12 +53,16 @@ func TestLoadWASM(t *testing.T) {
 		},
 	}
 
-	data, err := LoadWASM(reg, "app:test", "mod.wasm")
-	if err != nil {
-		t.Fatalf("LoadWASM() error = %v", err)
-	}
-	if string(data) != "hello wasm" {
-		t.Fatalf("LoadWASM() data = %q, want %q", string(data), "hello wasm")
+	for _, name := range []string{"mod.wasm", "/mod.wasm"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := LoadWASM(reg, "app:test", name)
+			if err != nil {
+				t.Fatalf("LoadWASM(%q): %v", name, err)
+			}
+			if string(data) != "hello wasm" {
+				t.Fatalf("LoadWASM(%q) = %q, want hello wasm", name, data)
+			}
+		})
 	}
 
 	if _, err := LoadWASM(reg, "missing:fs", "mod.wasm"); err == nil {

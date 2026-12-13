@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"io/fs"
 	"strings"
 
 	fsapi "github.com/wippyai/runtime/api/fs"
@@ -14,12 +15,18 @@ import (
 
 // LoadWASM reads wasm bytes from the specified filesystem and path.
 func LoadWASM(fsReg fsapi.Registry, fsID, path string) ([]byte, error) {
-	fs, ok := fsReg.GetFS(fsID)
+	source, ok := fsReg.GetFS(fsID)
 	if !ok {
 		return nil, runtimewasm.NewFilesystemNotFoundError(fsID)
 	}
 
-	file, err := fs.Open(path)
+	// A leading slash in a module entry names the root of its selected
+	// filesystem. Go fs.FS providers use relative names at that root.
+	name := path
+	if relative, rooted := strings.CutPrefix(path, "/"); rooted && fs.ValidPath(relative) {
+		name = relative
+	}
+	file, err := source.Open(name)
 	if err != nil {
 		return nil, runtimewasm.NewOpenFileError(path, err)
 	}
