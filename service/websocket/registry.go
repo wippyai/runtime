@@ -46,25 +46,29 @@ type connEntry struct {
 
 // Drop implements resource.Dropper for automatic cleanup.
 func (e *connEntry) Drop() {
-	e.close(websocket.StatusGoingAway, "resource dropped")
+	e.abort("resource dropped")
 }
 
-// close closes the connection and stops the read loop.
-func (e *connEntry) close(code websocket.StatusCode, reason string) {
+// abort cancels an active read immediately during resource cleanup.
+func (e *connEntry) abort(reason string) {
 	e.closeOnce.Do(func() {
 		e.closed.Store(true)
 		e.cancel()
-		if err := e.conn.Close(code, reason); err != nil {
-			e.log.Debug("connection close error", zap.Error(err))
-		}
+		e.closeSocket(websocket.StatusGoingAway, reason)
 	})
+}
+
+func (e *connEntry) closeSocket(code websocket.StatusCode, reason string) {
+	if err := e.conn.Close(code, reason); err != nil {
+		e.log.Debug("connection close error", zap.Error(err))
+	}
 }
 
 // readLoop continuously reads messages from the websocket and sends to channel.
 func (e *connEntry) readLoop() {
 	defer func() {
 		close(e.msgCh)
-		e.close(websocket.StatusGoingAway, "read loop ended")
+		e.abort("read loop ended")
 	}()
 
 	for {
@@ -216,7 +220,13 @@ func (r *Registry) Close(id uint64, code int, reason string) error {
 	// Process-initiated close: the Lua conn:close() path reclaims the
 	// subscription on its step thread, so suppress the relay terminal.
 	entry.reclaimedByProcess.Store(true)
-	entry.close(statusCode, reason)
+	entry.closeOnce.Do(func() {
+		entry.closed.Store(true)
+		// Canceling a pending Read closes the transport. Let Close write the
+		// requested frame and finish its bounded handshake first.
+		defer entry.cancel()
+		entry.closeSocket(statusCode, reason)
+	})
 	r.conns.Remove(resource.Handle(id))
 	return nil
 }
