@@ -3,10 +3,15 @@
 package prometheus
 
 import (
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -22,36 +27,31 @@ var (
 			return &s
 		},
 	}
-	// Pool for label value slices
-	labelValsPool = sync.Pool{
-		New: func() any {
-			s := make([]string, 0, 4)
-			return &s
-		},
-	}
-	// Pool for strings.Builder used in metricKey
-	builderPool = sync.Pool{
-		New: func() any {
-			return &strings.Builder{}
-		},
-	}
 )
 
 const defaultMaxCardinality = 1024
 
+type seriesKey struct {
+	family *metricFamily
+	labels string
+}
+
+type metricFamily struct {
+	vector *prometheus.MetricVec
+	kind   api.MetricType
+	names  []string
+}
+
 type seriesEntry struct {
-	deleteFn  func(lvs ...string) bool
+	metric    prometheus.Metric
 	labelVals []string
 }
 
 type Exporter struct {
-	registry       *prometheus.Registry
-	counters       map[string]*prometheus.CounterVec
-	gauges         map[string]*prometheus.GaugeVec
-	histograms     map[string]*prometheus.HistogramVec
-	series         *lru.Cache[string, *seriesEntry]
-	maxCardinality int
-	mu             sync.RWMutex
+	registry *prometheus.Registry
+	families map[string]*metricFamily
+	series   *lru.Cache[seriesKey, *seriesEntry]
+	mu       sync.Mutex
 }
 
 type ExporterConfig struct {
@@ -67,18 +67,13 @@ func NewExporterWithConfig(cfg ExporterConfig) *Exporter {
 		cfg.MaxCardinality = defaultMaxCardinality
 	}
 	e := &Exporter{
-		registry:       prometheus.NewRegistry(),
-		counters:       make(map[string]*prometheus.CounterVec),
-		gauges:         make(map[string]*prometheus.GaugeVec),
-		histograms:     make(map[string]*prometheus.HistogramVec),
-		maxCardinality: cfg.MaxCardinality,
+		registry: prometheus.NewRegistry(),
+		families: make(map[string]*metricFamily),
 	}
-	e.series = lru.New[string, *seriesEntry](
+	e.series = lru.New[seriesKey, *seriesEntry](
 		lru.WithCapacity(cfg.MaxCardinality),
-		lru.WithOnEvict(func(_ string, entry *seriesEntry) {
-			if entry != nil && entry.deleteFn != nil {
-				entry.deleteFn(entry.labelVals...)
-			}
+		lru.WithOnEvict(func(key seriesKey, entry *seriesEntry) {
+			key.family.vector.DeleteLabelValues(entry.labelVals...)
 		}),
 	)
 	return e
@@ -88,141 +83,124 @@ func (e *Exporter) Name() string {
 	return "prometheus"
 }
 
+// record updates the child retained by its vector until this series is evicted.
+func (s *seriesEntry) record(kind api.MetricType, value float64) {
+	switch kind {
+	case api.TypeCounter:
+		s.metric.(prometheus.Counter).Add(value)
+	case api.TypeGauge:
+		s.metric.(prometheus.Gauge).Set(value)
+	case api.TypeGaugeAdd:
+		s.metric.(prometheus.Gauge).Add(value)
+	case api.TypeHistogram:
+		s.metric.(prometheus.Observer).Observe(value)
+	}
+}
+
+func familyKind(kind api.MetricType) api.MetricType {
+	if kind == api.TypeGaugeAdd {
+		return api.TypeGauge
+	}
+	return kind
+}
+
+// family runs under the exporter lock. Prometheus fixes the type and label
+// names of a metric family when its vector is first registered.
+func (e *Exporter) family(name string, kind api.MetricType, names []string, labels api.Labels) (*metricFamily, error) {
+	kind = familyKind(kind)
+	if f := e.families[name]; f != nil {
+		if f.kind != kind || !slices.Equal(f.names, names) {
+			return nil, errors.New("metric type or labels conflict with registered family")
+		}
+		return f, nil
+	}
+	// A histogram publishes three additional sample names. Registry.Register
+	// accepts those collisions and Gather then fails the scrape.
+	for _, suffix := range [...]string{"_bucket", "_sum", "_count"} {
+		if base, ok := strings.CutSuffix(name, suffix); ok {
+			if owner := e.families[base]; owner != nil && owner.kind == api.TypeHistogram {
+				return nil, fmt.Errorf("metric %q conflicts with histogram %q", name, base)
+			}
+		}
+		if kind == api.TypeHistogram && e.families[name+suffix] != nil {
+			return nil, fmt.Errorf("histogram %q conflicts with metric %q", name, name+suffix)
+		}
+	}
+	// A bad first observation must not register a family. The vector validates
+	// subsequent label values when creating or looking up a child.
+	for _, v := range labels {
+		if !utf8.ValidString(v) {
+			return nil, errors.New("invalid UTF-8 in metric label value")
+		}
+	}
+	f := &metricFamily{kind: kind, names: slices.Clone(names)}
+	switch kind {
+	case api.TypeCounter:
+		f.vector = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, f.names).MetricVec
+	case api.TypeGauge:
+		f.vector = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, f.names).MetricVec
+	case api.TypeHistogram:
+		// Prometheus adds le to each bucket and panics on a duplicate when
+		// the first child of the histogram vector is constructed.
+		if _, exists := labels["le"]; exists {
+			return nil, errors.New("le is a reserved histogram label")
+		}
+		f.vector = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: name, Buckets: prometheus.DefBuckets}, f.names).MetricVec
+	default:
+		return nil, errors.New("unsupported metric type")
+	}
+	if err := e.registry.Register(f.vector); err != nil {
+		return nil, err
+	}
+	e.families[name] = f
+	return f, nil
+}
+
 func (e *Exporter) Record(name string, typ api.MetricType, value float64, labels api.Labels) error {
-	labelNamesPtr := acquireSortedLabelKeys(labels)
-	labelValsPtr := acquireLabelVals(labels, labelNamesPtr)
-
-	var labelNames, labelVals []string
-	if labelNamesPtr != nil {
-		labelNames = *labelNamesPtr
+	if typ == api.TypeCounter && value < 0 {
+		return errors.New("counter cannot decrease in value")
 	}
-	if labelValsPtr != nil {
-		labelVals = *labelValsPtr
-	}
-
-	key := buildMetricKey(name, labelNames)
-	sig := buildSeriesSignature(key, labelVals)
-
-	if _, ok := e.series.Get(sig); ok {
-		switch typ {
-		case api.TypeCounter:
-			e.getOrCreateCounter(key, name, labelNames).WithLabelValues(labelVals...).Add(value)
-		case api.TypeGauge, api.TypeGaugeAdd:
-			g := e.getOrCreateGauge(key, name, labelNames)
-			if typ == api.TypeGaugeAdd {
-				g.WithLabelValues(labelVals...).Add(value)
-			} else {
-				g.WithLabelValues(labelVals...).Set(value)
-			}
-		case api.TypeHistogram:
-			e.getOrCreateHistogram(key, name, labelNames).WithLabelValues(labelVals...).Observe(value)
-		}
-	} else {
-		valsCopy := make([]string, len(labelVals))
-		copy(valsCopy, labelVals)
-
-		switch typ {
-		case api.TypeCounter:
-			c := e.getOrCreateCounter(key, name, labelNames)
-			_ = e.series.Set(sig, &seriesEntry{deleteFn: c.DeleteLabelValues, labelVals: valsCopy})
-			c.WithLabelValues(labelVals...).Add(value)
-		case api.TypeGauge, api.TypeGaugeAdd:
-			g := e.getOrCreateGauge(key, name, labelNames)
-			_ = e.series.Set(sig, &seriesEntry{deleteFn: g.DeleteLabelValues, labelVals: valsCopy})
-			if typ == api.TypeGaugeAdd {
-				g.WithLabelValues(labelVals...).Add(value)
-			} else {
-				g.WithLabelValues(labelVals...).Set(value)
-			}
-		case api.TypeHistogram:
-			h := e.getOrCreateHistogram(key, name, labelNames)
-			_ = e.series.Set(sig, &seriesEntry{deleteFn: h.DeleteLabelValues, labelVals: valsCopy})
-			h.WithLabelValues(labelVals...).Observe(value)
-		}
+	var names []string
+	var sig seriesKey
+	if len(labels) != 0 {
+		labelNamesPtr := acquireSortedLabelKeys(labels)
+		defer releaseLabelSlice(labelNamesPtr)
+		names = *labelNamesPtr
+		sig.labels = encodeLabels(names, labels)
 	}
 
-	releaseLabelSlice(labelNamesPtr)
-	releaseLabelValsSlice(labelValsPtr)
-
+	// Keep vector updates and eviction together. A rejected observation must
+	// never evict a valid series or leave an unregistered vector in the cache.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.series == nil {
+		return lru.ErrCacheClosed
+	}
+	// Lookup refreshes eviction order. Resolve the family before touching the series.
+	family, err := e.family(name, typ, names, labels)
+	if err != nil {
+		return err
+	}
+	sig.family = family
+	if entry, ok := e.series.Get(sig); ok {
+		entry.record(typ, value)
+		return nil
+	}
+	vals := make([]string, len(names))
+	for i, name := range names {
+		vals[i] = labels[name]
+	}
+	metric, err := family.vector.GetMetricWithLabelValues(vals...)
+	if err != nil {
+		return err
+	}
+	entry := &seriesEntry{metric: metric, labelVals: vals}
+	if err := e.series.Set(sig, entry); err != nil {
+		family.vector.DeleteLabelValues(vals...)
+		return err
+	}
+	entry.record(typ, value)
 	return nil
-}
-
-func (e *Exporter) getOrCreateCounter(key, name string, labelNames []string) *prometheus.CounterVec {
-	e.mu.RLock()
-	c, ok := e.counters[key]
-	e.mu.RUnlock()
-	if ok {
-		return c
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if c, ok = e.counters[key]; ok {
-		return c
-	}
-
-	// Copy labelNames since prometheus stores a reference and the original may be pooled
-	names := make([]string, len(labelNames))
-	copy(names, labelNames)
-
-	c = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name}, names)
-	e.registry.MustRegister(c)
-	e.counters[key] = c
-	return c
-}
-
-func (e *Exporter) getOrCreateGauge(key, name string, labelNames []string) *prometheus.GaugeVec {
-	e.mu.RLock()
-	g, ok := e.gauges[key]
-	e.mu.RUnlock()
-	if ok {
-		return g
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if g, ok = e.gauges[key]; ok {
-		return g
-	}
-
-	// Copy labelNames since prometheus stores a reference and the original may be pooled
-	names := make([]string, len(labelNames))
-	copy(names, labelNames)
-
-	g = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, names)
-	e.registry.MustRegister(g)
-	e.gauges[key] = g
-	return g
-}
-
-func (e *Exporter) getOrCreateHistogram(key, name string, labelNames []string) *prometheus.HistogramVec {
-	e.mu.RLock()
-	h, ok := e.histograms[key]
-	e.mu.RUnlock()
-	if ok {
-		return h
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if h, ok = e.histograms[key]; ok {
-		return h
-	}
-
-	// Copy labelNames since prometheus stores a reference and the original may be pooled
-	names := make([]string, len(labelNames))
-	copy(names, labelNames)
-
-	h = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    name,
-		Buckets: prometheus.DefBuckets,
-	}, names)
-	e.registry.MustRegister(h)
-	e.histograms[key] = h
-	return h
 }
 
 func (e *Exporter) Handler() http.Handler {
@@ -230,8 +208,11 @@ func (e *Exporter) Handler() http.Handler {
 }
 
 func (e *Exporter) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.series != nil {
 		e.series.Close()
+		e.series = nil
 	}
 	return nil
 }
@@ -249,73 +230,33 @@ func acquireSortedLabelKeys(labels api.Labels) *[]string {
 	return keys
 }
 
-func acquireLabelVals(labels api.Labels, keys *[]string) *[]string {
-	if keys == nil || len(*keys) == 0 {
-		return nil
-	}
-	vals := labelValsPool.Get().(*[]string)
-	*vals = (*vals)[:0]
-	for _, k := range *keys {
-		*vals = append(*vals, labels[k])
-	}
-	return vals
-}
-
 func releaseLabelSlice(s *[]string) {
 	if s == nil {
 		return
 	}
 	if cap(*s) <= 8 {
+		clear(*s)
 		*s = (*s)[:0]
 		labelKeysPool.Put(s)
 	}
 }
 
-func releaseLabelValsSlice(s *[]string) {
-	if s == nil {
-		return
+// Length prefixes distinguish every name/value pair, including empty strings
+// and labels containing separators. The usual short labels need one byte each.
+func encodeLabels(names []string, labels api.Labels) string {
+	var b strings.Builder
+	size := 0
+	for _, name := range names {
+		size += len(name) + len(labels[name]) + 2
 	}
-	if cap(*s) <= 8 {
-		*s = (*s)[:0]
-		labelValsPool.Put(s)
-	}
-}
-
-func buildMetricKey(name string, labelNames []string) string {
-	if len(labelNames) == 0 {
-		return name
-	}
-	b := builderPool.Get().(*strings.Builder)
-	b.Reset()
-	b.WriteString(name)
-	b.WriteByte('{')
-	for i, ln := range labelNames {
-		if i > 0 {
-			b.WriteByte(',')
+	b.Grow(size)
+	var prefix [binary.MaxVarintLen64]byte
+	for _, name := range names {
+		for _, part := range [...]string{name, labels[name]} {
+			n := binary.PutUvarint(prefix[:], uint64(len(part)))
+			b.Write(prefix[:n])
+			b.WriteString(part)
 		}
-		b.WriteString(ln)
 	}
-	b.WriteByte('}')
-	key := b.String()
-	builderPool.Put(b)
-	return key
-}
-
-func buildSeriesSignature(metricKey string, labelVals []string) string {
-	if len(labelVals) == 0 {
-		return metricKey
-	}
-	b := builderPool.Get().(*strings.Builder)
-	b.Reset()
-	b.WriteString(metricKey)
-	b.WriteByte('|')
-	for i, v := range labelVals {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(v)
-	}
-	sig := b.String()
-	builderPool.Put(b)
-	return sig
+	return b.String()
 }

@@ -2,7 +2,6 @@
 
 -- Test: Basic process spawn
 local assert = require("assert2")
-local time = require("time")
 
 local function main()
 -- Test process module exists
@@ -16,14 +15,11 @@ local function main()
 	assert.is_string(my_pid, "pid is string")
 
 	-- Test spawning a simple process
-	local child_pid, err = process.spawn("app.test.process:echo_worker", "app:processes", "hello")
+	local child_pid, err = process.spawn("app.test.process:short_worker", "app:processes")
 	assert.is_nil(err, "spawn no error")
 	assert.not_nil(child_pid, "spawn returns pid")
 	assert.is_string(child_pid, "child pid is string")
 	assert.neq(child_pid, my_pid, "child pid differs from parent")
-
-	-- Give process time to complete
-	time.sleep("100ms")
 
 	return true
 end

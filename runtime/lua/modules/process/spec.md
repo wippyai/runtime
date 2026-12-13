@@ -258,10 +258,11 @@ Returns current process options.
 | Field | Type | Notes |
 |-------|------|-------|
 | trap_links | boolean | Whether LINK_DOWN events are delivered |
+| upgradable | boolean | Whether OUTDATED delivery is enabled |
 
 ### set_options(options: table) -> boolean, error
 
-Sets process options.
+Updates only the supplied flags. Invalid updates leave both flags unchanged. An empty table is a successful no-op.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -272,6 +273,7 @@ Sets process options.
 | Field | Type | Notes |
 |-------|------|-------|
 | trap_links | boolean | Enable/disable LINK_DOWN event delivery |
+| upgradable | boolean | Enable/disable OUTDATED delivery |
 
 **Returns:** `true, nil` on success, or `false, error` on failure
 
@@ -279,6 +281,8 @@ Sets process options.
 - `"options parameter must be a table"`
 - `"no process context"`
 - `"trap_links must be a boolean"`
+- `"upgradable must be a boolean"`
+- `"option keys must be strings"`
 - `"option <name> is not supported"`
 
 ### inbox() -> channel
@@ -329,11 +333,21 @@ and closes the channel. Already buffered values can still be drained through
 that handle. A second teardown returns false and an error. Passing a topic
 string raises an argument error.
 
+### exec(id: string, host: string, ...) -> any, error
+
+Start a child and wait for its result. Check the error first. A successful
+result may be false or absent. Use a registered namespace:name entry and
+a nonempty host. The caller needs `process.exec` on the source and
+`process.host` on the host. Caller cancellation requests child cancellation.
+
 ### upgrade(id?: string, ...)
 
 Replaces the running code while keeping the process PID. An omitted, empty or
 `nil` ID reloads the current definition. Remaining arguments initialize the
 replacement's entry method. A successful upgrade does not return to the old code.
+
+Links follow the PID. The Lua replacement inherits `trap_links` before
+processing pending failures. Configure `upgradable` in each new execution.
 
 Unread ordinary process messages survive the upgrade in admission order,
 including messages buffered by `listen()` and messages awaiting `inbox()`.
@@ -370,9 +384,9 @@ Creates a Spawner with custom spawn options for child processes.
 **Returns:** `Spawner` object
 
 **Notes:**
-- Options are opaque in this module and are forwarded unchanged to the host/runtime.
-- Host implementations may interpret specific option keys (for example lifecycle, routing, or transport options).
-- Validation of host-specific keys happens at the target host layer, not in `process` Lua module.
+- Use string keys. The `network` and `terminal` selectors require string values.
+- A nonempty network selector requires `network.select` on the chosen network ID.
+- The host and frame resolvers interpret additional options during launch.
 
 ## process.registry
 
@@ -595,6 +609,11 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 | spawn_monitored | (id: string, host: string, ...) | string, error | Spawn monitored with context |
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
+| exec | (id: string, host: string, ...) | any, error | Wait for the child result with the configured context, actor and scope |
+
+Builder exec raises on an empty host or a builder carrying a name, queued
+messages or nonempty launch options. Derive a separate branch from the
+context builder for synchronous calls.
 
 A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 

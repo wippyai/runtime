@@ -87,10 +87,9 @@ func (i *Interceptor) Handle(ctx context.Context, task runtime.Task, next func(c
 	}
 
 	calc := backoff.NewCalculator(policy)
-	_ = calc.NextInterval() // consume first interval (attempt 0 already done)
 
 	for attempt := 1; attempt < policy.MaxAttempts; attempt++ {
-		interval := calc.NextInterval()
+		interval := min(calc.NextInterval(), policy.MaxDelay)
 		if interval == 0 {
 			break
 		}

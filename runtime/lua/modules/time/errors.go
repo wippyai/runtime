@@ -7,6 +7,7 @@ import (
 )
 
 var (
+	ErrDurationOutOfRange             = apierror.New(apierror.Invalid, "duration must be finite and fit in signed 64-bit nanoseconds").WithRetryable(apierror.False)
 	ErrDurationNumberOrStringExpected = apierror.New(apierror.Invalid, "duration must be number or string").WithRetryable(apierror.False)
 )
 
