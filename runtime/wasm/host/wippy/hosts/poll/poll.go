@@ -71,14 +71,13 @@ func (h *Host) Poll(ctx context.Context, pollables []uint32) []uint32 {
 	for i, handle := range pollables {
 		sources[i] = h.pollable(handle)
 	}
-	op := newWaitSources(ctx, sources)
-	if ready := op.ready(); len(ready) > 0 {
+	if ready := readyIndexes(sources); len(ready) > 0 {
 		return ready
 	}
 	if async == nil {
 		panic("poll requires asyncify scheduler context")
 	}
-	if err := wasmengine.Suspend(ctx, op); err != nil {
+	if err := wasmengine.Suspend(ctx, newWaitSources(ctx, sources)); err != nil {
 		panic(fmt.Errorf("poll suspend: %w", err))
 	}
 	return nil

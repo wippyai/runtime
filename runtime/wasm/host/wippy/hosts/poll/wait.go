@@ -16,8 +16,8 @@ import (
 
 // waitSources owns host resource references only, never guest memory.
 type waitSources struct {
-	sources           []preview2.Pollable
 	executionDeadline time.Time
+	sources           []preview2.Pollable
 }
 
 func newWaitSources(ctx context.Context, sources []preview2.Pollable) *waitSources {
@@ -35,9 +35,9 @@ func (*waitSources) Execute(context.Context) (uint64, error) {
 	return 0, errors.New("poll requires scheduler dispatch")
 }
 
-func (w *waitSources) ready() []uint32 {
+func readyIndexes(sources []preview2.Pollable) []uint32 {
 	var ready []uint32
-	for i, p := range w.sources {
+	for i, p := range sources {
 		if p.Ready() {
 			ready = append(ready, uint32(i))
 		}
@@ -60,7 +60,7 @@ func (w *waitSources) wait(ctx context.Context) ([]uint32, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if ready := w.ready(); len(ready) > 0 {
+		if ready := readyIndexes(w.sources); len(ready) > 0 {
 			return ready, nil
 		}
 		cases = cases[:1]
