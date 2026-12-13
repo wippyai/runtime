@@ -84,8 +84,6 @@ func (p *ParserWrapper) Close() {
 }
 
 func newParser(l *lua.LState) int {
-	parser := treesitter.NewParser()
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -96,7 +94,7 @@ func newParser(l *lua.LState) int {
 		return 2
 	}
 
-	pushParser(l, NewParser(ctx, parser))
+	pushParser(l, NewParser(ctx, treesitter.NewParser()))
 	return 1
 }
 

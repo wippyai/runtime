@@ -81,7 +81,8 @@ type Source struct {
 	adminDSN              string
 	name                  string
 	slot                  string
-	publication           string
+	publication           string // configured publication, empty when managed
+	activePublication     string // resolved on Start, guarded by mu
 	tables                []string
 	standbyInterval       time.Duration
 	statusInterval        time.Duration
@@ -314,7 +315,7 @@ func (s *Source) Start(ctx context.Context) (<-chan any, error) {
 	}
 	s.state = sourceRunning
 	s.sourceErr = nil
-	s.publication = publication
+	s.activePublication = publication
 	s.streamPosition = startLSN
 	if s.streamNotify == nil {
 		s.streamNotify = make(chan struct{})

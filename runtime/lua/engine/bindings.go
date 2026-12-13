@@ -155,11 +155,12 @@ func channelSelectFunc(l *lua.LState) int {
 		}
 
 		if canExecute {
+			// The readiness pass runs before this select has any queued cases.
 			var result *ChannelResult
 			if caseOp.Kind == SendOp {
-				result = caseOp.Channel.Send(l, caseOp.Value, selectOp)
+				result = caseOp.Channel.send(l, caseOp.Value, selectOp)
 			} else {
-				result = caseOp.Channel.Receive(l, selectOp)
+				result = caseOp.Channel.receive(l, selectOp)
 			}
 
 			updates := result.GetUpdates()
@@ -192,15 +193,21 @@ func channelSelectFunc(l *lua.LState) int {
 	nNext := acquireResult()
 	nNext.Yields = true
 
+	// Readiness was checked before registering any waiter. Enqueue
+	// directly so two directions on one channel cannot pair with each
+	// other inside this select.
 	for _, caseOp := range selectOp.Cases {
 		var m *ChannelResult
 		if caseOp.Kind == SendOp {
-			m = caseOp.Channel.Send(l, caseOp.Value, selectOp)
+			// A closed send cannot wake this select. Leave it unregistered.
+			if caseOp.Channel.IsClosed() {
+				continue
+			}
+			m = caseOp.Channel.blockSender(l, caseOp.Value, selectOp)
 		} else {
-			m = caseOp.Channel.Receive(l, selectOp)
+			m = caseOp.Channel.blockReceiver(l, selectOp)
 		}
 		nNext.Block = append(nNext.Block, m.Block...)
-		nNext.Release = append(nNext.Release, m.Release...)
 		ReleaseResult(m)
 	}
 

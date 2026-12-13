@@ -119,6 +119,7 @@ func newQuery(l *lua.LState) int {
 
 	ctx := l.Context()
 	if ctx == nil {
+		query.Close()
 		err := lua.NewLuaError(l, "no context found").
 			WithKind(lua.Internal).
 			WithRetryable(false)
