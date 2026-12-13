@@ -125,9 +125,9 @@ Execute multiple HTTP requests concurrently.
 - Partial failure: `responses, errors` - each position holds either a response or a structured error in the corresponding table
 - Parse error: `nil, error` - invalid request format. The batch is rejected before dispatch.
 
-**Errors (strings):**
+**Errors:**
 - `"no context"` - missing execution context
-- `"requests table cannot be empty"` - empty requests array
+- An empty requests array raises the argument error `"requests table cannot be empty"`.
 - `"requests must be a dense array"` - sparse or mixed keys can break positional correlation
 - `"method required"` or `"URL required"` - empty string
 - `"options must be a table"` - invalid third tuple element

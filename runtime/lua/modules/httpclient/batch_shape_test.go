@@ -34,8 +34,25 @@ func TestBatchShape(t *testing.T) {
 	l.SetContext(ctx)
 	bind(l)
 	l.SetGlobal("url", lua.LString("https://192.0.2.1/import"))
+	// Go callers can supply a logically dense Lua array using hash slots.
+	hashBatch := l.NewTable()
+	for i, method := range []string{"GET", "POST"} {
+		request := l.NewTable()
+		request.RawSetInt(1, lua.LString(method))
+		request.RawSetInt(2, l.GetGlobal("url"))
+		if method == "POST" {
+			options := l.NewTable()
+			options.RawSetString("body", lua.LString("payload"))
+			request.RawSetInt(3, options)
+		}
+		hashBatch.RawSetH(lua.LNumber(i+1), request)
+	}
+	l.SetGlobal("hash_batch", hashBatch)
 	require.NoError(t, l.DoString("local ok = pcall(http_client.request_batch, {}) assert(not ok)"))
 	for _, tc := range []struct{ name, input, problem string }{
+		{"hash-backed ordered tuples", "hash_batch", ""},
+		{"only named key", "{extra={'GET',url}}", "dense array"},
+		{"only distant key", "{[1000000]={'GET',url}}", "dense array"},
 		{"hole", "{[1]={'GET',url},[3]={'HEAD',url}}", "dense array"},
 		{"non-array key", "{{'GET',url},extra={'GET',url}}", "dense array"},
 		{"named tuple", "{{method='GET',url=url}}", "method must be a string"},
@@ -68,7 +85,11 @@ func TestBatchShape(t *testing.T) {
 			require.NotEmpty(t, tc.problem)
 			require.Len(t, v, 2)
 			require.Equal(t, lua.LNil, v[0])
-			require.Contains(t, v[1].String(), tc.problem)
+			luaErr, ok := v[1].(*lua.Error)
+			require.True(t, ok)
+			require.Equal(t, lua.Invalid, luaErr.Kind())
+			require.Equal(t, lua.TernaryFalse, luaErr.Retryable())
+			require.Contains(t, luaErr.String(), tc.problem)
 		})
 	}
 }
