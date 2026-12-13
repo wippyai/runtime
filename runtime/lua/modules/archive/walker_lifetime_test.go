@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -206,6 +207,41 @@ func TestWalkStoreShutdownUnblocksMemberRead(t *testing.T) {
 	}
 	require.Error(t, <-read)
 	require.True(t, codec.closed)
+}
+
+func TestWalkStoreShutdownWithIdleZstdPipe(t *testing.T) {
+	// The zstd decoder defaults to asynchronous input with multiple CPUs.
+	previous := runtime.GOMAXPROCS(2)
+	defer runtime.GOMAXPROCS(previous)
+
+	store := resource.NewStore()
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	streamsys.Insert(store.Table(), r)
+	codec, ok := archiveapi.Get("tar.zst")
+	require.True(t, ok)
+	walker, err := codec.(archiveapi.StreamReadable).OpenStream(r, archiveapi.Options{})
+	require.NoError(t, err)
+	lw := &luaWalker{w: walker}
+	store.AddCleanup(func() error { return lw.close(true) })
+
+	// No call to Next or Read has started. A decoder reading ahead may
+	// still be waiting for the same pipe that shutdown must close.
+	closed := make(chan error, 1)
+	go func() { closed <- store.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		_ = w.Close()
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("store did not close after releasing the pipe")
+		}
+		t.Fatal("store waited for an idle decoder's pipe")
+	}
 }
 
 type gatedWalker struct {

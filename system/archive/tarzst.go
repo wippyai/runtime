@@ -24,7 +24,9 @@ func (tarZstCodec) Sniff(h []byte) bool {
 }
 
 func (tarZstCodec) OpenStream(r io.Reader, o archiveapi.Options) (archiveapi.Walker, error) {
-	zr, err := zstd.NewReader(r)
+	// The input is borrowed and may be a pipe. Keep input reads inside Next
+	// and Read so an idle decoder can close without waiting on its source.
+	zr, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return nil, err
 	}
