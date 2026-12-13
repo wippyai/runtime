@@ -87,10 +87,10 @@ func NewEntryProcessor(transcoder payload.Transcoder) *EntryProcessor {
 
 // ExtractDependenciesToEntries extracts and processes dependencies to registry entries
 func (ep *EntryProcessor) ExtractDependenciesToEntries(ctx context.Context, p payload.Payload) ([]registry.Entry, error) {
-	return ep.extractEntries(ctx, p, false)
+	return ep.extractEntries(ctx, p, nil)
 }
 
-func (ep *EntryProcessor) extractEntries(ctx context.Context, p payload.Payload, strictSingle bool) ([]registry.Entry, error) {
+func (ep *EntryProcessor) extractEntries(ctx context.Context, p payload.Payload, file *FilePayload) ([]registry.Entry, error) {
 	raw, candidateErr := ep.entryFileCandidate(p)
 	if candidateErr == nil && raw == nil {
 		return []registry.Entry{}, nil
@@ -105,7 +105,11 @@ func (ep *EntryProcessor) extractEntries(ctx context.Context, p payload.Payload,
 		raw = map[string]any{"data": ep.extractCustomFields(content.Data)}
 	} else {
 		var err error
-		content, err = ep.unmarshalHeaders(p)
+		if file != nil && file.Format() == payload.YAML {
+			content, err = ep.yamlDocumentHeaders(raw)
+		} else {
+			content, err = ep.unmarshalHeaders(p)
+		}
 		if err != nil {
 			return nil, NewUnmarshalContentError(err)
 		}
@@ -130,7 +134,7 @@ func (ep *EntryProcessor) extractEntries(ctx context.Context, p payload.Payload,
 	entries = append(entries, batchEntries...)
 
 	// Process single entry if applicable
-	if (!strictSingle || content.RawEntries != nil) && (content.Name == "" || content.Kind == "") {
+	if (content.Name == "" || content.Kind == "") && (content.RawEntries != nil || file == nil || !isStrictManifestSource(file.Source())) {
 		return entries, nil
 	}
 	singleEntry, err := ep.processSingleEntry(ctx, &content, raw)
