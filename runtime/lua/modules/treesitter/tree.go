@@ -34,6 +34,7 @@ func pushLanguageUD(l *lua.LState, lang *treesitter.Language) {
 type TreeWrapper struct {
 	tree          *treesitter.Tree
 	cancelCleanup func()
+	rootSource    nodeSource
 	source        string
 	closed        bool
 }
@@ -45,15 +46,14 @@ func NewTree(ctx context.Context, tree *treesitter.Tree, source string) *TreeWra
 		source: source,
 	}
 
+	wrapper.rootSource = nodeSource{tree: wrapper, text: &wrapper.source}
+
 	// Register cleanup with resource store
 	store := resource.GetStore(ctx)
 	if store != nil {
 		wrapper.cancelCleanup = store.AddCleanup(func() error {
-			if wrapper.tree != nil && !wrapper.closed {
-				wrapper.tree.Close()
-				wrapper.tree = nil
-				wrapper.closed = true
-			}
+			wrapper.cancelCleanup = nil
+			wrapper.Close()
 			return nil
 		})
 	}
@@ -68,6 +68,7 @@ func (t *TreeWrapper) Close() {
 		return
 	}
 	t.closed = true
+	t.source = ""
 	if t.tree != nil {
 		t.tree.Close()
 		t.tree = nil
@@ -98,7 +99,7 @@ func treeRootNode(l *lua.LState) int {
 		return 1
 	}
 
-	pushNode(l, root, &tree.source)
+	pushNode(l, root, &tree.rootSource)
 	return 1
 }
 
@@ -131,7 +132,7 @@ func treeRootNodeWithOffset(l *lua.LState) int {
 		return 1
 	}
 
-	pushNode(l, root, &tree.source)
+	pushNode(l, root, &nodeSource{tree: tree, text: &tree.source, offset: uint(offsetBytes)})
 	return 1
 }
 
@@ -224,7 +225,7 @@ func treeWalk(l *lua.LState) int {
 		return 1
 	}
 
-	cw := NewCursor(ctx, cursor, &tree.source)
+	cw := newCursor(ctx, cursor, &tree.rootSource)
 	if cw == nil {
 		l.Push(lua.LNil)
 		return 1
