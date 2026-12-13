@@ -80,6 +80,7 @@ type Driver struct {
 	attachments map[*amqpAttachment]struct{}
 	cancel      context.CancelFunc
 	statusChan  chan any
+	watcherDone chan struct{}
 	id          registry.ID
 	mu          sync.RWMutex
 	pubMu       sync.Mutex // serializes publish operations on publishCh
@@ -906,38 +907,31 @@ func (d *Driver) Start(ctx context.Context) (<-chan any, error) {
 	d.mu.Lock()
 	d.ctx, d.cancel = context.WithCancel(ctx)
 	d.conn = conn
-	d.statusChan = make(chan any, 1)
-	d.mu.Unlock()
+	status := make(chan any, 1)
+	d.statusChan = status
+	d.watcherDone = nil
 
 	// Start connection watcher for automatic reconnection
 	if d.cfg.ReconnectDelay > 0 {
-		go d.watchConnection(amqpCfg)
+		done := make(chan struct{})
+		d.watcherDone = done
+		go d.watchConnection(d.ctx, conn, amqpCfg, done)
 	}
+	d.mu.Unlock()
 
 	d.logger.Info("amqp driver started",
 		zap.String("id", d.id.String()),
 		zap.String("url", sanitizeURL(d.cfg.URL)))
 
-	return d.statusChan, nil
+	return status, nil
 }
 
 // watchConnection monitors the AMQP connection via NotifyClose and reconnects
 // with exponential backoff when the connection drops. After reconnecting, it
 // re-declares all previously declared queues and invalidates the publish channel.
-func (d *Driver) watchConnection(amqpCfg amqp091.Config) {
-	for {
-		d.mu.RLock()
-		conn := d.conn
-		ctx := d.ctx
-		d.mu.RUnlock()
-
-		if ctx == nil || ctx.Err() != nil {
-			return
-		}
-		if conn == nil {
-			return
-		}
-
+func (d *Driver) watchConnection(ctx context.Context, conn *amqp091.Connection, amqpCfg amqp091.Config, done chan<- struct{}) {
+	defer close(done)
+	for ctx.Err() == nil {
 		// NotifyClose returns a channel that receives an error when the
 		// connection is closed (server-initiated or network failure).
 		closeCh := conn.NotifyClose(make(chan *amqp091.Error, 1))
@@ -955,10 +949,6 @@ func (d *Driver) watchConnection(amqpCfg amqp091.Config) {
 				zap.Error(amqpErr))
 		}
 
-		// Reconnect with exponential backoff. Use the ctx snapshot taken
-		// at the top of the outer loop so the backoff never re-reads
-		// d.ctx unlocked — a restart (new Start after Stop) would
-		// otherwise race the reassignment.
 		delay := d.cfg.ReconnectDelay
 		for {
 			if ctx.Err() != nil {
@@ -991,6 +981,12 @@ func (d *Driver) watchConnection(amqpCfg amqp091.Config) {
 			// The write lock blocks all TryRLock callers in Publish/Attach/GetQueueInfo,
 			// which return "driver busy (reconnecting)" while we're holding it.
 			d.mu.Lock()
+			if ctx.Err() != nil || d.conn != conn {
+				d.mu.Unlock()
+				_ = newConn.Close()
+				return
+			}
+			conn = newConn
 
 			// Invalidate publish channel
 			d.pubMu.Lock()
@@ -1057,9 +1053,8 @@ func (d *Driver) redeclareQueuesLocked() {
 	}
 }
 
-func (d *Driver) Stop(_ context.Context) error {
+func (d *Driver) Stop(ctx context.Context) error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 
 	if d.cancel != nil {
 		d.cancel()
@@ -1081,6 +1076,16 @@ func (d *Driver) Stop(_ context.Context) error {
 
 	if d.statusChan != nil {
 		close(d.statusChan)
+		d.statusChan = nil
+	}
+	done := d.watcherDone
+	d.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	d.logger.Info("amqp driver stopped", zap.String("id", d.id.String()))

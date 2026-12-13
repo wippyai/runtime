@@ -209,8 +209,6 @@ entries:
     method: main
     imports:
       assert2: app.lib:assert
-    modules:
-      - time
 
   - name: spawn_monitored
     kind: function.lua

@@ -170,15 +170,22 @@ func (c *Channel) canDeliverTo(receiving *Channel) bool {
 	return c.CanSend() || (c == receiving && !c.CanReceive())
 }
 
-func (c *Channel) Send(task *lua.LState, value lua.LValue, selectOp *SelectOp) *ChannelResult {
+// A native caller can already have registered other cases of this select.
+func (c *Channel) Send(task *lua.LState, value lua.LValue, sel *SelectOp) *ChannelResult {
+	r := c.send(task, value, sel)
+	if sel != nil && len(r.Updates) > 0 && r.Updates[0].Error == nil {
+		r.Release = c.releaseSiblings(sel, nil, r.Release)
+	}
+	return r
+}
+
+func (c *Channel) send(task *lua.LState, value lua.LValue, sel *SelectOp) *ChannelResult {
 	if c.closed {
 		return errorResult(task, errors.New("send on closed channel"))
 	}
 
-	sel := toInternalSelect(selectOp)
-
 	// Case 1: receiver waiting - direct handoff
-	if e := c.recvq.Front(); e != nil {
+	if e := firstPeer(c.recvq, sel); e != nil {
 		op := c.recvq.Remove(e).(*chanOp)
 		return c.handoff(task, value, sel, op)
 	}
@@ -219,7 +226,7 @@ func (c *Channel) trySend(value lua.LValue, envelope *queuedMessage, receiving *
 	// Case 1: receiver waiting - direct handoff. External producers do not
 	// have a sender task to wake, so we craft a minimal result that wakes
 	// the receiver and accounts for the channel's block/release bookkeeping
-	// via flushSelect (matches handoff's Release output).
+	// through releaseWaiter (as in handoff).
 	if e := c.recvq.Front(); e != nil {
 		op := c.recvq.Remove(e).(*chanOp)
 		defer releaseChanOp(op)
@@ -234,8 +241,7 @@ func (c *Channel) trySend(value lua.LValue, envelope *queuedMessage, receiving *
 			uRecv.setResult2(value, lua.LTrue)
 		}
 		r.Updates = append(r.Updates, uRecv)
-		r.Release = append(r.Release, c)
-		r.Release = c.flushSelect(op.selectOp, r.Release)
+		r.Release = c.releaseWaiter(op, r.Release)
 		return r, true
 	}
 
@@ -254,15 +260,21 @@ func (c *Channel) trySend(value lua.LValue, envelope *queuedMessage, receiving *
 	return nil, false
 }
 
-func (c *Channel) Receive(task *lua.LState, selectOp *SelectOp) *ChannelResult {
-	sel := toInternalSelect(selectOp)
+func (c *Channel) Receive(task *lua.LState, sel *SelectOp) *ChannelResult {
+	r := c.receive(task, sel)
+	if sel != nil && len(r.Updates) > 0 {
+		r.Release = c.releaseSiblings(sel, nil, r.Release)
+	}
+	return r
+}
 
+func (c *Channel) receive(task *lua.LState, sel *SelectOp) *ChannelResult {
 	// Case 1: buffer has value
 	if c.buffer.Len() > 0 {
 		value := c.buffer.Remove(c.buffer.Front()).(lua.LValue)
 
 		// If blocked sender waiting, their value fills the freed slot
-		if e := c.sendq.Front(); e != nil {
+		if e := firstPeer(c.sendq, sel); e != nil {
 			op := c.sendq.Remove(e).(*chanOp)
 			c.buffer.PushBack(op.value)
 			return c.recvWithSenderWake(task, value, sel, op)
@@ -271,7 +283,7 @@ func (c *Channel) Receive(task *lua.LState, selectOp *SelectOp) *ChannelResult {
 	}
 
 	// Case 2: blocked sender waiting - direct handoff
-	if e := c.sendq.Front(); e != nil {
+	if e := firstPeer(c.sendq, sel); e != nil {
 		op := c.sendq.Remove(e).(*chanOp)
 		return c.recvHandoff(task, sel, op)
 	}
@@ -301,15 +313,14 @@ func (c *Channel) Close(caller *lua.LState) *ChannelResult {
 
 	r := acquireResult()
 
-	// Error all blocked senders
+	// Error all blocked senders.
 	for c.sendq.Len() > 0 {
 		op := c.sendq.Remove(c.sendq.Front()).(*chanOp)
 		u := acquireTaskUpdate()
 		u.State = op.task
 		u.Error = errors.New("send on closed channel")
 		r.Updates = append(r.Updates, u)
-		r.Release = append(r.Release, c)
-		r.Release = c.flushSelect(op.selectOp, r.Release)
+		r.Release = c.releaseWaiter(op, r.Release)
 		releaseChanOp(op)
 	}
 
@@ -320,12 +331,11 @@ func (c *Channel) Close(caller *lua.LState) *ChannelResult {
 		u.State = op.task
 		if op.selectOp != nil {
 			u.setSelectResult(op.task, c.value, lua.LNil, false)
-			r.Release = c.flushSelect(op.selectOp, r.Release)
 		} else {
 			u.setResult2(lua.LNil, lua.LFalse)
 		}
 		r.Updates = append(r.Updates, u)
-		r.Release = append(r.Release, c)
+		r.Release = c.releaseWaiter(op, r.Release)
 		releaseChanOp(op)
 	}
 
@@ -371,10 +381,7 @@ func (c *Channel) handoff(sender *lua.LState, value lua.LValue, senderSel *Selec
 	// Sender first (caller of Send), so select can use updates[0]
 	r.Updates = append(r.Updates, uSender)
 	r.Updates = append(r.Updates, uRecv)
-
-	r.Release = append(r.Release, c)
-	r.Release = c.flushSelect(senderSel, r.Release)
-	r.Release = c.flushSelect(recvOp.selectOp, r.Release)
+	r.Release = c.releaseWaiter(recvOp, r.Release)
 	return r
 }
 
@@ -389,7 +396,6 @@ func (c *Channel) senderDone(task *lua.LState, value lua.LValue, sel *SelectOp) 
 		u.setResult1(lua.LTrue)
 	}
 	r.Updates = append(r.Updates, u)
-	r.Release = c.flushSelect(sel, r.Release)
 	return r
 }
 
@@ -420,7 +426,6 @@ func (c *Channel) receiverDone(task *lua.LState, value lua.LValue, sel *SelectOp
 		u.setResult2(value, lua.LTrue)
 	}
 	r.Updates = append(r.Updates, u)
-	r.Release = c.flushSelect(sel, r.Release)
 	return r
 }
 
@@ -450,10 +455,7 @@ func (c *Channel) recvWithSenderWake(task *lua.LState, value lua.LValue, recvSel
 		u2.setResult1(lua.LTrue)
 	}
 	r.Updates = append(r.Updates, u2)
-
-	r.Release = append(r.Release, c)
-	r.Release = c.flushSelect(recvSel, r.Release)
-	r.Release = c.flushSelect(sendOp.selectOp, r.Release)
+	r.Release = c.releaseWaiter(sendOp, r.Release)
 	return r
 }
 
@@ -483,14 +485,11 @@ func (c *Channel) recvHandoff(task *lua.LState, recvSel *SelectOp, sendOp *chanO
 		u2.setResult1(lua.LTrue)
 	}
 	r.Updates = append(r.Updates, u2)
-
-	r.Release = append(r.Release, c)
-	r.Release = c.flushSelect(sendOp.selectOp, r.Release)
-	r.Release = c.flushSelect(recvSel, r.Release)
+	r.Release = c.releaseWaiter(sendOp, r.Release)
 	return r
 }
 
-// receiverClosed returns result when receiving from closed channel
+// receiverClosed returns the result of receiving from a closed channel.
 func (c *Channel) receiverClosed(task *lua.LState, sel *SelectOp) *ChannelResult {
 	r := acquireResult()
 	u := acquireTaskUpdate()
@@ -501,7 +500,6 @@ func (c *Channel) receiverClosed(task *lua.LState, sel *SelectOp) *ChannelResult
 		u.setResult2(lua.LNil, lua.LFalse)
 	}
 	r.Updates = append(r.Updates, u)
-	r.Release = c.flushSelect(sel, r.Release)
 	return r
 }
 
@@ -520,45 +518,60 @@ func (c *Channel) blockReceiver(task *lua.LState, sel *SelectOp) *ChannelResult 
 	return r
 }
 
-// flushSelect removes all ops for a select from their channels, appending the
-// release bookkeeping directly to the caller-owned result storage.
-func (c *Channel) flushSelect(s *SelectOp, releases []*Channel) []*Channel {
-	if s == nil {
+// A select may register both directions on one channel. Only another
+// operation can supply the peer for a handoff.
+func firstPeer(queue *list.List, sel *SelectOp) *list.Element {
+	e := queue.Front()
+	for sel != nil && e != nil && e.Value.(*chanOp).selectOp == sel {
+		e = e.Next()
+	}
+	return e
+}
+
+// The winner was removed by the caller. Retire each sibling only if its
+// waiter is actually queued, including for partially registered native selects.
+func (c *Channel) releaseWaiter(winner *chanOp, releases []*Channel) []*Channel {
+	releases = append(releases, c)
+	if winner.selectOp == nil {
 		return releases
 	}
-	// Reserve once for a cold large select, rather than growing the result
-	// through several intermediate backing arrays. Warm results already fit.
-	releases = slices.Grow(releases, len(s.Cases))
-	for _, op := range s.Cases {
-		if op.Channel == nil {
+	return c.releaseSiblings(winner.selectOp, winner, releases)
+}
+
+func (c *Channel) releaseSiblings(sel *SelectOp, winner *chanOp, releases []*Channel) []*Channel {
+	for i, desc := range sel.Cases {
+		if desc == nil || desc.Channel == nil {
 			continue
 		}
-		releases = append(releases, op.Channel)
-		op.Channel.discardSelect(s)
+		send := desc.Kind == SendOp
+		if winner != nil && desc.Channel == c && send == winner.isSend {
+			winner = nil
+			continue
+		}
+		if desc.Channel.removeSelectWaiter(sel, send) {
+			if len(releases) == cap(releases) {
+				releases = slices.Grow(releases, len(sel.Cases)-i)
+			}
+			releases = append(releases, desc.Channel)
+		}
 	}
 	return releases
 }
 
-// discardSelect removes ops belonging to a select from this channel's queues
-func (c *Channel) discardSelect(sel *SelectOp) {
-	for e := c.sendq.Front(); e != nil; {
-		next := e.Next()
-		if op := e.Value.(*chanOp); op.selectOp != nil && op.selectOp == sel {
-			c.sendq.Remove(e)
-			releaseChanOp(op)
-			break
-		}
-		e = next
+func (c *Channel) removeSelectWaiter(sel *SelectOp, send bool) bool {
+	queue := c.recvq
+	if send {
+		queue = c.sendq
 	}
-	for e := c.recvq.Front(); e != nil; {
-		next := e.Next()
-		if op := e.Value.(*chanOp); op.selectOp != nil && op.selectOp == sel {
-			c.recvq.Remove(e)
+	for e := queue.Front(); e != nil; e = e.Next() {
+		op := e.Value.(*chanOp)
+		if op.selectOp == sel {
+			queue.Remove(e)
 			releaseChanOp(op)
-			break
+			return true
 		}
-		e = next
 	}
+	return false
 }
 
 func errorResult(task *lua.LState, err error) *ChannelResult {
@@ -568,11 +581,6 @@ func errorResult(task *lua.LState, err error) *ChannelResult {
 	u.Error = err
 	r.Updates = append(r.Updates, u)
 	return r
-}
-
-// toInternalSelect converts public SelectOp to internal, returns nil if input is nil
-func toInternalSelect(s *SelectOp) *SelectOp {
-	return s // they're the same type now, but this allows future separation
 }
 
 // Object pools

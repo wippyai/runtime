@@ -120,10 +120,22 @@ func ModuleTypes() *io.Manifest {
 		{Name: "list", Type: typ.Func().Param("module", typ.Any).Param("version", typ.Any).OptParam("opts", typ.Any).Returns(listResponse, typ.NewOptional(typ.LuaError)).Build()},
 	})
 
+	authOrg := typ.NewRecord().
+		Field("id", typ.String).
+		Field("name", typ.String).
+		Field("display_name", typ.String).
+		Field("role", typ.String).
+		Build()
+
 	authStatus := typ.NewRecord().
 		Field("authenticated", typ.Boolean).
 		Field("registry", typ.String).
-		Field("orgs", typ.Any).
+		Field("orgs", typ.NewArray(authOrg)).
+		OptField("username", typ.String).
+		OptField("user_id", typ.String).
+		OptField("scope", typ.String).
+		OptField("expires_at", typ.String).
+		OptField("expired", typ.Boolean).
 		Build()
 
 	authIface := typ.NewInterface("hub.auth", []typ.Method{

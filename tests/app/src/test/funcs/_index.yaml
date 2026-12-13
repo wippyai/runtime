@@ -12,6 +12,17 @@ entries:
     source: file://echo.lua
     method: main
 
+  - name: future_gate
+    kind: library.lua
+    source: file://future_gate.lua
+    modules: [events, funcs, time, uuid]
+
+  - name: gated_worker
+    kind: function.lua
+    source: file://future_gate.lua
+    method: worker
+    modules: [events, funcs, time, uuid]
+
   - name: slow
     kind: function.lua
     meta:
@@ -91,9 +102,7 @@ entries:
     method: main
     imports:
       assert2: app.lib:assert
-    modules:
-      - funcs
-      - time
+      gate: app.test.funcs:future_gate
 
   - name: future_error
     kind: function.lua
@@ -118,9 +127,7 @@ entries:
     method: main
     imports:
       assert2: app.lib:assert
-    modules:
-      - funcs
-      - time
+      gate: app.test.funcs:future_gate
 
   - name: select_future
     kind: function.lua

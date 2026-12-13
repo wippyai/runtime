@@ -54,7 +54,10 @@ func encodeFunc(l *lua.LState) int {
 		extractOptions(optionsTable, &options)
 	}
 
-	goVal := value.ToGoAny(luaVal)
+	goVal, err := value.ToGoAnyPreservingKeys(luaVal)
+	if err != nil {
+		return invalidError(l, err.Error())
+	}
 
 	if len(options.FieldOrder) > 0 || options.SortUnordered {
 		node := yaml.Node{}
