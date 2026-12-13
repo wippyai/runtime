@@ -22,7 +22,7 @@ func TestCloseArgumentsBeforeDispatch(t *testing.T) {
 	}{
 		{"", 1000}, {"1000, 'done'", 1000}, {"1011", 1011}, {"3000", 3000}, {"4999", 4999},
 		{"1000,'" + strings.Repeat("a", 123) + "'", 1000},
-		{"1004", 0}, {"1005", 0}, {"1006", 0}, {"1015", 0}, {"2000", 0}, {"5000", 0}, {"1000.5", 0}, {"'1000'", 0},
+		{"1004", 0}, {"websocket.CLOSE_CODES.NO_STATUS", 1005}, {"1005, 'ignored'", 0}, {"1006", 0}, {"1015", 0}, {"2000", 0}, {"5000", 0}, {"1000.5", 0}, {"'1000'", 0},
 		{"1000,'" + strings.Repeat("é", 62) + "'", 0}, {"1000,string.char(255)", 0},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
@@ -34,13 +34,14 @@ func TestCloseArgumentsBeforeDispatch(t *testing.T) {
 			}
 			state, values, err := l.Resume(th, fn)
 			require.NoError(t, err)
-			if state == lua.ResumeYield {
+			if tc.code != 0 {
+				require.Equal(t, lua.ResumeYield, state)
 				y := values[len(values)-1].(*WsCloseYield)
 				defer y.Release()
 				require.Equal(t, tc.code, y.Code)
 				return
 			}
-			require.Zero(t, tc.code)
+			require.Equal(t, lua.ResumeOK, state)
 			require.Len(t, values, 2)
 			require.Equal(t, lua.LNil, values[0])
 			require.Equal(t, lua.Invalid, values[1].(*lua.Error).Kind())

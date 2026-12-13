@@ -62,6 +62,7 @@ func safeInt64(lv lua.LValue, minVal, maxVal int64) (int64, bool) {
 
 const (
 	wsConnTypeName = "websocket.Client"
+	closeNoStatus  = 1005
 )
 
 // Module is the websocket module definition.
@@ -105,7 +106,7 @@ func buildModule() (*lua.LTable, []luaapi.YieldType) {
 	closeCodeTbl.RawSetString("PROTOCOL_ERROR", lua.LNumber(1002))
 	closeCodeTbl.RawSetString("UNSUPPORTED_DATA", lua.LNumber(1003))
 	closeCodeTbl.RawSetString("RESERVED", lua.LNumber(1004))
-	closeCodeTbl.RawSetString("NO_STATUS", lua.LNumber(1005))
+	closeCodeTbl.RawSetString("NO_STATUS", lua.LNumber(closeNoStatus))
 	closeCodeTbl.RawSetString("ABNORMAL_CLOSURE", lua.LNumber(1006))
 	closeCodeTbl.RawSetString("INVALID_PAYLOAD", lua.LNumber(1007))
 	closeCodeTbl.RawSetString("POLICY_VIOLATION", lua.LNumber(1008))
@@ -356,8 +357,6 @@ func connClose(l *lua.LState) int {
 	reason := ""
 	if arg := l.Get(2); arg != lua.LNil {
 		v, ok := closeCode(arg)
-		// Only wire codes supported by the transport may be sent. Several
-		// exported status constants describe observed conditions only.
 		if !ok {
 			l.Push(lua.LNil)
 			l.Push(lua.NewLuaError(l, "invalid websocket close code").WithKind(lua.Invalid).WithRetryable(false))
@@ -367,6 +366,11 @@ func connClose(l *lua.LState) int {
 	}
 	if l.GetTop() >= 3 {
 		reason = l.CheckString(3)
+		if code == closeNoStatus && reason != "" {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, "a websocket close without a status cannot carry a reason").WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
 		// Two bytes of the 125-byte control payload carry the status code.
 		if len(reason) > 123 || !utf8.ValidString(reason) {
 			l.Push(lua.LNil)
@@ -388,5 +392,6 @@ func closeCode(arg lua.LValue) (int, bool) {
 	if !ok || lua.LNumber(code) != lua.LVAsNumber(arg) {
 		return 0, false
 	}
-	return code, code <= 1003 || (code >= 1007 && code <= 1014) || code >= 3000
+	// NO_STATUS requests an empty close frame. The transport omits the code itself.
+	return code, code == closeNoStatus || code <= 1003 || (code >= 1007 && code <= 1014) || code >= 3000
 }

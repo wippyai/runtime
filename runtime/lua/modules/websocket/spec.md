@@ -179,8 +179,8 @@ Closes the WebSocket connection.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| code | integer | no | 1000 | Wire status (1000-1003, 1007-1014 or 3000-4999) |
-| reason | string | no | "" | Valid UTF-8 up to 123 bytes |
+| code | integer | no | 1000 | 1000-1003, 1007-1014 or 3000-4999. NO_STATUS (1005) requests an empty close frame |
+| reason | string | no | "" | Valid UTF-8 up to 123 bytes. Must be empty with NO_STATUS |
 
 Invalid codes and malformed or oversized reasons return `nil, error` before dispatch. The owner still needs to close the client with valid arguments.
 
