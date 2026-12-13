@@ -244,18 +244,11 @@ func (s *subscription) matches(change config.Change) bool {
 			return false
 		}
 	}
-	if len(s.tables) > 0 {
-		if _, ok := s.tables[strings.ToLower(change.Relation)]; ok {
-			return true
-		}
-		if _, ok := s.tables[strings.ToLower(change.Table)]; ok {
-			return true
-		}
-		return false
-	}
-	return true
+	return s.matchesSnapshot(change)
 }
 
+// Both live and snapshot changes keep the bare relation on the wire.
+// Match a qualified selector against the separate schema and table fields.
 func (s *subscription) matchesSnapshot(change config.Change) bool {
 	if len(s.tables) == 0 {
 		return true
@@ -263,7 +256,15 @@ func (s *subscription) matchesSnapshot(change config.Change) bool {
 	if _, ok := s.tables[strings.ToLower(change.Relation)]; ok {
 		return true
 	}
-	_, ok := s.tables[strings.ToLower(change.Table)]
+	table := strings.ToLower(change.Table)
+	if _, ok := s.tables[table]; ok {
+		return true
+	}
+	schema := strings.ToLower(change.Schema)
+	if schema == "" {
+		schema = "main"
+	}
+	_, ok := s.tables[schema+"."+table]
 	return ok
 }
 

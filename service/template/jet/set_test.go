@@ -1016,3 +1016,32 @@ func TestSet_UpdateWithoutDevelopmentModeRendersNewSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Back again", html)
 }
+
+func TestConfiguredJetSyntaxAndLookup(t *testing.T) {
+	cfg := &template.SetConfig{Engine: template.EngineConfig{
+		Delimiters: template.DelimiterConfig{Left: "<<", Right: ">>", CommentLeft: "<#", CommentRight: "#>"},
+		Extensions: []string{".view", ".other"},
+	}}
+	require.NoError(t, cfg.Validate())
+	set, err := NewSet(registry.NewID("", "views"), cfg, payloadSystem.GlobalTranscoder())
+	require.NoError(t, err)
+	for name, src := range map[string]string{
+		"comment":    "A<# hidden #><< name >>",
+		"page":       `<< include "card" >>`,
+		"card.view":  "selected",
+		"card.other": "second",
+		"card.jet":   "default",
+		"exact":      `<< include "card.other" >>`,
+	} {
+		require.NoError(t, set.AddTemplate(name, src))
+	}
+	for _, tc := range []struct{ name, want string }{{"comment", "AB"}, {"page", "selected"}, {"exact", "second"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := set.RenderTemplate(tc.name, map[string]any{"name": "B"})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+		})
+	}
+	_, err = set.RenderTemplate("card", nil)
+	require.Error(t, err)
+}

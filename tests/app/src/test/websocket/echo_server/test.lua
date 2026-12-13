@@ -19,7 +19,8 @@ local function main()
 	assert.not_nil(client, "client should not be nil")
 
 	-- Send a test message
-	client:send("Hello Echo Server!")
+	local _, send_err = client:send("Hello Echo Server!")
+	assert.is_nil(send_err, "send first message")
 
 	-- Get channel and receive with timeout
 	local ch = client:channel()
@@ -48,7 +49,8 @@ local function main()
 	assert.eq(decoded.data, "Hello Echo Server!", "should echo back the message")
 
 	-- Send another message to verify continued operation
-	client:send("Second message")
+	local _, second_err = client:send("Second message")
+	assert.is_nil(second_err, "send second message")
 
 	timeout = time.after("5s")
 	result = channel.select {

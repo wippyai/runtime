@@ -4,6 +4,7 @@ package prometheus
 
 import (
 	"context"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -17,9 +18,7 @@ func TestNewExporter(t *testing.T) {
 	e := NewExporter()
 	require.NotNil(t, e)
 	assert.NotNil(t, e.registry)
-	assert.NotNil(t, e.counters)
-	assert.NotNil(t, e.gauges)
-	assert.NotNil(t, e.histograms)
+	assert.NotNil(t, e.families)
 }
 
 func TestExporter_Name(t *testing.T) {
@@ -36,7 +35,7 @@ func TestExporter_RecordCounter(t *testing.T) {
 	err = e.Record("test_counter", api.TypeCounter, 2.0, nil)
 	require.NoError(t, err)
 
-	assert.Len(t, e.counters, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordCounterWithLabels(t *testing.T) {
@@ -46,7 +45,7 @@ func TestExporter_RecordCounterWithLabels(t *testing.T) {
 	err := e.Record("requests_total", api.TypeCounter, 1.0, labels)
 	require.NoError(t, err)
 
-	assert.Len(t, e.counters, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordGauge(t *testing.T) {
@@ -58,7 +57,7 @@ func TestExporter_RecordGauge(t *testing.T) {
 	err = e.Record("test_gauge", api.TypeGauge, 100.0, nil)
 	require.NoError(t, err)
 
-	assert.Len(t, e.gauges, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordGaugeWithLabels(t *testing.T) {
@@ -68,7 +67,7 @@ func TestExporter_RecordGaugeWithLabels(t *testing.T) {
 	err := e.Record("memory_usage", api.TypeGauge, 1024.0, labels)
 	require.NoError(t, err)
 
-	assert.Len(t, e.gauges, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordHistogram(t *testing.T) {
@@ -80,7 +79,7 @@ func TestExporter_RecordHistogram(t *testing.T) {
 	err = e.Record("request_duration", api.TypeHistogram, 1.2, nil)
 	require.NoError(t, err)
 
-	assert.Len(t, e.histograms, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_RecordHistogramWithLabels(t *testing.T) {
@@ -90,7 +89,7 @@ func TestExporter_RecordHistogramWithLabels(t *testing.T) {
 	err := e.Record("http_duration", api.TypeHistogram, 0.05, labels)
 	require.NoError(t, err)
 
-	assert.Len(t, e.histograms, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_Handler(t *testing.T) {
@@ -148,27 +147,6 @@ func TestExporter_ConcurrentRecords(t *testing.T) {
 	assert.Contains(t, body, "concurrent_gauge")
 }
 
-func TestBuildMetricKey(t *testing.T) {
-	tests := []struct {
-		name       string
-		metricName string
-		expected   string
-		labels     []string
-	}{
-		{"no labels", "metric", "metric", nil},
-		{"empty labels", "metric", "metric", []string{}},
-		{"one label", "metric", "metric{env}", []string{"env"}},
-		{"multiple labels", "metric", "metric{env,host}", []string{"env", "host"}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := buildMetricKey(tt.metricName, tt.labels)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestAcquireSortedLabelKeys(t *testing.T) {
 	t.Run("nil labels", func(t *testing.T) {
 		result := acquireSortedLabelKeys(nil)
@@ -189,26 +167,23 @@ func TestAcquireSortedLabelKeys(t *testing.T) {
 	})
 }
 
-func TestAcquireLabelVals(t *testing.T) {
-	t.Run("nil keys", func(t *testing.T) {
-		result := acquireLabelVals(api.Labels{"a": "1"}, nil)
-		assert.Nil(t, result)
-	})
-
-	t.Run("empty keys", func(t *testing.T) {
-		keys := []string{}
-		result := acquireLabelVals(api.Labels{"a": "1"}, &keys)
-		assert.Nil(t, result)
-	})
-
-	t.Run("values in order", func(t *testing.T) {
-		labels := api.Labels{"a": "val_a", "b": "val_b"}
-		keys := []string{"a", "b"}
-		result := acquireLabelVals(labels, &keys)
-		require.NotNil(t, result)
-		assert.Equal(t, []string{"val_a", "val_b"}, *result)
-		releaseLabelValsSlice(result)
-	})
+func TestEncodedLabelBoundaries(t *testing.T) {
+	require.Empty(t, encodeLabels(nil, nil))
+	seen := make(map[string]bool)
+	for _, labels := range []api.Labels{
+		{"a": "", "b": "v"},
+		{"a": "b", "v": ""},
+		{"a": "one,two", "b": "three"},
+		{"a": "one", "b": "two,three"},
+		{"a": strings.Repeat("x", 128)},
+		{strings.Repeat("x", 128): "a"},
+	} {
+		names := acquireSortedLabelKeys(labels)
+		key := encodeLabels(*names, labels)
+		releaseLabelSlice(names)
+		require.False(t, seen[key], "label sets must have distinct keys")
+		seen[key] = true
+	}
 }
 
 func TestReleaseLabelSlice(t *testing.T) {
@@ -237,7 +212,7 @@ func TestExporter_SameLabelsDifferentValues(t *testing.T) {
 	err = e.Record("metric", api.TypeCounter, 1.0, api.Labels{"env": "staging"})
 	require.NoError(t, err)
 
-	assert.Len(t, e.counters, 1)
+	assert.Len(t, e.families, 1)
 }
 
 func TestExporter_HandlerOutputFormat(t *testing.T) {
@@ -293,4 +268,144 @@ func TestExporter_RegressionCardinalityDoesNotGrowUnbounded(t *testing.T) {
 	assert.LessOrEqualf(t, e.series.Len(), defaultMaxCardinality,
 		"series count must be bounded by defaultMaxCardinality=%d even with %d distinct labels",
 		defaultMaxCardinality, distinctLabels)
+}
+
+func TestRecordRejectsInvalidObservationAndKeepsOriginalSeries(t *testing.T) {
+	for _, tc := range []struct {
+		labels api.Labels
+		name   string
+		typ    api.MetricType
+		value  float64
+	}{
+		{api.Labels{"stage": "parse"}, "negative infinite counter", api.TypeCounter, math.Inf(-1)},
+		{api.Labels{"stage": "parse"}, "negative counter", api.TypeCounter, -1},
+		{api.Labels{"step": "parse"}, "changed labels", api.TypeCounter, 1},
+		{api.Labels{"stage": "parse"}, "changed type", api.TypeGauge, 1},
+		{api.Labels{"stage": "\xff"}, "invalid text", api.TypeCounter, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 1})
+			defer e.Close()
+			labels := api.Labels{"stage": "parse"}
+			require.NoError(t, e.Record("rows_total", api.TypeCounter, 2, labels))
+			require.NotPanics(t, func() { require.Error(t, e.Record("rows_total", tc.typ, tc.value, tc.labels)) })
+			require.NoError(t, e.Record("rows_total", api.TypeCounter, 3, labels))
+			got, err := e.registry.Gather()
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Len(t, got[0].Metric, 1)
+			require.Equal(t, 5.0, got[0].Metric[0].GetCounter().GetValue())
+		})
+	}
+}
+
+func TestSeriesIdentityPreservesLabelBoundaries(t *testing.T) {
+	e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 1})
+	defer e.Close()
+	for _, labels := range []api.Labels{{"a": "one,two", "b": "three"}, {"a": "one", "b": "two,three"}} {
+		require.NoError(t, e.Record("items_total", api.TypeCounter, 1, labels))
+	}
+	got, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Len(t, got[0].Metric, 1)
+	require.Equal(t, "one", got[0].Metric[0].Label[0].GetValue())
+}
+
+func TestRecordAfterCloseKeepsLastObservation(t *testing.T) {
+	e := NewExporter()
+	require.NoError(t, e.Record("jobs_total", api.TypeCounter, 2, nil))
+	require.NoError(t, e.Close())
+	require.NoError(t, e.Close())
+	require.Error(t, e.Record("jobs_total", api.TypeCounter, 5, nil))
+	require.Error(t, e.Record("other_total", api.TypeCounter, 1, nil))
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	require.Equal(t, 2.0, families[0].Metric[0].GetCounter().GetValue())
+}
+
+func TestCounterSpecialValues(t *testing.T) {
+	for _, v := range []float64{math.Inf(1), math.NaN()} {
+		e := NewExporter()
+		require.NoError(t, e.Record("counter_total", api.TypeCounter, v, nil))
+		families, err := e.registry.Gather()
+		require.NoError(t, err)
+		require.Len(t, families, 1)
+		got := families[0].Metric[0].GetCounter().GetValue()
+		if math.IsNaN(v) {
+			require.True(t, math.IsNaN(got))
+		} else {
+			require.Equal(t, v, got)
+		}
+		require.NoError(t, e.Close())
+	}
+}
+
+func TestRejectedRecordDoesNotRefreshSeries(t *testing.T) {
+	e := NewExporterWithConfig(ExporterConfig{MaxCardinality: 2})
+	t.Cleanup(func() { _ = e.Close() })
+	record := func(label string, kind api.MetricType) error {
+		return e.Record("jobs_total", kind, 1, api.Labels{"queue": label})
+	}
+	require.NoError(t, record("old", api.TypeCounter))
+	require.NoError(t, record("recent", api.TypeCounter))
+	require.Error(t, record("old", api.TypeGauge))
+	require.NoError(t, record("new", api.TypeCounter))
+
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	var present []string
+	for _, metric := range families[0].Metric {
+		present = append(present, metric.GetLabel()[0].GetValue())
+	}
+	require.ElementsMatch(t, []string{"recent", "new"}, present)
+}
+
+func TestHistogramReservedLabelDoesNotRegisterFamily(t *testing.T) {
+	e := NewExporter()
+	t.Cleanup(func() { _ = e.Close() })
+	require.Error(t, e.Record("latency_seconds", api.TypeHistogram, 1, api.Labels{"le": "1"}))
+	require.NoError(t, e.Record("latency_seconds", api.TypeHistogram, 2, api.Labels{"route": "home"}))
+	require.NoError(t, e.Record("queue_size", api.TypeGauge, 3, api.Labels{"le": "1"}))
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 2)
+}
+
+func TestHistogramSampleNameConflictKeepsScrapeValid(t *testing.T) {
+	for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+		for _, histogramFirst := range []bool{true, false} {
+			firstName, secondName := "request_duration", "request_duration"+suffix
+			firstKind, secondKind := api.TypeHistogram, api.TypeGauge
+			if !histogramFirst {
+				firstName, secondName = secondName, firstName
+				firstKind, secondKind = secondKind, firstKind
+			}
+			t.Run(firstName+"_then_"+secondName, func(t *testing.T) {
+				e := NewExporter()
+				t.Cleanup(func() { _ = e.Close() })
+				require.NoError(t, e.Record(firstName, firstKind, 1, nil))
+				recordErr := e.Record(secondName, secondKind, 1, nil)
+				families, scrapeErr := e.registry.Gather()
+				require.NoError(t, scrapeErr)
+				require.Error(t, recordErr)
+				require.Len(t, families, 1)
+				require.Equal(t, firstName, families[0].GetName())
+			})
+		}
+	}
+}
+
+func TestIndependentMetricNamesWithHistogramSuffixes(t *testing.T) {
+	e := NewExporter()
+	t.Cleanup(func() { _ = e.Close() })
+	require.NoError(t, e.Record("jobs", api.TypeGauge, 1, nil))
+	require.NoError(t, e.Record("jobs_count", api.TypeCounter, 1, nil))
+	require.NoError(t, e.Record("jobs_sum", api.TypeHistogram, 1, nil))
+	require.NoError(t, e.Record("jobs_sum_extra", api.TypeGauge, 1, nil))
+	families, err := e.registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 4)
 }

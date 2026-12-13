@@ -763,10 +763,18 @@ func TestDispatcher_RequestBatchPartialFailure(t *testing.T) {
 }
 
 func TestDispatcher_RequestBatchConcurrent(t *testing.T) {
-	var reqCount atomic.Int64
-	ts := httptest.NewServer(gohttp.HandlerFunc(func(w gohttp.ResponseWriter, _ *gohttp.Request) {
-		reqCount.Add(1)
-		time.Sleep(20 * time.Millisecond)
+	var arrivals atomic.Int32
+	overlap := make(chan struct{})
+	ts := httptest.NewServer(gohttp.HandlerFunc(func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// The first request cannot finish until a second handler has started.
+		if arrivals.Add(1) == 2 {
+			close(overlap)
+		}
+		select {
+		case <-overlap:
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer ts.Close()
@@ -779,8 +787,9 @@ func TestDispatcher_RequestBatchConcurrent(t *testing.T) {
 		requests[i] = &httpapi.RequestCmd{Method: "GET", URL: ts.URL}
 	}
 
-	start := time.Now()
-	err := d.handleRequestBatch(context.Background(), &httpapi.RequestBatchCmd{
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := d.handleRequestBatch(ctx, &httpapi.RequestBatchCmd{
 		Requests: requests,
 	}, 0, &testReceiver{fn: func(data any) {
 		done <- data.(httpapi.BatchResponse)
@@ -792,16 +801,13 @@ func TestDispatcher_RequestBatchConcurrent(t *testing.T) {
 
 	select {
 	case resp := <-done:
-		elapsed := time.Since(start)
-		if len(resp.Responses) != 10 {
-			t.Fatalf("expected 10 responses, got %d", len(resp.Responses))
+		require.Len(t, resp.Responses, len(requests))
+		for _, response := range resp.Responses {
+			require.Empty(t, response.Error)
+			require.Equal(t, gohttp.StatusOK, response.StatusCode)
 		}
-		// All requests should run concurrently
-		if elapsed > 150*time.Millisecond {
-			t.Errorf("batch not concurrent: took %v", elapsed)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout")
+	case <-ctx.Done():
+		t.Fatalf("batch did not complete after %d arrivals (%v)", arrivals.Load(), ctx.Err())
 	}
 }
 
