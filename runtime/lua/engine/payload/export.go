@@ -48,25 +48,26 @@ func ExportPayload(value lua.LValue) payload.Payload {
 	return payload.NewPayload(processedValue, payload.Lua)
 }
 
-// ExportPayloads snapshots one argument list. Aliased and cyclic tables in
-// different arguments belong to the same graph in the receiving process.
-func ExportPayloads(values []lua.LValue) payload.Payloads {
+// ExportPayloads snapshots a reusable builder's arguments together. The caller
+// copies supported Go values and returns nil for other userdata.
+func ExportPayloads(values []lua.LValue, copyUserdata func(any) *lua.LUserData) payload.Payloads {
 	if len(values) == 0 {
 		return nil
 	}
+	tables := visitedMapPool.Get().(map[*lua.LTable]*lua.LTable)
+	defer releaseVisited(tables)
+	snapshot := graphCopy{tables: tables, copyUserdata: copyUserdata}
 	out := make(payload.Payloads, len(values))
-	if !UseDeepCopy {
-		for i, v := range values {
-			out[i] = ExportPayload(v)
-		}
-		return out
-	}
-	visited := visitedMapPool.Get().(map[*lua.LTable]*lua.LTable)
-	defer releaseVisited(visited)
 	for i, v := range values {
-		out[i] = payload.NewPayload(copyValue(v, visited), payload.Lua)
+		out[i] = payload.NewPayload(snapshot.copyValue(v), payload.Lua)
 	}
 	return out
+}
+
+type graphCopy struct {
+	tables       map[*lua.LTable]*lua.LTable
+	userdata     map[*lua.LUserData]*lua.LUserData
+	copyUserdata func(any) *lua.LUserData
 }
 
 func releaseVisited(visited map[*lua.LTable]*lua.LTable) {
@@ -94,7 +95,8 @@ func processAndDeepCopy(value lua.LValue) lua.LValue {
 	visited := visitedMapPool.Get().(map[*lua.LTable]*lua.LTable)
 	defer releaseVisited(visited)
 
-	return copyValue(value, visited)
+	snapshot := graphCopy{tables: visited}
+	return snapshot.copyValue(value)
 }
 
 // makeTableImmutableRecursive makes a table and all nested tables immutable.
@@ -148,8 +150,8 @@ func makeTableImmutableRecursive(value lua.LValue, visited map[*lua.LTable]bool)
 }
 
 // deepCopyTable creates a deep copy of a table, recursively copying nested tables.
-func deepCopyTable(original *lua.LTable, visited map[*lua.LTable]*lua.LTable) *lua.LTable {
-	if newTable, ok := visited[original]; ok {
+func (g *graphCopy) deepCopyTable(original *lua.LTable) *lua.LTable {
+	if newTable, ok := g.tables[original]; ok {
 		return newTable
 	}
 
@@ -158,32 +160,32 @@ func deepCopyTable(original *lua.LTable, visited map[*lua.LTable]*lua.LTable) *l
 	*newTable = *original
 	newTable.Metatable = lua.LNil
 	newTable.Immutable = false
-	visited[original] = newTable
+	g.tables[original] = newTable
 
 	if original.Metatable != lua.LNil {
 		if mt, ok := original.Metatable.(*lua.LTable); ok {
-			newTable.Metatable = deepCopyTable(mt, visited)
+			newTable.Metatable = g.deepCopyTable(mt)
 		} else {
-			newTable.Metatable = copyValue(original.Metatable, visited)
+			newTable.Metatable = g.copyValue(original.Metatable)
 		}
 	}
 	if original.Array != nil {
 		newTable.Array = make([]lua.LValue, len(original.Array))
 		for i, v := range original.Array {
-			newTable.Array[i] = copyValue(v, visited)
+			newTable.Array[i] = g.copyValue(v)
 		}
 	}
 	if original.Strdict != nil {
 		newTable.Strdict = make(map[string]lua.LValue, len(original.Strdict))
 		for key, v := range original.Strdict {
-			newTable.Strdict[key] = copyValue(v, visited)
+			newTable.Strdict[key] = g.copyValue(v)
 		}
 	}
 	if original.Dict != nil {
 		newTable.Dict = make(map[lua.LValue]lua.LValue, len(original.Dict))
 		for key, v := range original.Dict {
-			newKey := copyValue(key, visited)
-			newValue := copyValue(v, visited)
+			newKey := g.copyValue(key)
+			newValue := g.copyValue(v)
 			newTable.Dict[newKey] = newValue
 		}
 	}
@@ -191,7 +193,7 @@ func deepCopyTable(original *lua.LTable, visited map[*lua.LTable]*lua.LTable) *l
 		newTable.Keys = make([]lua.LValue, len(original.Keys))
 		newTable.K2i = make(map[lua.LValue]int, len(original.K2i))
 		for i, key := range original.Keys {
-			newKey := copyValue(key, visited)
+			newKey := g.copyValue(key)
 			newTable.Keys[i] = newKey
 			newTable.K2i[newKey] = i
 		}
@@ -200,11 +202,11 @@ func deepCopyTable(original *lua.LTable, visited map[*lua.LTable]*lua.LTable) *l
 	return newTable
 }
 
-// copyValue recursively copies a value, passing the visited map down.
-func copyValue(value lua.LValue, visited map[*lua.LTable]*lua.LTable) lua.LValue {
+// copyValue retains identity within this snapshot.
+func (g *graphCopy) copyValue(value lua.LValue) lua.LValue {
 	switch v := value.(type) {
 	case *lua.LTable:
-		return deepCopyTable(v, visited)
+		return g.deepCopyTable(v)
 	case *lua.Error:
 		return v
 	case *lua.LUserData:
@@ -213,6 +215,21 @@ func copyValue(value lua.LValue, visited map[*lua.LTable]*lua.LTable) lua.LValue
 		}
 		if v.Value == nil {
 			return lua.LNil
+		}
+		if g.copyUserdata != nil {
+			if copied := g.userdata[v]; copied != nil {
+				return copied
+			}
+			if copied := g.copyUserdata(v.Value); copied != nil {
+				if g.userdata == nil {
+					g.userdata = make(map[*lua.LUserData]*lua.LUserData)
+				}
+				g.userdata[v] = copied
+				if v.Metatable != copied.Metatable {
+					copied.Metatable = g.copyValue(v.Metatable)
+				}
+				return copied
+			}
 		}
 		if err, ok := v.Value.(error); ok {
 			return lua.WrapError(err, "export")

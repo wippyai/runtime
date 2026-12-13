@@ -17,6 +17,7 @@ import (
 	secapi "github.com/wippyai/runtime/api/security"
 	luaconv "github.com/wippyai/runtime/runtime/lua/engine/payload"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
+	clock "github.com/wippyai/runtime/runtime/lua/modules/time"
 	"github.com/wippyai/runtime/runtime/security"
 )
 
@@ -243,7 +244,7 @@ func spawnerArguments(l *lua.LState) payload.Payloads {
 	for i := range args {
 		args[i] = l.Get(4 + i)
 	}
-	return luaconv.ExportPayloads(args)
+	return luaconv.ExportPayloads(args, clock.CopyValue)
 }
 
 func (s *Spawner) launchMessages() []*relay.Message {
@@ -254,7 +255,7 @@ func (s *Spawner) launchMessages() []*relay.Message {
 	for i, template := range s.messages {
 		msg := relay.AcquireMessage()
 		msg.Topic = template.topic
-		msg.Payloads = luaconv.ExportPayloads(template.values)
+		msg.Payloads = luaconv.ExportPayloads(template.values, clock.CopyValue)
 		out[i] = msg
 	}
 	return out

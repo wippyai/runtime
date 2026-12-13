@@ -10,6 +10,8 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/relay"
+	luaconv "github.com/wippyai/runtime/runtime/lua/engine/payload"
+	clock "github.com/wippyai/runtime/runtime/lua/modules/time"
 )
 
 func TestSpawnerMessageOwnership(t *testing.T) {
@@ -136,4 +138,63 @@ func TestSpawnerPreservesAliasedArguments(t *testing.T) {
 	exec := l.Get(-1).(*ExecYield)
 	defer exec.Release()
 	t.Run("exec", func(t *testing.T) { check(t, exec.Input) })
+}
+
+func TestSpawnerSnapshotsTimeValues(t *testing.T) {
+	l, _ := newLuaWithPID(t)
+	mod, _ := clock.Module.Build()
+	l.SetGlobal("time", mod)
+	require.NoError(t, l.DoString(`
+		local stamp = time.unix(123, 456)
+		local duration = assert(time.parse_duration("2s"))
+		local zone = time.fixed_zone("TEST", 3600)
+		box = {stamp=stamp, duration=duration, zone=zone, [stamp]=duration}
+		builder = process.with_context({}):with_message("at", box, stamp)
+	`))
+	l.SetTop(0)
+	l.Push(l.GetGlobal("builder"))
+	l.Push(lua.LString("app:worker"))
+	l.Push(lua.LString("app:host"))
+	l.Push(l.GetGlobal("box"))
+	box := l.GetGlobal("box").(*lua.LTable)
+	original := box.RawGetString("stamp")
+	resource := l.NewUserData()
+	resource.Value = &clock.Timer{}
+	box.RawSetString("timer", resource)
+	custom := l.NewUserData()
+	custom.Value = original.(*lua.LUserData).Value
+	meta := l.NewTable()
+	meta.RawSetString("owner", custom)
+	meta.RawSetString("box", box)
+	meta.Immutable = true
+	custom.Metatable = meta
+	box.RawSetString("custom", custom)
+	l.Push(original)
+	require.Equal(t, -1, spawnerSpawn(l))
+	command := l.Get(-1).(*SpawnYield)
+	defer command.Release()
+	defer relay.ReleaseMessage(command.Start.Messages[0])
+	for _, values := range []payload.Payloads{command.Start.Input, command.Start.Messages[0].Payloads} {
+		stamp, ok := values[1].Data().(*lua.LUserData)
+		require.True(t, ok, "timestamp arrived as %T", values[1].Data())
+		require.NotSame(t, original, stamp)
+		require.NotSame(t, original.(*lua.LUserData).Value, stamp.Value)
+		delivered := values[0].Data().(*lua.LTable)
+		require.Equal(t, lua.LNil, delivered.RawGetString("timer"))
+		copied := delivered.RawGetString("custom").(*lua.LUserData)
+		copiedMeta := copied.Metatable.(*lua.LTable)
+		require.NotSame(t, meta, copiedMeta)
+		require.Same(t, copied, copiedMeta.RawGetString("owner"))
+		require.Same(t, delivered, copiedMeta.RawGetString("box"))
+		l.SetGlobal("delivered", delivered)
+		l.SetGlobal("stamp", stamp)
+		require.NoError(t, l.DoString(`
+			assert(rawequal(delivered.stamp, stamp))
+			assert(rawequal(delivered[stamp], delivered.duration))
+			assert(stamp:unix() == 123)
+			assert(delivered.duration:seconds() == 2)
+			assert(delivered.zone:string() == "TEST")
+		`))
+	}
+	require.Equal(t, lua.LNil, luaconv.ExportPayload(original).Data())
 }
