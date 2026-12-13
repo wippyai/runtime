@@ -194,7 +194,10 @@ func (s *Source) snapshotCurrentTo(ctx context.Context, sub *sourceSubscription)
 		return 0, fmt.Errorf("ping snapshot connection: %w", err)
 	}
 
-	err = s.snapshotWithSink(ctx, adminDB, s.publication, result.SnapshotName, func(rc RowChange) error {
+	s.mu.Lock()
+	publication := s.activePublication
+	s.mu.Unlock()
+	err = s.snapshotWithSink(ctx, adminDB, publication, result.SnapshotName, func(rc RowChange) error {
 		if !sub.matchesSnapshot(config.Change{Table: rc.Table, Relation: rc.Relation()}) {
 			return nil
 		}

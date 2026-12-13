@@ -262,3 +262,37 @@ func TestCopyToClosedWriter(t *testing.T) {
 	assert.Equal(t, "state", vals[0].String())
 	assert.Equal(t, "argument", vals[1].String())
 }
+
+func TestIndentHonorsXMLSpace(t *testing.T) {
+	e := newEnv(t)
+	e.run(`
+		local opts = {indent = "  "}
+		local src = '<a xml:space="preserve"><b><c/></b><d xml:space="default"><e/></d><f/></a>'
+		local expected = '<a xml:space="preserve"><b><c/></b><d xml:space="default">\n    <e/>\n  </d><f/></a>'
+		local doc = check(xml.decode(src))
+		local encoded = check(xml.encode(doc, {indent = "  ", max_node_bytes = #expected}))
+		eq(encoded, expected, "tree honors inherited preservation and scoped reset")
+		eq(xml.text(check(xml.decode(encoded, {whitespace = "strip"}))), "", "no new significant text")
+
+		local w = check(xml.writer(nil, opts))
+		local space = "{http://www.w3.org/XML/1998/namespace}space"
+		check(w:start_element("a", {[space] = "preserve"}))
+		check(w:node(doc.children[1]))
+		check(w:start_element("d", {[space] = "default"}))
+		check(w:element("e"))
+		check(w:end_element())
+		check(w:element("f"))
+		check(w:end_element())
+		eq(check(w:finish()), expected, "incremental writes and nested trees")
+
+		local _, tooSmall = xml.encode(doc, {indent = "  ", max_node_bytes = #expected - 1})
+		eq(code(tooSmall), "limit")
+
+		local r = check(xml.reader(src))
+		eq(r:next(), "start")
+		local copy = check(xml.writer(nil, opts))
+		check(r:copy(copy))
+		eq(check(copy:finish()), expected, "cursor copy")
+		r:close()
+	`)
+}

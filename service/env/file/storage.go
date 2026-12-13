@@ -114,7 +114,10 @@ func (s *Storage) List(_ context.Context) (map[string]string, error) {
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		if k, v := parseLine(scanner.Text()); k != "" {
-			result[k] = v
+			// Match Get's first occurrence, including an empty value.
+			if _, seen := result[k]; !seen {
+				result[k] = v
+			}
 		}
 	}
 

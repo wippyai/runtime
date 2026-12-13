@@ -88,3 +88,30 @@ func TestAMQPDriver_DeliveryNack_HonorsCancelledCtx(t *testing.T) {
 	require.True(t, errors.Is(err, context.Canceled),
 		"Nack must surface the caller's ctx error verbatim, got: %v", err)
 }
+
+func TestAMQPDriver_AutoAckDeliveryAlreadySettled(t *testing.T) {
+	driver := setupDriver(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	queueID := registry.NewID("test", "auto-ack-"+time.Now().Format("150405.000000"))
+	require.NoError(t, driver.DeclareQueue(ctx, queueID, &queueapi.Config{QueueName: queueID.Name}))
+	deliveries := make(chan *queueapi.Delivery, 2)
+	stop, err := driver.Attach(ctx, queueID, &queueapi.ConsumerOptions{AutoAck: true}, deliveries)
+	require.NoError(t, err)
+	defer stop()
+	for _, id := range []string{"first", "second"} {
+		require.NoError(t, driver.Publish(ctx, queueID, queueapi.NewMessageWithID(id, payload.New("work"))))
+		select {
+		case delivery := <-deliveries:
+			require.Equal(t, id, delivery.Message.ID)
+			require.True(t, delivery.Settled(), "broker auto-acked before handler dispatch")
+			require.False(t, delivery.MarkSettled(), "manual and automatic settlement must both skip this delivery")
+			require.Error(t, delivery.Ack(ctx))
+			require.Error(t, delivery.Nack(ctx))
+			delivery.Invalidate()
+			queueapi.ReleaseMessage(delivery.Message)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}

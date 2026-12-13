@@ -6,7 +6,7 @@ Stream read/write operations. IO, nondeterministic.
 
 ## Types
 
-Stream module does not export module-level functions. Stream objects are obtained from other modules (e.g., `http.request():stream()`, `fs.open()`).
+Stream module does not export module-level functions. Stream objects are obtained from other modules (e.g., an HTTP request via `req:stream()`).
 
 ### Stream
 
@@ -14,7 +14,7 @@ Stream object for reading, writing, and seeking through data.
 
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
-| read | (size?: integer) | string, error | Yields. size=0 reads all available |
+| read | (size?: integer) | string, error | Yields. size=0 selects the default chunk |
 | write | (data: string) | integer, error | Yields. Returns bytes written |
 | seek | (whence?: string, offset?: integer) | integer, error | Yields. Returns new position |
 | flush | () | boolean, error | Yields. Returns true on success |
@@ -24,11 +24,11 @@ Stream object for reading, writing, and seeking through data.
 
 #### stream:read(size?: integer) → string, error
 
-Reads data from stream.
+Reads one chunk. A short read can precede more data. The dispatcher currently caps one read at 64 KiB.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| size | integer | no | 0 | Bytes to read. 0 = read all available |
+| size | integer | no | 0 | Bytes to read. 0 = default 32 KiB chunk |
 
 **Returns:**
 - Success: `string, nil` - data read (may be empty string)
@@ -68,7 +68,7 @@ Writes data to stream.
 
 #### stream:seek(whence?: string, offset?: integer) → integer, error
 
-Seeks to position in stream.
+Seeks to position in stream. An invalid whence raises a Lua argument error.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -85,13 +85,12 @@ Seeks to position in stream.
 
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
-| invalid whence | errors.INVALID | no |
 | stream not seekable | errors.INTERNAL | no |
 | seek failure | errors.INTERNAL | no |
 
 #### stream:flush() → boolean, error
 
-Flushes buffered data to underlying storage.
+Asks the provider to flush if supported. A provider without a flusher returns success without work.
 
 **Returns:**
 - Success: `true, nil`
@@ -119,7 +118,7 @@ Returns stream metadata and capabilities.
 | Field | Type | Notes |
 |-------|------|-------|
 | size | integer | Total size in bytes (-1 if unknown) |
-| position | integer | Current position in bytes |
+| position | integer | Current position in bytes (-1 when unavailable) |
 | readable | boolean | Stream supports reading |
 | writable | boolean | Stream supports writing |
 | seekable | boolean | Stream supports seeking |
@@ -150,12 +149,12 @@ Closes stream and releases resources.
 | close failure | errors.INTERNAL | no |
 
 **Notes:**
-- Safe to call multiple times
+- Close once. A repeated close on the removed handle returns false and an error.
 - Further operations after close will fail
 
 #### stream:scanner(split?: string) → Scanner, error
 
-Creates a scanner for tokenizing stream content.
+Creates a scanner for tokenizing stream content. An invalid split mode raises a Lua argument error.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -171,7 +170,6 @@ Creates a scanner for tokenizing stream content.
 
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
-| invalid split type | errors.INVALID | no |
 | stream closed | errors.INTERNAL | no |
 | scanner creation failure | errors.INTERNAL | no |
 
@@ -191,7 +189,7 @@ Scans for next token.
 
 **Returns:**
 - Success with token: `true, nil` - token available via `text()`
-- Success at EOF: `false, nil` - no more tokens
+- Stopped: `false, nil` - check `scanner:err()` for a read or tokenization error before concluding EOF
 - Error: `false, error` - structured error
 
 **Yields:** until next token scanned or EOF
@@ -230,74 +228,24 @@ Returns scanner error if any occurred during scanning.
 - Returns error from last `scan()` call
 - Nil if no error occurred
 
-## Errors
-
-This module returns structured errors. Check kind with `errors.*` constants:
-
-```lua
-local data, err = stream:read(100)
-if err then
-    if err:kind() == errors.INTERNAL then
-        -- internal stream error
-    elseif err:kind() == errors.INVALID then
-        -- invalid parameters
-    end
-end
-```
-
-**Possible kinds:** `errors.INVALID`, `errors.INTERNAL`
-
 ## Example
 
+This helper borrows a readable stream and a callback returning a result and optional error. The caller owns the stream. For example, obtain the body from an HTTP request with `req:stream()`. Filesystem volumes return a separate file type.
+
 ```lua
--- Stream obtained from HTTP request
-local http = require("http")
-
-local function handler()
-    local req = http.request()
-    local res = http.response()
-
-    -- Get request body as stream
-    local stream, err = req:stream()
-    if err then error(err) end
-
-    -- Read chunks
-    local chunks = {}
+local function consume_lines(body, consume)
+    local scanner, err = body:scanner("lines")
+    if err then return nil, err end
     while true do
-        local chunk, read_err = stream:read(1024)
-        if read_err then break end
-        if chunk == nil then break end  -- EOF
-        table.insert(chunks, chunk)
-    end
-    stream:close()
-
-    -- Write response
-    res:set_status(http.STATUS.OK)
-    for _, chunk in ipairs(chunks) do
-        res:write(chunk)
+        local has_token, scan_err = scanner:scan()
+        if scan_err then return nil, scan_err end
+        if not has_token then
+            local message = scanner:err()
+            if message then return nil, message end
+            return true, nil
+        end
+        local _, callback_err = consume(scanner:text())
+        if callback_err then return nil, callback_err end
     end
 end
-
--- Scanner example with file stream
-local fs = require("fs")
-
-local vol = fs.get("app:temp")
-local file, err = vol:open("/data.txt", "r")
-if err then error(err) end
-
--- Create line scanner
-local scanner, err = file:scanner("lines")
-if err then error(err) end
-
--- Scan all lines
-while true do
-    local has_token, err = scanner:scan()
-    if err then error(err) end
-    if not has_token then break end  -- EOF
-
-    local line = scanner:text()
-    print(line)
-end
-
-file:close()
 ```
