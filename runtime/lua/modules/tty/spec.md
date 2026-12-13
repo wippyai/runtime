@@ -334,9 +334,11 @@ its reference. Process resource cleanup closes forgotten handles.
 `surface:present(rows, {images = {...}, cursor = ...})` accepts a complete image
 set. Each item has `placement_id`, an `image` handle, one-based cell `x, y`,
 positive `cols, rows`, optional signed `z`, source-pixel `src = {x, y, width,
-height}`, and `alt`. Source pixel coordinates are zero-based. Omitted `images`
-clears old placements. IDs are scoped to the producing surface. Image placement
-must be clipped by the compositor before physical presentation.
+height}`, and `alt`. Omit `src` to use the whole image. An explicit crop uses
+zero-based pixel coordinates and requires positive width and height within the
+image bounds. An invalid crop returns an error and keeps the previous frame.
+Omitted `images` clears old placements. IDs are scoped to the producing surface.
+The compositor must clip images before physical presentation.
 
 `surface:capabilities()` returns `{images = "native" | "kitty" | "pending" |
 "none"}`. Start terminal input before probing. The physical backend queries

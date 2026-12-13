@@ -364,3 +364,44 @@ func TestTTYClipboardUnsupportedDoesNotPresentText(t *testing.T) {
  `))
 	require.Zero(t, backend.calls)
 }
+
+func TestSurfaceRejectedCropPreservesPreviousFrame(t *testing.T) {
+	store, img := luaImageFixture(t)
+	defer img.Close()
+	var output bytes.Buffer
+	l := lua.NewState()
+	defer l.Close()
+	bindTTY(l)
+	value.PushTypedUserData(l, testPhysicalSurface(&output, ttyapi.SurfaceOptions{}), surfaceTypeName)
+	l.SetGlobal("surface", l.Get(-1))
+	l.Pop(1)
+	pushImage(l, img)
+	l.Pop(1)
+	l.SetGlobal("image", l.Get(-1))
+	l.Pop(1)
+
+	require.NoError(t, l.DoString(`
+		placement = {placement_id="preview", image=image, x=1, y=1, cols=2, rows=1}
+		options = {images={placement}}
+		assert(surface:present({"before"}, options))
+	`))
+	require.NotZero(t, output.Len())
+	output.Reset()
+
+	require.NoError(t, l.DoString(`
+		placement.src = {x=0, y=0, width=0, height=0}
+		local stats, err = surface:present({"must not appear"}, options)
+		assert(stats == nil and err ~= nil, "explicit empty crop was accepted")
+		placement.src = nil
+		local prior = assert(surface:present({"before"}, options))
+		assert(prior.changed_rows == 0 and prior.bytes_written == 0)
+	`))
+	require.Empty(t, output.Bytes())
+	require.NoError(t, l.DoString(`
+		placement.src = {x=1, y=1, width=2, height=2}
+		assert(surface:present({"after"}, options))
+		assert(surface:close())
+		assert(image:close())
+	`))
+	require.Zero(t, store.Used())
+}
