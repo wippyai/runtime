@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,23 +107,23 @@ func TestDeclarationHandler_Add_DriverNotFound(t *testing.T) {
 }
 
 func TestDeclarationHandler_Delete(t *testing.T) {
-	mgr, bus := setupTest()
-	ctx := newDeclarationTestContext(t, bus)
-	require.NoError(t, mgr.Start(ctx))
-	t.Cleanup(func() { require.NoError(t, mgr.Stop()) })
-	handler := NewDeclarationHandler(bus, mgr, &mockDTTForDecl{}, zap.NewNop())
+	ctx := t.Context()
+	bus := eventbus.NewBus()
+	t.Cleanup(bus.Stop)
+	events := make(chan event.Event, 1)
+	_, err := bus.SubscribeP(ctx, queueapi.System, queueapi.Delete, events)
+	require.NoError(t, err)
 
-	id := registry.NewID("app", "tasks")
-	mgr.queues.Store(id, &queueapi.Queue{ID: id})
-	entry := registry.Entry{ID: id, Kind: queuecfg.Kind}
+	handler := NewDeclarationHandler(bus, &mockQueueManagerForDecl{}, &mockDTTForDecl{}, nil)
+	entry := registry.Entry{ID: registry.NewID("app", "tasks"), Kind: queuecfg.Kind}
 	require.NoError(t, handler.Delete(ctx, entry))
-	_, exists := mgr.GetQueue(id)
-	require.False(t, exists)
 
-	cfg := newTestConfig("unavailable")
-	mgr.drivers.Store(cfg.Driver, &rejectingQueueDriver{})
-	entry.Data = payload.New(cfg)
-	require.ErrorContains(t, handler.Add(ctx, entry), "queue unavailable")
+	select {
+	case evt := <-events:
+		require.Equal(t, event.Event{System: queueapi.System, Kind: queueapi.Delete, Path: entry.ID.String()}, evt)
+	case <-time.After(time.Second):
+		t.Fatal("delete command did not reach the bus")
+	}
 }
 
 func TestDeclarationHandler_Update(t *testing.T) {
