@@ -6,7 +6,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
+	"github.com/wippyai/go-lua/types/query/core"
+	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/runtime/lua/code"
 )
 
@@ -95,5 +99,26 @@ local ch, err = process.listen("jobs"`
 				require.Equal(t, test.diagnostic, code.HasErrors(diagnostics), "%v", diagnostics)
 			}
 		})
+	}
+}
+
+// The checker caches module manifests. Structural signature comparison alone
+// does not check function effects.
+func TestCachedListenOverloadsPreserveErrorEffects(t *testing.T) {
+	data, err := ModuleTypes().Encode()
+	require.NoError(t, err)
+	manifest, err := io.DecodeManifest(data)
+	require.NoError(t, err)
+	listen, ok := core.Field(manifest.Export, "listen")
+	require.True(t, ok)
+	overloads, ok := listen.(*typ.Union)
+	require.True(t, ok)
+	require.Len(t, overloads.Members, 6)
+	for _, member := range overloads.Members {
+		spec := contract.ExtractSpec(member)
+		require.NotNil(t, spec, "%s", member)
+		row := spec.EffectRow()
+		require.True(t, row.HasThrow(), "%s", member)
+		require.Equal(t, &effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1}, row.GetErrorReturn(0), "%s", member)
 	}
 }
