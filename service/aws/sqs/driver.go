@@ -621,8 +621,11 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	name := queueName(queueID, cfg)
 	d.mu.Lock()
 	if existing := d.queues[queueID]; existing != nil && existing.name == name {
+		defer d.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		existing.cfg = cfg
-		d.mu.Unlock()
 		return nil
 	}
 	d.mu.Unlock()
@@ -636,8 +639,11 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	}
 
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg}
-	d.mu.Unlock()
 	return nil
 }
 

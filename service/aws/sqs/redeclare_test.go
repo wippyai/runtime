@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,6 +49,46 @@ func TestDeclareQueue_RedeclarationUpdatesConfig(t *testing.T) {
 		"redeclare must swap in the latest cfg pointer")
 	assert.Equal(t, "http://local/queues/app-orders", driver.queues[queueID].url,
 		"redeclare must preserve the existing SQS URL; no re-resolution")
+}
+
+func TestCanceledDeclarationPreservesBinding(t *testing.T) {
+	id := registry.NewID("app", "orders")
+	for _, tc := range []struct {
+		name string
+		dest string
+	}{
+		{"cached", "orders"},
+		{"resolved", "new-orders"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			original := &queueapi.Config{Codec: "json"}
+			q := &declaredQueue{cfg: original, name: id.Name, url: "old-url"}
+			d := &Driver{queues: map[registry.ID]*declaredQueue{id: q}, logger: zap.NewNop()}
+			if tc.dest == id.Name {
+				cancel()
+			} else {
+				// Complete the SDK lookup successfully as the caller cancels.
+				lookup := middleware.InitializeMiddlewareFunc("resolvedQueue", func(
+					context.Context, middleware.InitializeInput, middleware.InitializeHandler,
+				) (middleware.InitializeOutput, middleware.Metadata, error) {
+					cancel()
+					out := &awssqs.GetQueueUrlOutput{QueueUrl: aws.String("new-url")}
+					return middleware.InitializeOutput{Result: out}, middleware.Metadata{}, nil
+				})
+				addLookup := func(stack *middleware.Stack) error {
+					return stack.Initialize.Add(lookup, middleware.Before)
+				}
+				d.client = awssqs.New(awssqs.Options{APIOptions: []func(*middleware.Stack) error{addLookup}})
+			}
+			err := d.DeclareQueue(ctx, id, &queueapi.Config{QueueName: tc.dest, Codec: "msgpack"})
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Same(t, original, d.queues[id].cfg)
+			assert.Equal(t, "old-url", d.queues[id].url)
+			assert.Equal(t, id.Name, d.queues[id].name)
+		})
+	}
 }
 
 func TestRedeclareRoutesToNewQueue(t *testing.T) {
