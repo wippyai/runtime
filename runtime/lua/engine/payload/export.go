@@ -51,7 +51,8 @@ func ExportPayload(value lua.LValue) payload.Payload {
 
 // ExportPayloads snapshots a reusable builder's arguments together. The caller
 // copies supported Go values and returns nil for other userdata. A snapshot
-// fails if conversion would erase a key or replace unsupported userdata with nil.
+// fails for executable or process-local state, including values reached
+// through table keys and metatables.
 func ExportPayloads(values []lua.LValue, copyUserdata func(any) *lua.LUserData) (payload.Payloads, error) {
 	if len(values) == 0 {
 		return nil, nil
@@ -248,7 +249,17 @@ func (g *graphCopy) copyValue(value lua.LValue) lua.LValue {
 			g.failure = "contains userdata that cannot be transferred"
 		}
 		return lua.LNil
+	case nil, *lua.LNilType, lua.LBool, lua.LString, lua.LInteger, lua.LNumber, *lua.LType:
+		return value
 	default:
+		// A closure can retain its defining environment even without any
+		// upvalues. Threads and host-defined values may also own live state.
+		if g.builder {
+			if g.failure == "" {
+				g.failure = "contains " + value.Type().String() + " that cannot be transferred"
+			}
+			return lua.LNil
+		}
 		return value
 	}
 }

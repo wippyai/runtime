@@ -588,7 +588,9 @@ Builder exec raises on an empty host or a builder carrying a name, queued
 messages or nonempty launch options. Derive a separate branch from the
 context builder for synchronous calls.
 
-A builder can launch more than once. Each launch copies the current table values in its queued messages. Later edits in the caller or receiver do not change a message already sent. If two arguments in one launch or one startup message refer to the same table, the receiver sees the same copied table through both arguments. Builder arguments and startup messages also preserve timestamps, durations and locations, including when used as table keys. Timer and ticker handles remain local to their owner. If a table key or userdata value cannot cross the process boundary, the builder raises an error before dispatching the launch or its startup messages. This includes handles nested in tables.
+A builder can launch more than once. Each launch copies the current arguments and queued message data. Edits made before launch are visible to that launch. Subsequent edits in either process leave the other process's copy unchanged. Repeated references within one argument list or one startup message refer to the same copied object. Each message has its own copy.
+
+Timestamps, durations and locations can be passed as values or table keys. Functions, threads, timer and ticker handles, and other process-local values cannot cross this boundary. The builder raises a catchable error before dispatch, including when an unsupported value occurs inside a table, as a key or in a custom metatable. Pass data to the worker and define the callback there.
 
 A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 

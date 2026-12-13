@@ -264,3 +264,35 @@ func TestSpawnerRejectsUntransferableValues(t *testing.T) {
     `))
 	require.Equal(t, lua.LNil, luaconv.ExportPayload(handle).Data())
 }
+
+func TestSpawnerRejectsExecutableAndThreadState(t *testing.T) {
+	for _, tc := range []struct{ name, expr, problem string }{
+		{"closure", "bump", "function"},
+		{"native", "math.abs", "function"},
+		{"thread", "coroutine.create(bump)", "thread"},
+		{"table", "{child = {bump}}", "function"},
+		{"key", "{[bump] = 1}", "table key"},
+		{"metatable", "setmetatable({}, {__index = bump})", "function"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, _ := newLuaWithPID(t)
+			require.NoError(t, l.DoString(`
+				local state = {count = 0}
+				local function bump() state.count = state.count + 1 end
+				local input = `+tc.expr+`
+				local builder = process.with_context({})
+				local function rejects(fn, where)
+					local ok, err = pcall(fn)
+					assert(not ok and tostring(err):find(where, 1, true), tostring(err))
+					assert(tostring(err):find("`+tc.problem+`", 1, true), tostring(err))
+				end
+				local worker, host = "app:worker", "app:host"
+				rejects(function() builder:exec(worker, host, state, input) end, "argument 2")
+				rejects(function() builder:spawn(worker, host, input) end, "argument 1")
+				local queued = builder:with_message("first", state):with_message("next", input)
+				rejects(function() queued:spawn(worker, host) end, 'startup message 2 ("next")')
+				assert(state.count == 0)
+			`))
+		})
+	}
+}
