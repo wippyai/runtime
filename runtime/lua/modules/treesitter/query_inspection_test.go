@@ -48,8 +48,11 @@ func TestQueryPatternIndices(t *testing.T) {
   assert(not pcall(function() q:disable_pattern(i) end))
  end
  assert(q:capture_quantifier(0,0)==3)
- assert(q:capture_quantifier(0,1)==nil)
- assert(q:capture_name_for_id(1)==nil)
+ assert(q:capture_name_for_id(0)=="id")
+ for _,id in ipairs({0.5,-0.5,-1,1,math.huge,-math.huge,0/0}) do
+  assert(q:capture_name_for_id(id)==nil, "unexpected capture name for "..tostring(id))
+  assert(q:capture_quantifier(0,id)==nil, "unexpected quantifier for "..tostring(id))
+ end
  assert(q:capture_index_for_name("unknown")==nil)
  q:close()
  assert(not pcall(function() q:string_count() end))

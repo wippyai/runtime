@@ -391,10 +391,10 @@ func queryCaptureNameForID(l *lua.LState) int {
 	if query == nil {
 		return 0
 	}
-	id := uint(l.CheckNumber(2))
+	id := float64(l.CheckNumber(2))
 	names := query.query.CaptureNames()
-	if id < uint(len(names)) {
-		l.Push(lua.LString(names[id]))
+	if validQueryIndex(id, uint(len(names))) {
+		l.Push(lua.LString(names[int(id)]))
 	} else {
 		l.Push(lua.LNil)
 	}
@@ -407,11 +407,11 @@ func queryCaptureQuantifier(l *lua.LState) int {
 		return 0
 	}
 	pattern := checkPatternIndex(l, query)
-	id := uint(l.CheckNumber(3))
+	id := float64(l.CheckNumber(3))
 
 	quantifiers := query.query.CaptureQuantifiers(pattern)
-	if id < uint(len(quantifiers)) {
-		l.Push(lua.LNumber(quantifiers[id]))
+	if validQueryIndex(id, uint(len(quantifiers))) {
+		l.Push(lua.LNumber(quantifiers[int(id)]))
 	} else {
 		l.Push(lua.LNil)
 	}
@@ -503,9 +503,13 @@ func countPredicateStrings(q *treesitter.Query) int {
 	return len(values)
 }
 
+func validQueryIndex(n float64, count uint) bool {
+	return n >= 0 && n < float64(count) && math.Trunc(n) == n
+}
+
 func checkPatternIndex(l *lua.LState, query *QueryWrapper) uint {
 	n := float64(l.CheckNumber(2))
-	if n < 0 || n >= float64(query.query.PatternCount()) || math.Trunc(n) != n {
+	if !validQueryIndex(n, query.query.PatternCount()) {
 		l.ArgError(2, "pattern index out of range")
 	}
 	return uint(n)
