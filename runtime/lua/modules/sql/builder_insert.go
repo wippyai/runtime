@@ -163,8 +163,10 @@ func insertSelect(l *lua.LState) int {
 		return 0
 	}
 
+	// Let the outer INSERT number all parameters, including prefix and suffix arguments.
+	source := selectWrapper.builder.PlaceholderFormat(squirrel.Question)
 	wrapInsertBuilder(l, &insertBuilderWrapper{
-		builder: wrapper.builder.Select(selectWrapper.builder),
+		builder: wrapper.builder.Select(source),
 	})
 	return 1
 }
