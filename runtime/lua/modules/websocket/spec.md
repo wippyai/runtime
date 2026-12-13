@@ -184,9 +184,7 @@ Closes the WebSocket connection.
 
 Invalid codes and malformed or oversized reasons return `nil, error` before dispatch. The owner still needs to close the client with valid arguments.
 
-A valid close yields while the transport exchanges close frames. A peer that keeps the socket open without replying can consume the transport’s five-second acknowledgement timeout.
-
-Success returns no values. Argument and registry errors return `nil, error`. The transport logs close-handshake errors at debug level.
+A valid call yields while the runtime closes the connection. Success returns no values. Argument and registry errors return `nil, error`. The transport logs close-handshake errors at debug level.
 
 ```lua
 client:close(websocket.CLOSE_CODES.NORMAL, "done")

@@ -17,13 +17,29 @@ func TestCloseArgumentsBeforeDispatch(t *testing.T) {
 	conn := (&WsConnectYield{}).HandleResult(l, uint64(1), nil)[0]
 	l.SetGlobal("conn", conn)
 	for _, tc := range []struct {
-		args string
-		code int
+		args   string
+		reason string
+		code   int
 	}{
-		{"", 1000}, {"1000, 'done'", 1000}, {"1011", 1011}, {"3000", 3000}, {"4999", 4999},
-		{"1000,'" + strings.Repeat("a", 123) + "'", 1000},
-		{"1004", 0}, {"websocket.CLOSE_CODES.NO_STATUS", 1005}, {"1005, 'ignored'", 0}, {"1006", 0}, {"1015", 0}, {"2000", 0}, {"5000", 0}, {"1000.5", 0}, {"'1000'", 0},
-		{"1000,'" + strings.Repeat("é", 62) + "'", 0}, {"1000,string.char(255)", 0},
+		{args: "", code: 1000},
+		{args: "nil, 'done'", code: 1000, reason: "done"},
+		{args: "1000, 'done'", code: 1000, reason: "done"},
+		{args: "1011", code: 1011},
+		{args: "3000", code: 3000},
+		{args: "4999", code: 4999},
+		{args: "1000, string.rep('é', 61) .. 'a'", code: 1000, reason: strings.Repeat("é", 61) + "a"},
+		{args: "websocket.CLOSE_CODES.NO_STATUS", code: 1005},
+		{args: "1005, ''", code: 1005},
+		{args: "1004"},
+		{args: "1005, 'ignored'"},
+		{args: "1006"},
+		{args: "1015"},
+		{args: "2000"},
+		{args: "5000"},
+		{args: "1000.5"},
+		{args: "'1000'"},
+		{args: "1000, string.rep('é', 62)"},
+		{args: "1000, string.char(255)"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			fn, err := l.LoadString("return conn:close(" + tc.args + ")")
@@ -39,6 +55,7 @@ func TestCloseArgumentsBeforeDispatch(t *testing.T) {
 				y := values[len(values)-1].(*WsCloseYield)
 				defer y.Release()
 				require.Equal(t, tc.code, y.Code)
+				require.Equal(t, tc.reason, y.Reason)
 				return
 			}
 			require.Equal(t, lua.ResumeOK, state)

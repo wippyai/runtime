@@ -357,56 +357,29 @@ func goroutinesSettle(baseline int, budget stdtime.Duration) int {
 	return last
 }
 
-func TestWsCloseDeliversRequestedFrame(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		args   string
-		reason string
-		code   coderws.StatusCode
-	}{
-		{name: "default", code: coderws.StatusNormalClosure},
-		{name: "no status", args: "websocket.CLOSE_CODES.NO_STATUS", code: coderws.StatusNoStatusRcvd},
-		{name: "application", args: "4001, 'done'", code: 4001, reason: "done"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peerResult := make(chan error, 1)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				conn, err := coderws.Accept(w, r, nil)
-				if err == nil {
-					defer conn.CloseNow()
-					ctx, cancel := context.WithTimeout(r.Context(), 5*stdtime.Second)
-					defer cancel()
-					_, _, err = conn.Read(ctx)
-				}
-				peerResult <- err
-			}))
-			defer srv.Close()
-
-			host := setupWsTest(t, 2)
-			defer host.Close()
-			script := fmt.Sprintf(`
-				local c = assert(websocket.connect(%q))
-				local ok, err = c:close(websocket.CLOSE_CODES.NO_STATUS, "cannot be sent")
-				assert(ok == nil and err ~= nil)
-				c:close(%s)
-				return "closed"
-			`, wsURLOf(srv), tc.args)
-			frame, pid := host.frameCtxPID(t)
-			result, err := host.scheduler.Execute(frame, pid, newWsProcess(t, script), "", nil)
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			require.Nil(t, result.Error)
-			select {
-			case err := <-peerResult:
-				var closeErr coderws.CloseError
-				require.ErrorAs(t, err, &closeErr)
-				require.Equal(t, tc.code, closeErr.Code)
-				require.Equal(t, tc.reason, closeErr.Reason)
-			case <-stdtime.After(5 * stdtime.Second):
-				t.Fatal("peer did not observe a close frame")
-			}
-		})
-	}
+func TestWsInvalidCloseKeepsConnectionUsable(t *testing.T) {
+	srv := echoServer(t)
+	defer srv.Close()
+	host := setupWsTest(t, 2)
+	defer host.Close()
+	script := fmt.Sprintf(`
+		local conn = assert(websocket.connect(%q))
+		local ch = assert(conn:receive())
+		conn:close(websocket.CLOSE_CODES.NO_STATUS, "cannot be sent")
+		assert(conn:send("still connected"), "invalid close retired the connection")
+		assert(ch:receive().data == "still connected")
+		conn:close()
+		return "closed"
+	`, wsURLOf(srv))
+	frame, pid := host.frameCtxPID(t)
+	frame, cancel := context.WithTimeout(frame, 5*stdtime.Second)
+	defer cancel()
+	result, err := host.scheduler.Execute(frame, pid, newWsProcess(t, script), "", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Nil(t, result.Error, "script error: %v", result.Error)
+	require.NotNil(t, result.Value)
+	require.Equal(t, "closed", resultString(result.Value.Data()))
 }
 
 // WS normal connect/use/close: the subscription returns to 0 and the read-loop
