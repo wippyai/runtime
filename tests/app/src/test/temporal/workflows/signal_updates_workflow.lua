@@ -9,7 +9,7 @@ local function main(input)
 
 	-- Listen for increment updates
 	coroutine.spawn(function()
-		local ch = assert(process.listen("increment", {message = true}))
+		local ch = process.listen("increment", {message = true})
 		while not done do
 			local msg, ok = ch:receive()
 			if not ok then
@@ -37,7 +37,7 @@ local function main(input)
 
 	-- Listen for decrement updates
 	coroutine.spawn(function()
-		local ch = assert(process.listen("decrement", {message = true}))
+		local ch = process.listen("decrement", {message = true})
 		while not done do
 			local msg, ok = ch:receive()
 			if not ok then
@@ -67,7 +67,7 @@ local function main(input)
 
 	-- Listen for get_value updates
 	coroutine.spawn(function()
-		local ch = assert(process.listen("get_value", {message = true}))
+		local ch = process.listen("get_value", {message = true})
 		while not done do
 			local msg, ok = ch:receive()
 			if not ok then
@@ -81,7 +81,7 @@ local function main(input)
 
 	-- Listen for fail updates
 	coroutine.spawn(function()
-		local ch = assert(process.listen("fail", {message = true}))
+		local ch = process.listen("fail", {message = true})
 		while not done do
 			local msg, ok = ch:receive()
 			if not ok then
@@ -94,7 +94,7 @@ local function main(input)
 	end)
 
 	-- Listen for finish updates (main coroutine)
-	local finish_ch = assert(process.listen("finish", {message = true}))
+	local finish_ch = process.listen("finish", {message = true})
 	local msg, ok = finish_ch:receive()
 	if ok then
 		local reply_to = string(msg:from())

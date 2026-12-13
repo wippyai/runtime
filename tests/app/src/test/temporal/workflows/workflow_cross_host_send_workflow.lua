@@ -35,7 +35,7 @@ local function main(input)
 		}
 	end
 
-	local pong = assert(process.listen("cross_host_pong", { message = true }))
+	local pong = process.listen("cross_host_pong", { message = true })
 	local msg, recv_ok = pong:receive()
 	if not recv_ok then
 		return {

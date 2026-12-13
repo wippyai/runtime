@@ -39,7 +39,9 @@ func listenType() typ.Type {
 	dynamicOptions := typ.NewRecord().OptField("message", typ.Boolean).Build()
 	typedDynamicOptions := typ.NewRecord().OptField("message", typ.Boolean).Field("type", typ.NewMeta(t)).Build()
 	listener := func(fn *typ.FunctionBuilder, channel typ.Type) typ.Type {
-		return fn.Returns(typ.NewOptional(channel), typ.NewOptional(typ.LuaError)).
+		// Keep the established success type for direct receives. The checker
+		// cannot yet distinguish valid topics from arbitrary strings.
+		return fn.Returns(channel, typ.NewOptional(typ.LuaError)).
 			Spec(contract.NewSpec().WithEffects(effect.Throw{}, effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()
 	}
 	return typ.NewUnion(

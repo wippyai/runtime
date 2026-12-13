@@ -3,7 +3,7 @@
 -- Worker: Listen for messages on custom topic
 local function main()
 -- Subscribe to "messages" topic
-	local ch = assert(process.listen("messages"))
+	local ch = process.listen("messages")
 
 	-- Wait for one message
 	local msg = ch:receive()

@@ -315,7 +315,8 @@ Returns channel for receiving lifecycle events (CANCEL, EXIT, LINK_DOWN, MONITOR
 ### listen(topic: string, options?: table) -> channel?, error?
 
 Subscribe to a nonempty application topic. The `@` prefix is reserved.
-Invalid topics and options return `nil, error`. Check the error or assert the channel before receiving.
+Invalid topics and options return `nil, error`. Check the error before receiving when the topic or options come from input.
+The checker preserves the channel type for direct receives and does not prove that a topic is valid.
 
 | Field | Type | Default | Meaning |
 |-------|------|---------|---------|
