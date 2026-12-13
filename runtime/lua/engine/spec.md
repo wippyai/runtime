@@ -14,7 +14,9 @@ Creates a new channel.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| bufSize | integer | no | 0 | Buffer capacity. 0 = unbuffered (synchronous) |
+| bufSize | integer | no | 0 | Nonnegative whole number within the native integer range. Zero creates an unbuffered channel. |
+
+Passing a negative, fractional, non-finite or out-of-range capacity raises an argument error.
 
 **Returns:** channel userdata
 

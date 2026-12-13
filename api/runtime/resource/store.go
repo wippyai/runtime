@@ -55,7 +55,8 @@ func (s *Store) Table() *Table {
 // AddCleanup registers a cleanup function to run on Close.
 // Cleanups run in LIFO order.
 // Returns a cancel function that unlinks this cleanup; cancel is idempotent
-// and safe to call after Close.
+// and safe to call after Close. Once Close detaches the list, it runs all
+// cleanups that were live at that point.
 func (s *Store) AddCleanup(fn func() error) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,8 +85,9 @@ func (s *Store) AddCleanup(fn func() error) func() {
 // currently linked (already cancelled, or the list was emptied by Close) is
 // left untouched. Caller must hold s.mu.
 func (s *Store) unlink(node *cleanupNode) {
-	// A linked node is identified by being an endpoint or having neighbors.
-	if node.prev == nil && node.next == nil && s.head != node {
+	// Close owns the detached nodes once the list is empty. On a live
+	// list every node except the head has a predecessor.
+	if s.head == nil || (node != s.head && node.prev == nil) {
 		return
 	}
 

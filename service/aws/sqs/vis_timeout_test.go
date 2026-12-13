@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
 	queueapi "github.com/wippyai/runtime/api/queue"
 )
@@ -21,7 +22,9 @@ func TestBuildQueueAttributes_QueueDefaultVisibilityTimeout(t *testing.T) {
 	root := attrs.NewBag()
 	root.Set("sqs", drv)
 
-	got := d.buildQueueAttributes("q", &queueapi.Config{DriverOptions: root})
+	visTimeout, err := queueVisibilityTimeout(&queueapi.Config{DriverOptions: root})
+	require.NoError(t, err)
+	got := d.buildQueueAttributes("q", visTimeout)
 	if assert.NotNil(t, got) {
 		assert.Equal(t, "120", got["VisibilityTimeout"],
 			"queue-side default_visibility_timeout should populate VisibilityTimeout")
@@ -37,7 +40,9 @@ func TestBuildQueueAttributes_IgnoresConsumerKeyOnQueueSide(t *testing.T) {
 	root := attrs.NewBag()
 	root.Set("sqs", drv)
 
-	got := d.buildQueueAttributes("q", &queueapi.Config{DriverOptions: root})
+	visTimeout, err := queueVisibilityTimeout(&queueapi.Config{DriverOptions: root})
+	require.NoError(t, err)
+	got := d.buildQueueAttributes("q", visTimeout)
 	if got != nil {
 		_, present := got["VisibilityTimeout"]
 		assert.False(t, present, "consumer key must not seed queue attrs")
@@ -54,6 +59,7 @@ func TestResolveReceiveParams_ConsumerVisibilityTimeout(t *testing.T) {
 	}
 	opts.DriverOptions.Set("sqs", drv)
 
-	_, _, vis := resolveReceiveParams(opts)
+	_, _, vis, err := resolveReceiveParams(opts)
+	assert.NoError(t, err)
 	assert.Equal(t, int32(45), vis)
 }
