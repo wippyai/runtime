@@ -91,9 +91,6 @@ func (r *streamInput) Read(p []byte) (int, error) {
 	if r.buffered == nil {
 		return r.source.Read(p)
 	}
-	if !r.windowsConsole {
-		return r.buffered.Read(p)
-	}
 	r.readSize = len(p)
 	n, err := r.buffered.Read(p)
 	r.readSize = 0
@@ -105,11 +102,7 @@ func (r *streamInput) ReadString(delim byte) (string, error) {
 	defer r.unlock()
 	r.clearDiscardedInput()
 	if r.buffered == nil {
-		source := r.source
-		if r.windowsConsole {
-			source = streamSource{input: r}
-		}
-		r.buffered = bufio.NewReader(source)
+		r.buffered = bufio.NewReader(streamSource{input: r})
 	}
 	return r.buffered.ReadString(delim)
 }

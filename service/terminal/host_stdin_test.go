@@ -199,3 +199,29 @@ func TestHostStreamDiscardsLookaheadAfterConsoleFlush(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, byte('z'), b[0])
 }
+
+func TestHostByteReadAfterLineDoesNotDrainPipe(t *testing.T) {
+	in, out, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	defer out.Close()
+	stream := hostStreamInput(in).(*streamInput)
+	_, err = io.WriteString(out, "ready\n")
+	require.NoError(t, err)
+	line, err := stream.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "ready\n", line)
+
+	// A subsequent byte read must leave the rest of this new write
+	// available to a child that inherits stdin.
+	_, err = io.WriteString(out, "Xchild")
+	require.NoError(t, err)
+	require.NoError(t, out.Close())
+	var b [1]byte
+	_, err = io.ReadFull(stream, b[:])
+	require.NoError(t, err)
+	require.Equal(t, byte('X'), b[0])
+	tail, err := io.ReadAll(in)
+	require.NoError(t, err)
+	require.Equal(t, "child", string(tail))
+}
