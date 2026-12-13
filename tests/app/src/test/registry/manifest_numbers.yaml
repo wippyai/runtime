@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MPL-2.0
+
+namespace: app.test.registry
+entries:
+  - name: manifest_numbers
+    kind: function.lua
+    meta:
+      type: test
+      suite: registry
+      description: YAML numbers retain their numeric types through registry reads
+    modules: [registry]
+    method: main
+    samples:
+      small: 1
+      whole_float: 1.0
+      ids: [9007199254740993, 9223372036854775807, "9223372036854775808"]
+    source: |
+      local registry = require("registry")
+      local function main()
+        local entry = assert(registry.get("app.test.registry:manifest_numbers"))
+        local samples = (entry.data as any).samples
+        assert(math.type(samples.small) == "integer", "integer changed type")
+        assert(math.type(samples.whole_float) == "float", "float changed type")
+        assert(math.type(samples.ids[1]) == "integer", "identifier changed type")
+        assert(samples.ids[1] == 9007199254740993, "identifier lost precision")
+        assert(math.type(samples.ids[2]) == "integer" and samples.ids[2] == math.maxinteger,
+          "signed maximum lost precision")
+        assert(samples.ids[3] == "9223372036854775808", "quoted identifier changed")
+        return true
+      end
+      return {main = main}

@@ -5,8 +5,11 @@ package logger
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
@@ -443,4 +446,150 @@ func TestChainedLoggers(t *testing.T) {
 	if !bytes.Contains(buf.Bytes(), []byte("method")) {
 		t.Errorf("expected 'method' field in output, got: %s", output)
 	}
+}
+
+func TestErrorLoggerRetainsStructuredAndBooleanErrorFields(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	core, output := observer.New(zap.DebugLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	require.NoError(t, l.DoString(`
+		local detail = {kind = "format", retryable = false}
+		local fields = {error = detail, component = "parser"}
+		logger:error("invalid row", fields)
+		assert(fields.error == detail)
+		logger:error("summary", {error = false})
+	`))
+	entries := output.All()
+	require.Len(t, entries, 2)
+	require.Equal(t, map[string]any{
+		"component": "parser",
+		"error":     map[string]any{"kind": "format", "retryable": false},
+	}, entries[0].ContextMap())
+	require.Equal(t, false, entries[1].ContextMap()["error"])
+}
+
+func TestStructuredErrorWithNonFiniteNumbers(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	l.SetGlobal("pos_inf", lua.LNumber(math.Inf(1)))
+	l.SetGlobal("neg_inf", lua.LNumber(math.Inf(-1)))
+	l.SetGlobal("nan", lua.LNumber(math.NaN()))
+
+	var output bytes.Buffer
+	encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+	core := zapcore.NewCore(encoder, zapcore.AddSync(&output), zap.ErrorLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	require.NoError(t, l.DoString(`
+		logger:error("sample", {error = {name = "sensor", values = {pos_inf, neg_inf, nan, 1.25}}})
+	`))
+	var entry map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(output.Bytes(), &entry))
+	require.NotContains(t, entry, "errorError")
+	require.JSONEq(t, `{"name":"sensor","values":["+Inf","-Inf","NaN",1.25]}`, string(entry["error"]))
+}
+
+func TestErrorLoggerKeepsSparseDiagnostics(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	core, output := observer.New(zap.DebugLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	require.NoError(t, l.DoString(`
+		local rows = {[4096] = "failed", name = "jobs"}
+		local detail = {rows = rows, codes = {10, 20}}
+		detail.self = detail
+		logger:error("batch failed", {error = detail})
+		rows[4096] = "later"
+	`))
+	detail := output.All()[0].ContextMap()["error"].(map[string]any)
+	rows, ok := detail["rows"].(map[string]any)
+	require.True(t, ok, "sparse diagnostics should contain only their supplied keys")
+	require.Equal(t, map[string]any{"4096": "failed", "name": "jobs"}, rows)
+	require.Equal(t, []any{int64(10), int64(20)}, detail["codes"])
+	require.Equal(t, "<recursive table>", detail["self"])
+}
+
+func TestDiagnosticTableShapes(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	require.NoError(t, l.DoString(`
+		detail = {
+			object = {},
+			array = table.create(3, 0),
+			mixed = {[1] = "a", ["name"] = "b"},
+			ambiguous = {[1] = "a", ["1"] = "b"},
+			holes = {[2] = "b", [3] = "c"},
+			out_of_order = {[2] = "b", [1] = "a"},
+		}
+	`))
+	require.Equal(t, map[string]any{
+		"object":       map[string]any{},
+		"array":        []any{},
+		"mixed":        map[string]any{"1": "a", "name": "b"},
+		"ambiguous":    "<ambiguous table keys>",
+		"holes":        map[string]any{"2": "b", "3": "c"},
+		"out_of_order": []any{"a", "b"},
+	}, diagnosticTable(l.GetGlobal("detail").(*lua.LTable), nil))
+}
+
+func TestErrorLoggerPreservesOpaqueFieldFormatting(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	module, _ := Module.BuildValue()
+	l.SetGlobal("logger", module)
+	core, output := observer.New(zap.DebugLevel)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(core)))
+	opaque := l.NewUserData()
+	opaque.Value = struct{}{}
+	l.SetGlobal("opaque", opaque)
+	require.NoError(t, l.DoString(`
+		logger:error("callback", {error = function() end, component = "test"})
+		logger:error("handle", {error = opaque, component = "test"})
+		logger:error("missing", {component = "test"})
+	`))
+	entries := output.All()
+	require.Len(t, entries, 3)
+	for _, entry := range entries[:2] {
+		require.Equal(t, map[string]any{"component": "test", "error": ""}, entry.ContextMap())
+	}
+	require.Equal(t, map[string]any{"component": "test"}, entries[2].ContextMap())
+}
+
+type diagnosticProbe struct {
+	reads int
+}
+
+func (p *diagnosticProbe) String() string {
+	p.reads++
+	return "detail"
+}
+
+func (*diagnosticProbe) Type() lua.LValueType { return lua.LTUserData }
+
+func TestSampledErrorConvertsOnlyEmittedFields(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	mod, _ := Module.BuildValue()
+	l.SetGlobal("logger", mod)
+	probe := &diagnosticProbe{}
+	l.SetGlobal("probe", probe)
+
+	core, output := observer.New(zap.ErrorLevel)
+	// Accept one occurrence of each message during the interval.
+	sampled := zapcore.NewSamplerWithOptions(core, time.Hour, 1, 0)
+	l.SetContext(logs.WithLogger(ctxapi.NewRootContext(), zap.New(sampled)))
+	require.NoError(t, l.DoString(`
+        local fields = {error = {cause = probe}}
+        logger:error("same message", fields)
+        logger:error("same message", fields)
+        assert(not pcall(function() logger:error("same message", false) end))
+    `))
+	require.Equal(t, 1, output.Len())
+	require.Equal(t, 1, probe.reads)
 }

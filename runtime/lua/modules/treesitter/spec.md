@@ -147,7 +147,10 @@ Sets byte ranges to include in parsing.
 
 **ranges table structure:**
 
-Each range must have:
+Supply a dense array of ordered, non-overlapping ranges with zero-based byte offsets, rows and byte columns. Ends are exclusive. An empty array restores full input. Invalid records return false and a nonretryable Invalid error without changing the selection.
+
+Use the nested start_point and end_point records returned by tree:included_ranges() (each has row and column), plus start_byte and end_byte. Alternatively use the following flat form. Keep one form per record.
+
 - `start_byte`: integer - start byte offset
 - `end_byte`: integer - end byte offset
 - `start_row`: integer - start row position
@@ -178,7 +181,7 @@ Returned by `treesitter.parse()` or `parser:parse()`. Represents a parsed syntax
 
 #### tree:root_node() → Node, error
 
-Returns the root node of the syntax tree.
+Returns the root node of the syntax tree. Nodes, including query captures, borrow their tree. After the tree closes, using a borrowed node or navigating its cursor raises a Lua argument error. An open cursor can still be reset onto another live tree or closed.
 
 **Returns:**
 - Success: `Node` - root node
@@ -198,20 +201,20 @@ Returns root node with byte and point offset applied.
 
 #### tree:edit(edit: table) → boolean, error
 
-Applies an incremental edit to the tree.
+Applies an incremental edit to the tree. Coordinates must be integers from 0 through 4294967295. Columns count bytes. Both old and new end positions must be at or after the start. An invalid edit leaves the tree unchanged.
 
 **edit table structure:**
 
 Required fields:
-- `start_byte`: number - byte offset where edit starts
-- `old_end_byte`: number - byte offset where old content ends
-- `new_end_byte`: number - byte offset where new content ends
-- `start_row`: number - row where edit starts
-- `start_column`: number - column where edit starts
-- `old_end_row`: number - row where old content ends
-- `old_end_column`: number - column where old content ends
-- `new_end_row`: number - row where new content ends
-- `new_end_column`: number - column where new content ends
+- `start_byte`: integer - byte offset where edit starts
+- `old_end_byte`: integer - byte offset where old content ends
+- `new_end_byte`: integer - byte offset where new content ends
+- `start_row`: integer - row where edit starts
+- `start_column`: integer - column where edit starts
+- `old_end_row`: integer - row where old content ends
+- `old_end_column`: integer - column where old content ends
+- `new_end_row`: integer - row where new content ends
+- `new_end_column`: integer - column where new content ends
 
 **Returns:**
 - Success: `true`
@@ -304,7 +307,7 @@ Finds smallest named descendant spanning the point range.
 Returns the source text for this node.
 
 **Parameters:**
-- `source` (optional): If provided, extracts text from this string. Otherwise uses tree's source.
+- `source` (optional): An explicit source uses the node's absolute byte coordinates. With no argument, an offset root and its descendants read the original fragment. Query captures retain the source supplied for their own execution. Keep the owning tree open.
 
 **Returns:**
 - Success: `string` - node's text content

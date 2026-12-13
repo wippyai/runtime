@@ -227,6 +227,22 @@ entries:
       - wasi:poll
       - wasi:clocks
 
+  - name: bounded_sleep_component
+    kind: function.wasm
+    pool:
+      type: static
+      size: 1
+    limits:
+      max_execution_ms: 500
+    fs: app.test.wasm:assets
+    path: /sleep_test_component.wasm
+    hash: sha256:0044be3a042b7a11dae878667e7eb967c14d041825b1448b72b16d97e9ac706d
+    method: "test-sleep#sleep-ms"
+    imports:
+      - wasi:io
+      - wasi:poll
+      - wasi:clocks
+
   - name: sleep_component_work_with_sleep
     kind: function.wasm
     meta:
@@ -402,6 +418,7 @@ entries:
     method: main
     modules:
       - funcs
+      - time
     imports:
       assert2: app.lib:assert
 

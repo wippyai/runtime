@@ -6,6 +6,8 @@ package native
 
 import (
 	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,18 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/service/exec"
 	"go.uber.org/zap"
+	"golang.org/x/sys/windows"
 )
 
 const conPTYTestTimeout = 30 * time.Second
 
-var (
-	consoleControl = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-_]`)
-	modeColumns    = regexp.MustCompile(`Columns:\s*(\d+)\D`)
-	modeLines      = regexp.MustCompile(`Lines:\s*(\d+)\D`)
-)
+var consoleControl = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-_]`)
 
 // consoleOutput collects what a pseudoconsole child draws until the stream
 // ends.
@@ -92,20 +92,6 @@ func (o *consoleOutput) waitEnd(t *testing.T) {
 	}
 }
 
-func reportsSize(columns, lines string) func(string) bool {
-	has := func(pattern *regexp.Regexp, text, want string) bool {
-		for _, match := range pattern.FindAllStringSubmatch(text, -1) {
-			if match[1] == want {
-				return true
-			}
-		}
-		return false
-	}
-	return func(text string) bool {
-		return has(modeColumns, text, columns) && has(modeLines, text, lines)
-	}
-}
-
 func startConPTY(t *testing.T, command string, width, height int) *ptyProcess {
 	t.Helper()
 	executor := NewNativeExecutor(zap.NewNop(), &exec.NativeExecutorConfig{})
@@ -152,19 +138,47 @@ func TestConPTYEchoesInput(t *testing.T) {
 }
 
 func TestConPTYStartsWithSizeAndResizes(t *testing.T) {
-	process := startConPTY(t, "cmd", 100, 30)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	command := `"` + filepath.ToSlash(exe) + `" -test.run=^TestConPTYSizeProbe$ conpty-size-probe`
+	process := startConPTY(t, command, 100, 30)
 	output := readConsole(process.Stdout())
-
-	require.NoError(t, process.WriteStdin([]byte("mode con\r\n")))
-	output.waitFor(t, "the initial 100x30 size", reportsSize("100", "30"))
+	output.waitFor(t, "child to verify the initial size", func(text string) bool {
+		return strings.Contains(text, "initial size verified")
+	})
 
 	require.NoError(t, process.Resize(120, 40))
-	require.NoError(t, process.WriteStdin([]byte("mode con\r\n")))
-	output.waitFor(t, "the resized 120x40 size", reportsSize("120", "40"))
-
-	require.NoError(t, process.WriteStdin([]byte("exit\r\n")))
-	require.NoError(t, waitProcess(t, process))
+	output.waitFor(t, "the child to observe 120x40", func(text string) bool {
+		return strings.Contains(text, "console resized to 120x40")
+	})
+	waitErr := waitProcess(t, process)
 	output.waitEnd(t)
+	require.NoError(t, waitErr, "%s", output.text.String())
+}
+
+func TestConPTYSizeProbe(t *testing.T) {
+	if flag.Arg(0) != "conpty-size-probe" {
+		t.Skip("invoked inside the pseudoconsole by the resize test")
+	}
+
+	handle := windows.Handle(os.Stdout.Fd())
+	var initial windows.ConsoleScreenBufferInfo
+	require.NoError(t, windows.GetConsoleScreenBufferInfo(handle, &initial))
+	require.Equal(t, windows.Coord{X: 100, Y: 30}, initial.Size)
+	fmt.Println("initial size verified")
+
+	// A resize can repaint the old screen. Read the geometry from the child
+	// console itself so the observation is independent of VT redraw timing.
+	last := initial.Size
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var resized windows.ConsoleScreenBufferInfo
+		require.NoError(c, windows.GetConsoleScreenBufferInfo(handle, &resized))
+		if resized.Size != last {
+			fmt.Printf("console resized to %dx%d\n", resized.Size.X, resized.Size.Y)
+			last = resized.Size
+		}
+		require.Equal(c, windows.Coord{X: 120, Y: 40}, resized.Size)
+	}, conPTYTestTimeout, 10*time.Millisecond)
 }
 
 func TestConPTYReportsExitCode(t *testing.T) {
