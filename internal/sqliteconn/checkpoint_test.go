@@ -5,10 +5,13 @@
 package sqliteconn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -150,11 +153,26 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 	defer func() {
 		if t.Failed() {
 			t.Logf("committed batches: %d; writer active: %t; WAL bytes: %d; threshold: %d", commits.Load(), active.Load(), sizeOf(t, file+"-wal"), threshold)
+			t.Logf("maintenance pool: %+v; writer pool: %+v; truncating: %t",
+				c.checkpointer.own.Stats(), db.Stats(), c.checkpointer.truncating.Load() != nil)
+			// Capture the worker before issuing another command on its sole connection.
+			var stacks bytes.Buffer
+			if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err == nil {
+				for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+					if strings.Contains(stack, "sqliteconn.(*checkpointer)") || strings.Contains(stack, "sqliteconn.(*Connector).Connect") {
+						t.Logf("checkpoint goroutine:\n%s", stack)
+					}
+				}
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			var busy, frames, backfilled int
 			err := c.checkpointer.own.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
-			t.Logf("checkpoint snapshot: busy=%d frames=%d backfilled=%d err=%v", busy, frames, backfilled, err)
+			if err != nil {
+				t.Logf("checkpoint snapshot unavailable: %v", err)
+			} else {
+				t.Logf("checkpoint snapshot: busy=%d frames=%d backfilled=%d", busy, frames, backfilled)
+			}
 		}
 	}()
 	// The workload includes 128 durable commits as well as reclamation.
