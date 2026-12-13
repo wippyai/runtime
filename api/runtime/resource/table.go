@@ -19,8 +19,7 @@ type entry struct {
 	value       any
 	typeID      uint32
 	borrowCount uint32
-	generation  uint32
-	valid       bool
+	handle      Handle
 }
 
 // Table manages typed resources with handle allocation and lifecycle tracking.
@@ -64,25 +63,29 @@ func (t *Table) InsertVersioned(typeID uint32, value any) Handle {
 	if t.closed || t.generation == ^uint32(0) {
 		return 0
 	}
-	t.generation++
-	return t.insert(typeID, value, t.generation)
+	generation := t.generation + 1
+	h := t.insert(typeID, value, generation)
+	if h != 0 {
+		t.generation = generation
+	}
+	return h
 }
 
 func (t *Table) insert(typeID uint32, value any, generation uint32) Handle {
-	e := entry{typeID: typeID, value: value, valid: true, generation: generation}
 	var slot Handle
 	if n := len(t.freeList); n > 0 {
 		slot = t.freeList[n-1]
 		t.freeList = t.freeList[:n-1]
-		t.entries[slot-1] = e
 	} else {
 		if uint64(len(t.entries)) >= uint64(^uint32(0)) {
 			return 0
 		}
-		t.entries = append(t.entries, e)
+		t.entries = append(t.entries, entry{})
 		slot = Handle(len(t.entries))
 	}
-	return slot | Handle(generation)<<32
+	h := slot | Handle(generation)<<32
+	t.entries[slot-1] = entry{handle: h, typeID: typeID, value: value}
+	return h
 }
 
 // lookup requires the table lock. The low word is the one-based slot.
@@ -92,7 +95,7 @@ func (t *Table) lookup(h Handle) *entry {
 		return nil
 	}
 	e := &t.entries[slot-1]
-	if !e.valid || e.generation != uint32(h>>32) {
+	if e.handle != h {
 		return nil
 	}
 	return e
@@ -156,9 +159,7 @@ func (t *Table) Remove(handle Handle) (any, bool) {
 		d.Drop()
 	}
 
-	e.valid = false
-	e.value = nil
-	e.borrowCount = 0
+	*e = entry{}
 	t.freeList = append(t.freeList, Handle(uint32(handle)))
 
 	return value, true
@@ -223,7 +224,7 @@ func (t *Table) Len() int {
 
 	count := 0
 	for _, e := range t.entries {
-		if e.valid {
+		if e.handle != 0 {
 			count++
 		}
 	}
@@ -236,9 +237,9 @@ func (t *Table) Each(fn func(Handle, uint32, any) bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	for i, e := range t.entries {
-		if e.valid {
-			if !fn(Handle(i+1)|Handle(e.generation)<<32, e.typeID, e.value) {
+	for _, e := range t.entries {
+		if e.handle != 0 {
+			if !fn(e.handle, e.typeID, e.value) {
 				break
 			}
 		}
@@ -251,12 +252,11 @@ func (t *Table) Clear() {
 	defer t.mu.Unlock()
 
 	for i := range t.entries {
-		if t.entries[i].valid {
+		if t.entries[i].handle != 0 {
 			if d, ok := t.entries[i].value.(Dropper); ok {
 				d.Drop()
 			}
-			t.entries[i].valid = false
-			t.entries[i].value = nil
+			t.entries[i] = entry{}
 		}
 	}
 	t.freeList = t.freeList[:0]
@@ -273,12 +273,11 @@ func (t *Table) Close() error {
 	t.closed = true
 
 	for i := range t.entries {
-		if t.entries[i].valid {
+		if t.entries[i].handle != 0 {
 			if d, ok := t.entries[i].value.(Dropper); ok {
 				d.Drop()
 			}
-			t.entries[i].valid = false
-			t.entries[i].value = nil
+			t.entries[i] = entry{}
 		}
 	}
 
@@ -294,12 +293,11 @@ func (t *Table) Reset() {
 	defer t.mu.Unlock()
 
 	for i := range t.entries {
-		if t.entries[i].valid {
+		if t.entries[i].handle != 0 {
 			if d, ok := t.entries[i].value.(Dropper); ok {
 				d.Drop()
 			}
-			t.entries[i].valid = false
-			t.entries[i].value = nil
+			t.entries[i] = entry{}
 		}
 	}
 	t.entries = t.entries[:0]
