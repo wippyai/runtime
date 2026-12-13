@@ -3,12 +3,14 @@
 package process
 
 import (
+	"errors"
 	"sync"
 
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/dispatcher"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/process"
+	sysprocess "github.com/wippyai/runtime/system/process"
 )
 
 // SendYield wraps SendCmd for Lua.
@@ -297,9 +299,10 @@ func (y *LinkYield) Release()                      { ReleaseLinkYield(y) }
 
 func (y *LinkYield) HandleResult(l *lua.LState, _ any, err error) []lua.LValue {
 	if err != nil {
-		luaErr := lua.WrapErrorWithLua(l, err, "link failed").
-			WithKind(lua.Internal).
-			WithRetryable(false)
+		luaErr := lua.WrapErrorWithLua(l, err, "link failed").WithRetryable(false)
+		if luaErr.Kind() != lua.Unavailable || !errors.Is(err, sysprocess.NewTopologyNotAvailableError()) {
+			luaErr = luaErr.WithKind(lua.Internal)
+		}
 		return []lua.LValue{lua.LNil, luaErr}
 	}
 	return []lua.LValue{lua.LTrue, lua.LNil}

@@ -199,13 +199,14 @@ fails the monitoring process, whatever its `trap_links` setting.
 
 **Returns:** `true` on success, or `nil, error` on failure
 
-**Errors (strings):**
+**Errors:**
 - `"monitor requires a destination argument"`
 - `"not allowed to monitor: <pid>"` - permission denied
+- A host without process topology returns a nonretryable `errors.UNAVAILABLE`.
 
 ### unmonitor(destination: string) -> boolean, error
 
-Stops monitoring a process.
+Stops monitoring a process. Local removal succeeds if the monitor is already absent.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -227,9 +228,10 @@ Creates bidirectional link with another process. LINK_DOWN events are sent when 
 
 **Returns:** `true` on success, or `nil, error` on failure
 
-**Errors (strings):**
+**Errors:**
 - `"link requires a destination argument"`
 - `"not allowed to link: <pid>"` - permission denied
+- A host without process topology returns a nonretryable `errors.UNAVAILABLE`.
 
 **Notes:**
 - LINK_DOWN is only received if `trap_links = true` in process options
@@ -237,7 +239,7 @@ Creates bidirectional link with another process. LINK_DOWN events are sent when 
 
 ### unlink(destination: string) -> boolean, error
 
-Removes bidirectional link with another process.
+Removes a bidirectional link with another process. Local removal succeeds if the link is already absent.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|

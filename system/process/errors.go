@@ -10,9 +10,12 @@ import (
 )
 
 var (
-	errLocalNameUnsupported        = apierror.New(apierror.Invalid, "host does not support local service name registration").WithRetryable(apierror.False)
-	ErrTerminated                  = apierror.New(apiprocess.Internal, "process terminated")
-	ErrFrameAttachmentsUnsupported = apierror.New(apiprocess.InvalidState, "process host does not accept frame attachments").WithRetryable(apierror.False)
+	errLocalNameUnsupported            = apierror.New(apierror.Invalid, "host does not support local service name registration").WithRetryable(apierror.False)
+	ErrTerminated                      = apierror.New(apiprocess.Internal, "process terminated")
+	ErrFrameAttachmentsUnsupported     = apierror.New(apiprocess.InvalidState, "process host does not accept frame attachments").WithRetryable(apierror.False)
+	errRelationshipTopologyUnavailable = apierror.New(apierror.Unavailable, "cannot register process relationship").
+						WithRetryable(apierror.False).
+						WithCause(NewTopologyNotAvailableError())
 )
 
 // UnknownCommandError indicates an unregistered command.
