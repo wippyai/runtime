@@ -11,6 +11,7 @@ import (
 	"github.com/tmc/langchaingo/textsplitter"
 	lua "github.com/wippyai/go-lua"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/internal/workflowversion"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 )
 
@@ -779,6 +780,10 @@ func splitterSplitBatch(l *lua.LState) int {
 	}
 	pagesTable := l.CheckTable(2)
 
+	if workflowversion.Legacy(l.Context(), "split-batch") {
+		return splitBatchLegacy(l, wrapper, pagesTable)
+	}
+
 	var result *lua.LTable
 	count := pagesTable.Len()
 	if len(pagesTable.Dict) != 0 || len(pagesTable.Strdict) != 0 {
@@ -816,21 +821,7 @@ func splitterSplitBatch(l *lua.LState) int {
 			return 2
 		}
 
-		if result == nil && len(chunks) > 0 {
-			result = l.CreateTable(len(chunks), 0)
-		}
-		for _, chunkText := range chunks {
-			chunkTable := l.CreateTable(0, 2)
-			chunkTable.RawSetString("content", lua.LString(chunkText))
-
-			if metaTable != nil {
-				chunkTable.RawSetString("metadata", metaTable)
-			} else {
-				chunkTable.RawSetString("metadata", l.CreateTable(0, 0))
-			}
-
-			result.Append(chunkTable)
-		}
+		result = appendChunks(l, result, chunks, metaTable)
 	}
 
 	if result == nil {
@@ -840,4 +831,67 @@ func splitterSplitBatch(l *lua.LState) int {
 	l.Push(result)
 	l.Push(lua.LNil)
 	return 2
+}
+
+// splitBatchLegacy preserves iteration order and partial output for histories
+// recorded before page failures were returned to Lua.
+func splitBatchLegacy(l *lua.LState, wrapper *Splitter, pagesTable *lua.LTable) int {
+	result := l.CreateTable(0, 0)
+
+	pagesTable.ForEach(func(_, val lua.LValue) {
+		pageTable, ok := val.(*lua.LTable)
+		if !ok {
+			return
+		}
+
+		var content string
+		var metaTable *lua.LTable
+
+		pageTable.ForEach(func(key, v lua.LValue) {
+			switch key.String() {
+			case "content":
+				if str, ok := v.(lua.LString); ok {
+					content = string(str)
+				}
+			case "metadata":
+				if mt, ok := v.(*lua.LTable); ok {
+					metaTable = mt
+				}
+			}
+		})
+
+		if content == "" {
+			return
+		}
+
+		chunks, err := wrapper.splitter.SplitText(content)
+		if err != nil {
+			return
+		}
+
+		result = appendChunks(l, result, chunks, metaTable)
+	})
+
+	l.Push(result)
+	l.Push(lua.LNil)
+	return 2
+}
+
+func appendChunks(l *lua.LState, result *lua.LTable, chunks []string, metaTable *lua.LTable) *lua.LTable {
+	if result == nil && len(chunks) > 0 {
+		result = l.CreateTable(len(chunks), 0)
+	}
+	for _, chunkText := range chunks {
+		chunkTable := l.CreateTable(0, 2)
+		chunkTable.RawSetString("content", lua.LString(chunkText))
+
+		if metaTable != nil {
+			chunkTable.RawSetString("metadata", metaTable)
+		} else {
+			chunkTable.RawSetString("metadata", l.CreateTable(0, 0))
+		}
+
+		result.Append(chunkTable)
+	}
+	return result
 }

@@ -202,7 +202,7 @@ Pages array must contain objects with:
 
 Pass a dense array. Empty content produces no chunks. Successful output follows page order and preserves supplied metadata tables. Invalid rows return nil and an Invalid error. Splitter failures return nil and an Internal error. Both identify the one-based page position and discard partial output.
 
-Earlier versions could silently skip malformed pages. If you intentionally process only valid pages, validate and filter them before calling the splitter. For Temporal workflows that relied on partial results, preserve the old decision for existing histories with workflow versioning or keep those histories on their original worker build.
+Earlier versions could silently skip malformed pages. If you intentionally process only valid pages, validate and filter them before calling the splitter. During replay, unmarked Temporal histories retain the previous partial-batch behavior. New calls record the corrected behavior.
 
 ## Errors
 
