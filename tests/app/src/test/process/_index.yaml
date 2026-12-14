@@ -595,6 +595,20 @@ entries:
       assert2: app.lib:assert
 
   # Multi-level context inheritance test
+  - name: spawn_inheritance_grandchild
+    kind: security.policy
+    policy:
+      actions: [process.spawn, process.spawn.monitored]
+      resources: "app.test.process:ctx_inherit_grandchild_worker"
+      effect: allow
+
+  - name: use_inheritance_host
+    kind: security.policy
+    policy:
+      actions: process.host
+      resources: "app:processes"
+      effect: allow
+
   - name: ctx_inherit_worker
     kind: process.lua
     meta:
@@ -1078,3 +1092,19 @@ entries:
       - time
     imports:
       assert2: app.lib:assert
+
+  - name: startup_message_worker
+    kind: process.lua
+    source: file://startup_message_worker.lua
+    method: main
+
+  - name: startup_message_reuse
+    kind: function.lua
+    meta:
+      type: test
+      suite: process
+      description: A reused spawner delivers its startup message on each launch
+    source: file://startup_message_reuse.lua
+    method: main
+    modules:
+      - time

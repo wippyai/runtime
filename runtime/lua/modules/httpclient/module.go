@@ -503,11 +503,34 @@ func decodeURI(l *lua.LState) int {
 	return 1
 }
 
+// batchLength accepts exactly the live keys 1..n, regardless of whether
+// the VM stores those keys in the array or hash part of the Lua table.
+func batchLength(t *lua.LTable) (int, bool) {
+	var n int
+	if len(t.Strdict) == 0 && len(t.Dict) == 0 {
+		n = t.Len()
+	} else {
+		t.ForEach(func(_, _ lua.LValue) { n++ })
+	}
+	for i := 1; i <= n; i++ {
+		if t.RawGetInt(i) == lua.LNil {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
 // requestBatch handles concurrent batch HTTP requests.
 // Each entry in the table is: {method, url, options?}
 func requestBatch(l *lua.LState) int {
 	requestsTable := l.CheckTable(1)
-	if requestsTable.Len() == 0 {
+	n, dense := batchLength(requestsTable)
+	if !dense {
+		l.Push(lua.LNil)
+		l.Push(lua.NewLuaError(l, "requests must be a dense array").WithKind(lua.Invalid).WithRetryable(false))
+		return 2
+	}
+	if n == 0 {
 		l.ArgError(1, "requests table cannot be empty")
 		return 0
 	}
@@ -520,31 +543,30 @@ func requestBatch(l *lua.LState) int {
 	}
 
 	yield := AcquireRequestBatchYield()
-	yield.Requests = make([]*httpapi.RequestCmd, 0, requestsTable.Len())
+	yield.Requests = make([]*httpapi.RequestCmd, 0, n)
 
 	var parseErr string
 	parseErrKind := lua.Invalid
-	requestsTable.ForEach(func(_ lua.LValue, value lua.LValue) {
-		if parseErr != "" {
-			return
-		}
+requests:
+	for i := 1; i <= n; i++ {
+		value := requestsTable.RawGetInt(i)
 		if value.Type() != lua.LTTable {
 			parseErr = "each request must be a table"
-			return
+			break
 		}
 
 		reqTable := value.(*lua.LTable)
 		methodVal := reqTable.RawGetInt(1)
 		if methodVal.Type() != lua.LTString {
 			parseErr = "method must be a string"
-			return
+			break
 		}
 		method := strings.ToUpper(methodVal.String())
 
 		urlVal := reqTable.RawGetInt(2)
 		if urlVal.Type() != lua.LTString {
 			parseErr = "URL must be a string"
-			return
+			break
 		}
 		urlStr := urlVal.String()
 
@@ -552,7 +574,7 @@ func requestBatch(l *lua.LState) int {
 		if !security.IsAllowed(ctx, "http_client.request", urlStr, nil) {
 			parseErr = "not allowed: " + urlStr
 			parseErrKind = lua.PermissionDenied
-			return
+			break
 		}
 
 		var opts *requestOptions
@@ -564,34 +586,37 @@ func requestBatch(l *lua.LState) int {
 				if !security.IsAllowed(ctx, "http_client.unix_socket", opts.unixSocket, nil) {
 					parseErr = "not allowed: unix socket " + opts.unixSocket
 					parseErrKind = lua.PermissionDenied
-					return
+					break
 				}
 			}
 			if opts.tls != nil && opts.tls.InsecureSkipVerify {
 				if !security.IsAllowed(ctx, "http_client.insecure_tls", urlStr, nil) {
 					parseErr = "not allowed: insecure TLS for " + urlStr
 					parseErrKind = lua.PermissionDenied
-					return
+					break
 				}
 			}
 			if opts.overlayNetwork != "" {
 				if !security.IsAllowed(ctx, "network.select", opts.overlayNetwork, nil) {
 					parseErr = "not allowed: network " + opts.overlayNetwork
 					parseErrKind = lua.PermissionDenied
-					return
+					break
 				}
 			}
 			for _, file := range opts.files {
 				if file.reader != nil {
 					parseErr = "file reader not supported in batch requests: use content"
-					return
+					break requests
 				}
 			}
 			// Streaming not supported in batch
 			if opts.stream {
 				parseErr = "streaming not supported in batch requests"
-				return
+				break
 			}
+		} else if optsVal != lua.LNil {
+			parseErr = "options must be a table"
+			break
 		} else {
 			opts = &requestOptions{}
 		}
@@ -601,7 +626,7 @@ func requestBatch(l *lua.LState) int {
 			if errMsg := checkPrivateIP(ctx, urlStr, hasOverlay(ctx, opts)); errMsg != "" {
 				parseErr = errMsg
 				parseErrKind = lua.PermissionDenied
-				return
+				break
 			}
 		}
 
@@ -638,7 +663,7 @@ func requestBatch(l *lua.LState) int {
 		}
 
 		yield.Requests = append(yield.Requests, req)
-	})
+	}
 
 	if parseErr != "" {
 		ReleaseRequestBatchYield(yield)

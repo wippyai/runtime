@@ -19,6 +19,9 @@ local function main()
 		{ action = "headers_probe", correlation = corr },
 		{
 			correlation_id = corr,
+			customer_id = 9007199254740993,
+			ratio = 1.25,
+			replayed = false,
 			-- sqs.message_attributes.* must land on the consumer as a
 			-- verbatim header — drivers copy through any key they
 			-- don't special-case.
@@ -38,13 +41,10 @@ local function main()
 	assert.eq(rec.headers.correlation_id, corr,
 		"correlation_id must be visible on the consumer side")
 
-	-- The tenant attribute was set via the sqs.message_attributes.* prefix
-	-- and must survive the SendMessage -> ReceiveMessage round-trip. The
-	-- key it arrives under depends on the driver's translation; accept
-	-- either the prefixed form or the bare key, but require the value.
-	local tenant = rec.headers["sqs.message_attributes.tenant"]
-		or rec.headers["tenant"]
-	assert.eq(tenant, "acme", "tenant header must round-trip through SQS")
+	assert.eq(rec.headers.customer_id, "9007199254740993", "integer precision must survive SQS")
+	assert.eq(rec.headers.ratio, "1.25", "number header must round-trip")
+	assert.eq(rec.headers.replayed, "false", "false is a supplied header value")
+	assert.eq(rec.headers["sqs.message_attributes.tenant"], "acme", "tenant header must retain its key")
 
 	return true
 end

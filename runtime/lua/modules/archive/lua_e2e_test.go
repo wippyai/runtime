@@ -3,9 +3,13 @@
 package archive
 
 import (
+	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
@@ -13,7 +17,9 @@ import (
 	"github.com/wippyai/runtime/api/runtime/resource"
 	secapi "github.com/wippyai/runtime/api/security"
 	fsmod "github.com/wippyai/runtime/runtime/lua/modules/fs"
+	streammod "github.com/wippyai/runtime/runtime/lua/modules/stream"
 	"github.com/wippyai/runtime/service/fs/directory"
+	streamsys "github.com/wippyai/runtime/system/stream"
 )
 
 func setupEngine(t *testing.T) (*lua.LState, string, *resource.Store) {
@@ -95,6 +101,46 @@ func TestLuaZipRoundTripAllApis(t *testing.T) {
 	got, err = os.ReadFile(filepath.Join(dir, "extracted", "docs", "source.bin"))
 	require.NoError(t, err)
 	require.Equal(t, "streamed-from-fs", string(got))
+}
+
+func TestLuaScanIdleTarZstdClosesStore(t *testing.T) {
+	// The stock decoder starts reading ahead when multiple CPUs are available.
+	previous := runtime.GOMAXPROCS(2)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+
+	l, _, store := setupEngine(t)
+	r, w := io.Pipe()
+	defer w.Close()
+	id := streamsys.Insert(store.Table(), r)
+	l.SetGlobal("source", streammod.NewStream(l, id))
+
+	// Supply enough of a skippable zstd frame for scan's format probe.
+	// A decoder reading the rest of the frame must wait on the pipe.
+	prefix := make([]byte, 512)
+	binary.LittleEndian.PutUint32(prefix, 0x184d2a50)
+	binary.LittleEndian.PutUint32(prefix[4:], 1024)
+	written := make(chan error, 1)
+	go func() {
+		_, err := w.Write(prefix)
+		written <- err
+	}()
+	run(t, l, `walker = assert(archive.scan(source, { format = "tar.zst" }))`)
+	require.NoError(t, <-written)
+
+	closed := make(chan error, 1)
+	go func() { closed <- store.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		_ = w.Close()
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("store did not close after releasing the archive input")
+		}
+		t.Fatal("store cleanup waited for its own archive input pipe")
+	}
 }
 
 func TestLuaScanSequential(t *testing.T) {

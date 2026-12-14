@@ -4,8 +4,11 @@ package sql
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/Masterminds/squirrel"
+	"github.com/lann/builder"
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 )
@@ -144,8 +147,17 @@ func insertSetMap(l *lua.LState) int {
 	table := l.CheckTable(2)
 	valuesMap := luaTableToMap(table)
 
+	// Squirrel SetMap stores slices, but subsequent Values calls append to a
+	// persistent list and would discard the mapped row. Reset both fields
+	// and use the ordinary append operations from the first row onward.
+	columns := slices.Sorted(maps.Keys(valuesMap))
+	row := make([]any, len(columns))
+	for i, col := range columns {
+		row[i] = valuesMap[col]
+	}
+	reset := builder.Delete(builder.Delete(wrapper.builder, "Columns"), "Values").(squirrel.InsertBuilder)
 	wrapInsertBuilder(l, &insertBuilderWrapper{
-		builder: wrapper.builder.SetMap(valuesMap),
+		builder: reset.Columns(columns...).Values(row...),
 	})
 	return 1
 }
@@ -163,8 +175,10 @@ func insertSelect(l *lua.LState) int {
 		return 0
 	}
 
+	// Let the outer INSERT number all parameters, including prefix and suffix arguments.
+	source := selectWrapper.builder.PlaceholderFormat(squirrel.Question)
 	wrapInsertBuilder(l, &insertBuilderWrapper{
-		builder: wrapper.builder.Select(selectWrapper.builder),
+		builder: wrapper.builder.Select(source),
 	})
 	return 1
 }

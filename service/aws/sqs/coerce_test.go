@@ -29,6 +29,7 @@ func TestToInt32_OutOfRange(t *testing.T) {
 		float64(math.MinInt32) - 1,
 		math.Inf(1),
 		math.NaN(),
+		1.5,
 	}
 	for _, v := range tests {
 		got, ok := toInt32(v)

@@ -47,14 +47,11 @@ func waitForShutdownReturns(ctx context.Context, t *testing.T, sources *shutdown
 
 func requireNoForceExit(t *testing.T, forced <-chan struct{}) {
 	t.Helper()
-	require.Never(t, func() bool {
-		select {
-		case <-forced:
-			return true
-		default:
-			return false
-		}
-	}, 200*time.Millisecond, 5*time.Millisecond, "force exit fired")
+	select {
+	case <-forced:
+		t.Fatal("force exit fired")
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 func requireForceExit(t *testing.T, forced <-chan struct{}) {
