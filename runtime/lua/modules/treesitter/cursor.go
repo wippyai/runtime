@@ -23,12 +23,16 @@ func pushCursor(l *lua.LState, cw *CursorWrapper) {
 // CursorWrapper wraps a tree-sitter TreeCursor for Lua integration
 type CursorWrapper struct {
 	cursor        *treesitter.TreeCursor
-	source        *string
 	cancelCleanup func()
+	source        *nodeSource
 	closed        bool
 }
 
 func NewCursor(ctx context.Context, cursor *treesitter.TreeCursor, source *string) *CursorWrapper {
+	return newCursor(ctx, cursor, &nodeSource{text: source})
+}
+
+func newCursor(ctx context.Context, cursor *treesitter.TreeCursor, source *nodeSource) *CursorWrapper {
 	wrapper := &CursorWrapper{
 		cursor: cursor,
 		source: source,
@@ -38,11 +42,8 @@ func NewCursor(ctx context.Context, cursor *treesitter.TreeCursor, source *strin
 	store := resource.GetStore(ctx)
 	if store != nil {
 		wrapper.cancelCleanup = store.AddCleanup(func() error {
-			if wrapper.cursor != nil && !wrapper.closed {
-				wrapper.cursor.Close()
-				wrapper.cursor = nil
-				wrapper.closed = true
-			}
+			wrapper.cancelCleanup = nil
+			wrapper.Close()
 			return nil
 		})
 	}
@@ -57,6 +58,7 @@ func (c *CursorWrapper) Close() {
 		return
 	}
 	c.closed = true
+	c.source = nil
 	if c.cursor != nil {
 		c.cursor.Close()
 		c.cursor = nil
@@ -68,7 +70,7 @@ func (c *CursorWrapper) Close() {
 }
 
 func cursorCurrentNode(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -83,7 +85,7 @@ func cursorCurrentNode(l *lua.LState) int {
 }
 
 func cursorCurrentFieldID(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -92,7 +94,7 @@ func cursorCurrentFieldID(l *lua.LState) int {
 }
 
 func cursorCurrentFieldName(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -106,7 +108,7 @@ func cursorCurrentFieldName(l *lua.LState) int {
 }
 
 func cursorCurrentDepth(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -115,7 +117,7 @@ func cursorCurrentDepth(l *lua.LState) int {
 }
 
 func cursorCurrentDescendantIndex(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -124,7 +126,7 @@ func cursorCurrentDescendantIndex(l *lua.LState) int {
 }
 
 func cursorGotoParent(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -134,7 +136,7 @@ func cursorGotoParent(l *lua.LState) int {
 }
 
 func cursorGotoFirstChild(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -144,7 +146,7 @@ func cursorGotoFirstChild(l *lua.LState) int {
 }
 
 func cursorGotoLastChild(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -154,7 +156,7 @@ func cursorGotoLastChild(l *lua.LState) int {
 }
 
 func cursorGotoNextSibling(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -164,7 +166,7 @@ func cursorGotoNextSibling(l *lua.LState) int {
 }
 
 func cursorGotoPreviousSibling(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -174,7 +176,7 @@ func cursorGotoPreviousSibling(l *lua.LState) int {
 }
 
 func cursorGotoDescendant(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -184,7 +186,7 @@ func cursorGotoDescendant(l *lua.LState) int {
 }
 
 func cursorGotoFirstChildForByte(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -198,7 +200,7 @@ func cursorGotoFirstChildForByte(l *lua.LState) int {
 }
 
 func cursorGotoFirstChildForPoint(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
@@ -218,39 +220,39 @@ func cursorGotoFirstChildForPoint(l *lua.LState) int {
 }
 
 func cursorReset(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkOpenCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
 	ud := l.CheckUserData(2)
 	if node, ok := ud.Value.(*NodeWrapper); ok {
+		node.source.checkTree(l, 2)
 		cursor.cursor.Reset(*node.node)
+		cursor.source = node.source
 		return 0
 	}
 	return 0
 }
 
 func cursorResetTo(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkOpenCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
-	ud := l.CheckUserData(2)
-	if otherCursor, ok := ud.Value.(*CursorWrapper); ok {
-		cursor.cursor.ResetTo(otherCursor.cursor)
+	other := checkCursor(l, 2)
+	if other == nil {
 		return 0
 	}
-	l.ArgError(2, "TreeCursor expected")
+	cursor.cursor.ResetTo(other.cursor)
+	cursor.source = other.source
 	return 0
 }
 
 func cursorCopy(l *lua.LState) int {
-	cursor := checkCursor(l)
+	cursor := checkCursor(l, 1)
 	if cursor == nil {
 		return 0
 	}
-	copied := cursor.cursor.Copy()
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -261,7 +263,8 @@ func cursorCopy(l *lua.LState) int {
 		return 2
 	}
 
-	pushCursor(l, NewCursor(ctx, copied, cursor.source))
+	copied := cursor.cursor.Copy()
+	pushCursor(l, newCursor(ctx, copied, cursor.source))
 	return 1
 }
 
@@ -274,15 +277,22 @@ func cursorClose(l *lua.LState) int {
 }
 
 // Helper functions
-func checkCursor(l *lua.LState) *CursorWrapper {
-	ud := l.CheckUserData(1)
+func checkCursor(l *lua.LState, index int) *CursorWrapper {
+	cursor := checkOpenCursor(l, index)
+	cursor.source.checkTree(l, index)
+	return cursor
+}
+
+// Reset replaces the cursor's previous tree and only requires a live destination cursor.
+func checkOpenCursor(l *lua.LState, index int) *CursorWrapper {
+	ud := l.CheckUserData(index)
 	if v, ok := ud.Value.(*CursorWrapper); ok {
 		if v.closed || v.cursor == nil {
-			l.ArgError(1, "TreeCursor is closed")
+			l.ArgError(index, "TreeCursor is closed")
 			return nil
 		}
 		return v
 	}
-	l.ArgError(1, "TreeCursor expected")
+	l.ArgError(index, "TreeCursor expected")
 	return nil
 }

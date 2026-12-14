@@ -5,10 +5,13 @@
 package sqliteconn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -150,11 +153,47 @@ func TestCheckpointerBoundsWALUnderSustainedWrites(t *testing.T) {
 	defer func() {
 		if t.Failed() {
 			t.Logf("committed batches: %d; writer active: %t; WAL bytes: %d; threshold: %d", commits.Load(), active.Load(), sizeOf(t, file+"-wal"), threshold)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			var busy, frames, backfilled int
-			err := c.checkpointer.own.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
-			t.Logf("checkpoint snapshot: busy=%d frames=%d backfilled=%d err=%v", busy, frames, backfilled, err)
+			t.Logf("maintenance pool: %+v; writer pool: %+v; truncating: %t",
+				c.checkpointer.own.Stats(), db.Stats(), c.checkpointer.truncating.Load() != nil)
+			// Capture the worker before collecting the SQLite snapshot.
+			var stacks bytes.Buffer
+			if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err == nil {
+				for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+					if strings.Contains(stack, "sqliteconn.(*checkpointer)") || strings.Contains(stack, "sqliteconn.(*Connector).Connect") {
+						t.Logf("checkpoint goroutine:\n%s", stack)
+					}
+				}
+			}
+			// The worker may be occupying its sole connection. An independent
+			// read-only connection can inspect the WAL without backfilling it.
+			observer, err := sql.Open("sqlite3", "file:"+file+"?mode=ro&_busy_timeout=0")
+			if err != nil {
+				t.Logf("checkpoint snapshot unavailable: %v", err)
+				return
+			}
+			defer observer.Close()
+			snapshot := func(phase string) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				before := commits.Load()
+				var busy, frames, backfilled int
+				err := observer.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(NOOP)").Scan(&busy, &frames, &backfilled)
+				t.Logf("%s: batches %d..%d, writer active: %t, WAL bytes: %d",
+					phase, before, commits.Load(), active.Load(), sizeOf(t, file+"-wal"))
+				if err != nil {
+					t.Logf("%s: checkpoint snapshot unavailable: %v", phase, err)
+				} else {
+					t.Logf("%s: checkpoint snapshot: busy=%d frames=%d backfilled=%d", phase, busy, frames, backfilled)
+				}
+			}
+			snapshot("at failure")
+			if active.Load() {
+				stopWriter()
+				// Let the existing worker run without new commits. Physical WAL
+				// length can exceed the threshold even after all frames are reclaimed.
+				time.Sleep(time.Second)
+				snapshot("after one second without writes")
+			}
 		}
 	}()
 	// The workload includes 128 durable commits as well as reclamation.

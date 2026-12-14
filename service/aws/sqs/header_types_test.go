@@ -22,7 +22,7 @@ func TestApplyHeaders_IntUsesNumberDataType(t *testing.T) {
 	bag := attrs.NewBag()
 	bag.Set("priority", 5)
 
-	applyHeaders(entry, bag)
+	assert.NoError(t, applyHeaders(entry, bag))
 
 	v, ok := entry.MessageAttributes["priority"]
 	if assert.True(t, ok, "attribute must be emitted") {
@@ -36,7 +36,7 @@ func TestApplyHeaders_FloatUsesNumberDataType(t *testing.T) {
 	bag := attrs.NewBag()
 	bag.Set("weight", 1.5)
 
-	applyHeaders(entry, bag)
+	assert.NoError(t, applyHeaders(entry, bag))
 
 	v := entry.MessageAttributes["weight"]
 	assert.Equal(t, "Number", aws.ToString(v.DataType))
@@ -48,7 +48,7 @@ func TestApplyHeaders_BytesUseBinaryDataType(t *testing.T) {
 	bag := attrs.NewBag()
 	bag.Set("blob", []byte{0x01, 0x02, 0x03})
 
-	applyHeaders(entry, bag)
+	assert.NoError(t, applyHeaders(entry, bag))
 
 	v := entry.MessageAttributes["blob"]
 	assert.Equal(t, "Binary", aws.ToString(v.DataType))
@@ -61,7 +61,7 @@ func TestApplyHeaders_BoolUsesCustomStringType(t *testing.T) {
 	bag := attrs.NewBag()
 	bag.Set("urgent", true)
 
-	applyHeaders(entry, bag)
+	assert.NoError(t, applyHeaders(entry, bag))
 
 	v := entry.MessageAttributes["urgent"]
 	// SQS has no bool DataType; use the "String.bool" custom suffix AWS
@@ -75,7 +75,7 @@ func TestApplyHeaders_StringKeepsStringDataType(t *testing.T) {
 	bag := attrs.NewBag()
 	bag.Set("tenant", "acme")
 
-	applyHeaders(entry, bag)
+	assert.NoError(t, applyHeaders(entry, bag))
 
 	v := entry.MessageAttributes["tenant"]
 	assert.Equal(t, "String", aws.ToString(v.DataType))
@@ -93,7 +93,7 @@ func TestHeaderRoundTrip_PreservesTypes(t *testing.T) {
 	src.Set("blob", []byte{0x01, 0x02})
 	src.Set("tenant", "acme")
 
-	applyHeaders(entry, src)
+	assert.NoError(t, applyHeaders(entry, src))
 
 	// Simulate the consumer-side SQS message with the same attributes.
 	received := types.Message{MessageAttributes: entry.MessageAttributes}

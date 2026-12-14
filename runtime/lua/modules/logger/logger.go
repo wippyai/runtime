@@ -155,21 +155,35 @@ func loggerError(l *lua.LState) int {
 	}
 
 	msg := l.CheckString(2)
-	var fields []zap.Field
-
+	var tbl *lua.LTable
 	if l.GetTop() > 2 {
-		if tbl := l.CheckTable(3); tbl != nil {
-			if errValue := tbl.RawGetString("error"); errValue != lua.LNil {
-				fields = append(fields, zap.Error(errors.New(lua.LVAsString(errValue))))
+		tbl = l.CheckTable(3)
+	}
+	entry := logger.getLogger(l).Check(zap.ErrorLevel, msg)
+	if entry == nil {
+		return 0
+	}
+
+	var fields []zap.Field
+	if tbl != nil {
+		switch detail := tbl.RawGetString("error").(type) {
+		case *lua.LTable:
+			var path [8]*lua.LTable
+			fields = append(fields, zap.Any("error", diagnosticTable(detail, path[:0])))
+		case lua.LBool:
+			fields = append(fields, zap.Bool("error", bool(detail)))
+		default:
+			if detail != lua.LNil {
+				fields = append(fields, zap.Error(errors.New(lua.LVAsString(detail))))
 			}
-			fields = append(fields, tableToFieldsExcept(tbl, "error")...)
 		}
+		fields = append(fields, tableToFieldsExcept(tbl, "error")...)
 	}
 
 	contextFields := getContextFields(l)
 	allFields := contextFields
 	allFields = append(allFields, fields...)
-	logger.getLogger(l).Error(msg, allFields...)
+	entry.Write(allFields...)
 	return 0
 }
 

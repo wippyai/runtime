@@ -145,7 +145,7 @@ var readerType = typ.NewInterface("cloudstorage.Reader", []typ.Method{
 var storageType = typ.NewInterface("cloudstorage.Storage", []typ.Method{
 	{Name: "list_objects", Type: typ.Func().Param("self", typ.Self).OptParam("options", listObjectsOptionsType).Returns(listObjectsResultType, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "head_object", Type: typ.Func().Param("self", typ.Self).Param("key", typ.String).Returns(headObjectResultType, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "download_object", Type: typ.Func().Param("self", typ.Self).Param("key", typ.String).Param("dest", typ.Any).OptParam("options", downloadOptionsType).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "download_object", Type: typ.Func().Param("self", typ.Self).Param("key", typ.String).Param("dest", typ.Any).OptParam("options", downloadOptionsType).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "upload_object", Type: typ.Func().Param("self", typ.Self).Param("key", typ.String).Param("source", typ.Any).OptParam("options", uploadOptionsType).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "copy_object", Type: typ.Func().Param("self", typ.Self).Param("src_key", typ.String).Param("dst_key", typ.String).OptParam("options", copyObjectOptionsType).Returns(copyObjectResultType, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "delete_objects", Type: typ.Func().Param("self", typ.Self).Param("keys", typ.NewArray(typ.String)).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},

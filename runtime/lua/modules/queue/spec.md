@@ -10,6 +10,12 @@ Message queue operations for publishing and consuming messages. IO, nondetermini
 local queue = require("queue")
 ```
 
+## SQS MessagePack bodies
+
+Consumers on an `application/msgpack` queue accept legacy raw bytes and bodies beginning with `wippy:msgpack:v1:` followed by standard padded Base64. The driver decodes the envelope before delivering the message. An unknown envelope version, empty encoded body or invalid Base64 leaves the message on SQS for redelivery or the queue's configured dead-letter policy.
+
+Upgrade every reader of a shared queue before sending framed bodies. An older reader can interpret the first byte of the prefix as the integer `119` and acknowledge the wrong value.
+
 ## Functions
 
 ### publish(queue_id: string, data: any, headers?: table) → boolean, error
@@ -30,12 +36,15 @@ properties correctly. On the consumer side, `Message:header()` and
 `Message:headers()` normalize every value to a string; missing or nil values
 are exposed as nil.
 
-Two header namespaces are recognized:
+Neutral keys include `correlation_id`, `reply_to`, `content_type`, `message_type`,
+`encoding`, `schema`, `source`, `traceparent` and `tracestate`. Driver-prefixed
+keys such as `amqp.expiration` and `sqs.delay_seconds` set broker properties.
+The selected driver determines which of those properties reach the consumer.
 
-- **Neutral keys** (driver-agnostic): `priority`, `correlation_id`, `reply_to`, `encoding`, `schema`, `source`, `traceparent`, `tracestate`, `content_type`, `message_type`. Drivers that have a native equivalent translate these onto typed fields (e.g. AMQP `CorrelationId`, SQS system attributes); otherwise they pass through unchanged.
-- **Driver-prefixed keys**: `amqp.*`, `sqs.*` (extensible to `kafka.*`, `jetstream.*`). The matching driver may consume some of them (e.g. AMQP consumes `amqp.mandatory` and `amqp.expiration`); any key the matching driver does not special-case, and every prefixed key on a non-matching driver, keeps its key through to the consumer. Publishers can therefore rely on every header they set being visible on the receive side, with its value normalized to string by the Lua consumer API.
-
-Keys prefixed with `x_` (e.g. `x_original_queue`, `x_dead_letter_reason`, `x_dead_letter_time`, `attempts`) are reserved for DLQ/redelivery bookkeeping written by the driver and MUST NOT be set by publishers.
+The keys `attempts`, `x_original_queue`, `x_dead_letter_reason` and
+`x_dead_letter_time` are reserved for delivery bookkeeping. Omit headers
+or supply nil when no metadata is needed. A malformed header or reserved
+key rejects the entire publication before payload export or manager dispatch.
 
 **Returns:**
 - Success: `true, nil`
@@ -52,6 +61,7 @@ Keys prefixed with `x_` (e.g. `x_original_queue`, `x_dead_letter_reason`, `x_dea
 | not allowed to publish to queue | errors.PERMISSION_DENIED | no | Queue-specific security check |
 | message data required | errors.INVALID | no | |
 | message data cannot be empty | errors.INVALID | no | |
+| invalid header container, key, value or reserved field | errors.INVALID | no | No message submitted |
 | publish operation fails | errors.INTERNAL | no | Queue manager error |
 
 **Example:**
@@ -103,7 +113,17 @@ Returns operational stats for a declared queue.
 |-------|------|----------|-------|
 | queue_id | string | yes | Queue identifier (format: "namespace:name") |
 
-**Returns:** `table, nil` where table may contain `message_count`, `consumer_count`, and `ready` keys (driver-dependent).
+**Returns:** `table, nil` on success. Keep absent fields distinct from zero.
+
+| Driver | `message_count` | Other fields |
+| --- | --- | --- |
+| Memory | Messages still in the driver queue | `ready` equals that count |
+| AMQP | Ready messages from passive inspection | `ready` equals that count. `consumer_count` counts broker subscriptions |
+| SQS | Approximate visible plus in-flight messages | `ready` is visible and `in_flight` is currently invisible. Delayed messages are excluded |
+
+Driver attribute bags can also expose custom fields. For lookup-only attributes,
+Lua probes the four standard keys. A zero count does not prove that handlers
+finished or that any particular business operation succeeded.
 
 **Errors (structured):**
 
@@ -114,6 +134,7 @@ Returns operational stats for a declared queue.
 | queue ID empty | errors.INVALID | no |
 | queue not found | errors.INTERNAL | no |
 | driver not found | errors.INTERNAL | no |
+| driver returns no statistics or conversion fails | errors.INTERNAL | no |
 | driver get info fails | errors.INTERNAL | no |
 
 ## Types
@@ -184,6 +205,12 @@ for k, v in pairs(headers) do
     print(k, v)
 end
 ```
+
+For an AMQP consumer with `auto_ack: true`, the broker settles before
+invocation. The handler can still read metadata while the delivery is live.
+Both manual methods return `nil, error` with kind `errors.INVALID`
+and a later handler failure cannot request broker redelivery. Use the default
+`auto_ack: false` when settlement must depend on the handler outcome.
 
 #### msg:ack() → boolean, error
 

@@ -232,11 +232,8 @@ func (m *Manager) Stream(_ context.Context, name string, opts config.StreamOptio
 	if !ok {
 		return nil, config.SourceInfo{}, NewServiceNotFoundError(registry.ParseID(name))
 	}
-	stream := src.Subscribe(opts)
-	if stream == nil {
-		return nil, info, config.ErrSourceNotReady
-	}
-	return stream, info, nil
+	stream, err := src.subscribeLegacy(opts)
+	return stream, info, err
 }
 
 func (m *Manager) lookupSourceLocked(name string) (*Source, config.SourceInfo, bool) {
