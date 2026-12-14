@@ -23,8 +23,8 @@ import (
 	"github.com/wippyai/runtime/runtime/lua/engine"
 	luaconv "github.com/wippyai/runtime/runtime/lua/engine/payload"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
+	"github.com/wippyai/runtime/runtime/lua/internal/jsondecode"
 	"github.com/wippyai/runtime/runtime/lua/modules/future"
-	jsonmod "github.com/wippyai/runtime/runtime/lua/modules/json"
 	"github.com/wippyai/runtime/runtime/security"
 )
 
@@ -827,7 +827,7 @@ func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition, deco
 		var definition lua.LValue
 		var err error
 		if decodeSchemas {
-			definition, err = schemaDefinitionValue(schema)
+			definition, err = schemaDefinitionValue(l, schema)
 		} else {
 			definition, err = luaconv.GoToLua(schema.Definition)
 		}
@@ -839,26 +839,26 @@ func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition, deco
 	return result
 }
 
-func schemaDefinitionValue(schema contract.SchemaDefinition) (lua.LValue, error) {
+func schemaDefinitionValue(l *lua.LState, schema contract.SchemaDefinition) (lua.LValue, error) {
 	mediaType, _, err := mime.ParseMediaType(schema.Format)
 	isJSON := err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
 	switch d := schema.Definition.(type) {
 	case json.RawMessage:
 		if !isJSON {
-			return jsonmod.Decode(d)
+			return jsondecode.Decode(l, d, lua.LNil)
 		}
-		v, err := jsonmod.DecodeWithNulls(d)
+		v, err := jsondecode.Decode(l, d, value.JSONNull)
 		if err != nil || v == value.JSONNull {
 			return lua.LNil, err
 		}
 		// Registry file references store the document text as a JSON string.
 		if text, ok := v.(lua.LString); ok {
-			return jsonmod.DecodeWithNulls([]byte(text))
+			return jsondecode.Decode(l, []byte(text), value.JSONNull)
 		}
 		return v, nil
 	case string:
 		if isJSON {
-			return jsonmod.DecodeWithNulls([]byte(d))
+			return jsondecode.Decode(l, []byte(d), value.JSONNull)
 		}
 	case map[string]any, []any:
 		if isJSON {
@@ -866,7 +866,7 @@ func schemaDefinitionValue(schema contract.SchemaDefinition) (lua.LValue, error)
 			if err != nil {
 				return lua.LNil, err
 			}
-			return jsonmod.DecodeWithNulls(data)
+			return jsondecode.Decode(l, data, value.JSONNull)
 		}
 	}
 	return luaconv.GoToLua(schema.Definition)

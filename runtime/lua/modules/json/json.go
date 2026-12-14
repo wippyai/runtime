@@ -19,6 +19,7 @@ import (
 	"github.com/kaptinlin/jsonschema"
 	lua "github.com/wippyai/go-lua"
 	lru "github.com/wippyai/runtime/internal/cache"
+	"github.com/wippyai/runtime/internal/workflowversion"
 	luavalue "github.com/wippyai/runtime/runtime/lua/engine/value"
 )
 
@@ -62,8 +63,9 @@ var (
 // encodeState is shared by every value of one Encode call. entries is a stack:
 // each object sorts its own hash keys in a segment above its parent's segment.
 type encodeState struct {
-	visited map[*lua.LTable]bool
-	entries []objectEntry
+	luaState *lua.LState
+	visited  map[*lua.LTable]bool
+	entries  []objectEntry
 }
 
 // hashedIndex reads array position i from a table's hash part, using the key
@@ -158,6 +160,7 @@ const maxPooledEntries = 4096
 // before popping it, so only an encode that failed mid-object leaves entries
 // below len; everything between len and cap is already zeroed.
 func resetEncodeState(state *encodeState) bool {
+	state.luaState = nil
 	clear(state.visited)
 	clear(state.entries)
 	state.entries = state.entries[:0]
@@ -251,6 +254,10 @@ func Encode(value lua.LValue) ([]byte, error) {
 }
 
 func EncodeWithOptions(value lua.LValue, options *EncodeOptions) ([]byte, error) {
+	return encode(nil, value, options)
+}
+
+func encode(l *lua.LState, value lua.LValue, options *EncodeOptions) ([]byte, error) {
 	if options == nil {
 		options = &DefaultEncodeOptions
 	}
@@ -259,6 +266,7 @@ func EncodeWithOptions(value lua.LValue, options *EncodeOptions) ([]byte, error)
 	}
 
 	state := getEncodeState()
+	state.luaState = l
 	defer putEncodeState(state)
 
 	return encodeWithState(value, options, state)
@@ -635,7 +643,8 @@ func (j *jsonValue) writeValueOptimized(buf *bytes.Buffer, value lua.LValue) err
 			buf.WriteString("null")
 		} else {
 			// The upper bound is exclusive: float64(math.MaxInt64) rounds up to 2^63.
-			if f == math.Floor(f) && f >= math.MinInt64 && f < 0x1p63 {
+			legacyBoundary := f == 0x1p63 && j.state.luaState != nil && workflowversion.Legacy(j.state.luaState.Context(), "json-number")
+			if f == math.Floor(f) && f >= math.MinInt64 && (f < 0x1p63 || legacyBoundary) {
 				// Format as integer to avoid scientific notation
 				buf.WriteString(strconv.FormatInt(int64(f), 10))
 			} else {
@@ -691,7 +700,7 @@ func schemaValidateFunc(l *lua.LState) int {
 		return validationInputError(l, "data is required")
 	}
 
-	schemaJSON, err := getSchemaJSON(schemaArg)
+	schemaJSON, err := getSchemaJSON(l, schemaArg)
 	if err != nil {
 		return schemaError(l, err, "schema error")
 	}
@@ -709,7 +718,7 @@ func schemaValidateFunc(l *lua.LState) int {
 	if dataMap, ok := dataGo.(map[string]any); ok {
 		result = schema.ValidateMap(dataMap)
 	} else {
-		dataJSON, err := Encode(dataArg)
+		dataJSON, err := encode(l, dataArg, &DefaultEncodeOptions)
 		if err != nil {
 			return validationError(l, err, "convert data")
 		}
@@ -736,7 +745,7 @@ func schemaValidateStringFunc(l *lua.LState) int {
 		return validationInputError(l, "data must be a JSON string")
 	}
 
-	schemaJSON, err := getSchemaJSON(schemaArg)
+	schemaJSON, err := getSchemaJSON(l, schemaArg)
 	if err != nil {
 		return schemaError(l, err, "schema error")
 	}
@@ -755,12 +764,12 @@ func schemaValidateStringFunc(l *lua.LState) int {
 	return 1
 }
 
-func getSchemaJSON(schemaArg lua.LValue) ([]byte, error) {
+func getSchemaJSON(l *lua.LState, schemaArg lua.LValue) ([]byte, error) {
 	switch v := schemaArg.(type) {
 	case lua.LString:
 		return []byte(v), nil
 	case *lua.LTable:
-		return Encode(v)
+		return encode(l, v, &DefaultEncodeOptions)
 	case *lua.LUserData:
 		if text, ok := luavalue.JSONRawText(v); ok {
 			return []byte(text), nil

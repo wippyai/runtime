@@ -13,6 +13,7 @@ import (
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/go-lua/types/kind"
 	"github.com/wippyai/go-lua/types/typ"
+	"github.com/wippyai/runtime/runtime/lua/internal/jsondecode"
 )
 
 // A plan only contains shapes whose validation is completely determined by
@@ -165,7 +166,7 @@ func decodeTyped(data []byte, target *lua.LType, l *lua.LState, immutable bool) 
 			}
 		}
 	}
-	v, err := Decode(data)
+	v, err := jsondecode.Decode(l, data, lua.LNil)
 	if err != nil {
 		return lua.LNil, fmt.Errorf("$: %w", err)
 	}
