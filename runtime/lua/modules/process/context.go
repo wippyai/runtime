@@ -29,8 +29,8 @@ type Spawner struct {
 	scope    secapi.Scope
 	values   ctxapi.Values
 	options  attrs.Bag
+	messages *startupMessage
 	name     string
-	messages []startupMessage
 	hasActor bool
 	hasScope bool
 	hasOpts  bool
@@ -212,8 +212,10 @@ func spawnerWithName(l *lua.LState) int {
 // The host transfers relay messages to the scheduler, which clears them on release.
 // Keep only templates on the reusable builder and export a fresh copy per launch.
 type startupMessage struct {
-	topic  string
-	values []lua.LValue
+	previous *startupMessage
+	topic    string
+	values   []lua.LValue
+	index    int
 }
 
 func spawnerArguments(l *lua.LState) (payload.Payloads, error) {
@@ -225,14 +227,16 @@ func spawnerArguments(l *lua.LState) (payload.Payloads, error) {
 }
 
 func (s *Spawner) launchMessages() ([]*relay.Message, error) {
-	if len(s.messages) == 0 {
+	if s.messages == nil {
 		return nil, nil
 	}
-	out := make([]*relay.Message, len(s.messages))
-	for i, template := range s.messages {
+	out := make([]*relay.Message, s.messages.index+1)
+	for template := s.messages; template != nil; template = template.previous {
+		i := template.index
 		values, err := luaconv.ExportPayloads(template.values, clock.CopyValue)
 		if err != nil {
-			for _, msg := range out[:i] {
+			// Templates link newest to oldest. Only the suffix owns relay messages.
+			for _, msg := range out[i+1:] {
 				relay.ReleaseMessage(msg)
 			}
 			return nil, fmt.Errorf("startup message %d (%q): %w", i+1, template.topic, err)
@@ -260,16 +264,19 @@ func spawnerWithMessage(l *lua.LState) int {
 		return 0
 	}
 
-	msg := startupMessage{topic: topic, values: make([]lua.LValue, l.GetTop()-2)}
-	for i := range msg.values {
-		msg.values[i] = l.Get(i + 3)
+	msg := &startupMessage{topic: topic, previous: spawner.messages}
+	if msg.previous != nil {
+		msg.index = msg.previous.index + 1
 	}
-	newMessages := make([]startupMessage, len(spawner.messages)+1)
-	copy(newMessages, spawner.messages)
-	newMessages[len(spawner.messages)] = msg
+	if n := l.GetTop() - 2; n > 0 {
+		msg.values = make([]lua.LValue, n)
+		for i := range msg.values {
+			msg.values[i] = l.Get(i + 3)
+		}
+	}
 
 	newSpawner := cloneSpawner(spawner)
-	newSpawner.messages = newMessages
+	newSpawner.messages = msg
 
 	value.PushTypedUserData(l, newSpawner, spawnerTypeName)
 	return 1
@@ -608,7 +615,7 @@ func spawnerExec(l *lua.LState) int {
 	case spawner.name != "":
 		l.RaiseError("exec does not support with_name")
 		return 0
-	case len(spawner.messages) > 0:
+	case spawner.messages != nil:
 		l.RaiseError("exec does not support with_message")
 		return 0
 	case len(spawner.options) > 0:

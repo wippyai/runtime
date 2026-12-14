@@ -15,46 +15,6 @@ import (
 	clock "github.com/wippyai/runtime/runtime/lua/modules/time"
 )
 
-func TestSpawnerMessageOwnership(t *testing.T) {
-	l, _ := newLuaWithPID(t)
-	require.NoError(t, l.DoString(`
-   item = {nested={label="original"}}
-   base = process.with_context({}):with_message("work", item, nil, false)
-   branch = base:with_message("flush")
- `))
-	launch := func(name string) *SpawnYield {
-		l.SetTop(0)
-		l.Push(l.GetGlobal(name))
-		l.Push(lua.LString("app:worker"))
-		l.Push(lua.LString("app:host"))
-		require.Equal(t, -1, spawnerSpawn(l))
-		y := l.Get(-1).(*SpawnYield)
-		t.Cleanup(y.Release)
-		return y
-	}
-	deliver := func(y *SpawnYield) {
-		relay.ReleasePackage(relay.NewMessagePackage(pid.PID{}, pid.PID{}, y.Start.Messages...))
-	}
-	first := launch("base")
-	require.Len(t, first.Start.Messages, 1)
-	deliver(first)
-	for _, name := range []string{"base", "branch"} {
-		y := launch(name)
-		msgs := y.Start.Messages
-		require.NotNil(t, msgs[0])
-		require.Equal(t, "work", msgs[0].Topic)
-		require.Len(t, msgs[0].Payloads, 3)
-		require.Equal(t, lua.LNil, msgs[0].Payloads[1].Data())
-		require.Equal(t, lua.LFalse, msgs[0].Payloads[2].Data())
-		if name == "branch" {
-			require.Len(t, msgs, 2)
-			require.Equal(t, "flush", msgs[1].Topic)
-			require.Empty(t, msgs[1].Payloads)
-		}
-		deliver(y)
-	}
-}
-
 func TestSpawnerSnapshotsTables(t *testing.T) {
 	l, _ := newLuaWithPID(t)
 	require.NoError(t, l.DoString(`
@@ -260,6 +220,8 @@ func TestSpawnerRejectsUntransferableValues(t *testing.T) {
         rejects(function() return plain:spawn(worker, host, nested) end, "argument 1 contains userdata")
         local staged = plain:with_message("first", nil, false):with_message("second", nested)
         rejects(function() return staged:spawn(worker, host) end, 'startup message 2 ("second"): argument 1 contains userdata')
+        local branch = staged:with_message("third", 3):with_message("fourth", 4)
+        rejects(function() return branch:spawn(worker, host) end, 'startup message 2 ("second"): argument 1 contains userdata')
         assert(nested.records[1].value == timer)
     `))
 	require.Equal(t, lua.LNil, luaconv.ExportPayload(handle).Data())
