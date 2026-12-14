@@ -1137,7 +1137,7 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 		// Handle subscribe request
 		if req, ok := lastYield.(*SubscribeRequest); ok {
 			hadSubscriptions = true
-			handler, binding := req.delivery()
+			handler, binding := req.delivery(task.Yielded)
 			var contract *listenerContract
 			if binding.declared || handler != nil {
 				contract = &binding

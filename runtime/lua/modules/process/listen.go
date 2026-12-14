@@ -13,9 +13,19 @@ import (
 	subscriptionreq "github.com/wippyai/runtime/runtime/lua/internal/subscription"
 )
 
-func listenRequest(topic string, options lua.LValue) (*engine.SubscribeRequest, error) {
+type listenerBinding = subscriptionreq.Listener[*engine.SubscribeRequest, engine.TopicHandler]
+
+func bindListener(topic string, expected *lua.LType, message bool) *listenerBinding {
+	handler := listenHandler(expected, message)
+	return &listenerBinding{
+		Request: &engine.SubscribeRequest{Topic: topic, BufSize: 1, RetainOnUpgrade: true, Handler: handler},
+		Handler: handler, Expected: expected, Message: message,
+	}
+}
+
+func listenRequest(topic string, options lua.LValue) (*listenerBinding, error) {
 	if options == lua.LNil {
-		return (*engine.SubscribeRequest)(subscriptionreq.Listener[engine.Channel](topic, nil, false, listenHandler)), nil
+		return bindListener(topic, nil, false), nil
 	}
 	table, ok := options.(*lua.LTable)
 	if !ok {
@@ -43,7 +53,7 @@ func listenRequest(topic string, options lua.LValue) (*engine.SubscribeRequest, 
 			return nil, fmt.Errorf("process.listen type option must be a type value")
 		}
 	}
-	return (*engine.SubscribeRequest)(subscriptionreq.Listener[engine.Channel](topic, expected, wrapMessage, listenHandler)), nil
+	return bindListener(topic, expected, wrapMessage), nil
 }
 
 // listenHandler binds a receiver-local validator and envelope mode.

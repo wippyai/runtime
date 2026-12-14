@@ -57,16 +57,14 @@ func TestYieldedHostSubscribeCanRetrieveLuaListenerChannel(t *testing.T) {
         verify_listener()
     `, "host_subscribe.lua"), WithModuleBinder(bindProcessModule), WithModuleBinder(func(l *lua.LState) error {
 		l.SetGlobal("declare_channel", l.NewFunction(func(l *lua.LState) int {
-			req := (*SubscribeRequest)(subscriptionreq.Listener[Channel]("count", nil, true, func(*lua.LType, bool) TopicHandler {
-				return func(context.Context, *lua.LState, pid.PID, string, []payload.Payload) lua.LValue {
-					return lua.LString("original")
-				}
-			}))
-			req.RetainOnUpgrade = false
+			handler := TopicHandler(func(context.Context, *lua.LState, pid.PID, string, []payload.Payload) lua.LValue {
+				return lua.LString("original")
+			})
+			req := &SubscribeRequest{Topic: "count", BufSize: 1, Handler: handler}
+			binding := &subscriptionreq.Listener[*SubscribeRequest, TopicHandler]{Request: req, Message: true, Handler: handler}
 			// Mutating the host hook must not replace the declared handler.
 			req.Handler = stringHandler
-			l.Push(req)
-			return -1
+			return binding.Yield(l)
 		}))
 		l.SetGlobal("attach", l.NewFunction(func(l *lua.LState) int {
 			req := &SubscribeRequest{Topic: "count", ExistingChannel: checkChannel(l, 1)}
@@ -154,4 +152,12 @@ func TestListenerChannelCannotBeReboundToAnotherTopic(t *testing.T) {
 	topic, err := p.subs.removeAndReturnTopic(sub.channel)
 	require.NoError(t, err)
 	require.Equal(t, "count", topic)
+}
+
+func TestNativeSubscribeRequestLayoutAndBindingIdentity(t *testing.T) {
+	req := &SubscribeRequest{nil, nil, "count", 1, true, false}
+	other := *req
+	binding := &subscriptionreq.Listener[*SubscribeRequest, TopicHandler]{Request: &other, Message: true}
+	_, contract := req.delivery([]lua.LValue{binding, req})
+	require.False(t, contract.declared)
 }

@@ -275,11 +275,29 @@ func subscriptionFrameFromPayloads(payloads payload.Payloads) (*SubscriptionFram
 // Native requests use Topic, BufSize, ExistingChannel and Handler. RetainOnUpgrade
 // preserves unread messages across upgrades. HandlerOnDelivery is only for
 // non-filtering formatters without side effects.
-type SubscribeRequest subscriptionreq.Request[Channel, TopicHandler]
+type SubscribeRequest struct {
+	Handler         TopicHandler
+	ExistingChannel *Channel
+	Topic           string
+	BufSize         int
+	// RetainOnUpgrade marks ordinary process mailboxes, not incarnation-bound
+	// producer channels. Unread deliveries are replayed through the replacement's
+	// own handler; the old channel and its Lua values never cross the swap.
+	RetainOnUpgrade bool
+	// HandlerOnDelivery defers a side-effect-free, non-filtering formatter for
+	// ordinary messages while its open channel cannot accept a value.
+	// Filtering/consuming handlers must keep the default eager behavior.
+	HandlerOnDelivery bool
+}
 
-func (r *SubscribeRequest) delivery() (TopicHandler, listenerContract) {
-	handler, expected, message, declared := (*subscriptionreq.Request[Channel, TopicHandler])(r).Delivery()
-	return handler, listenerContract{expected: expected, message: message, declared: declared}
+func (r *SubscribeRequest) delivery(values []lua.LValue) (TopicHandler, listenerContract) {
+	if len(values) >= 2 {
+		b, ok := values[len(values)-2].(*subscriptionreq.Listener[*SubscribeRequest, TopicHandler])
+		if ok && b.Request == r {
+			return b.Handler, listenerContract{expected: b.Expected, message: b.Message, declared: true}
+		}
+	}
+	return r.Handler, listenerContract{}
 }
 
 func (r *SubscribeRequest) String() string       { return "<subscribe_request>" }

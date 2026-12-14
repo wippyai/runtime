@@ -1058,8 +1058,7 @@ func listen(l *lua.LState) int {
 	if err != nil {
 		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, err.Error()))
 	}
-	l.Push(req)
-	return -1
+	return req.Yield(l)
 }
 
 func unlisten(l *lua.LState) int {
