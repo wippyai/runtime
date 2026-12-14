@@ -52,13 +52,24 @@ func TestSpawnerSnapshotsTables(t *testing.T) {
 	}
 }
 
-func TestSpawnerOverlayRejectsInvalidKey(t *testing.T) {
+func TestSpawnerContextOverlayCompatibility(t *testing.T) {
 	l, _ := newLuaWithPID(t)
-	require.NoError(t, l.DoString(`base = process.with_context({label="original"})`))
-	require.ErrorContains(t, l.DoString(`base:with_context({[1]="invalid",label="changed"})`), "context keys must be strings")
-	value, ok := l.GetGlobal("base").(*lua.LUserData).Value.(*Spawner).values.Get("label")
-	require.True(t, ok)
-	require.Equal(t, "original", value)
+	require.NoError(t, l.DoString(`
+        base = process.with_context({label="original", shared=true})
+        derived = base:with_context({[1]="ignored",label="changed"})
+    `))
+	for name, want := range map[string]string{"base": "original", "derived": "changed"} {
+		values := l.GetGlobal(name).(*lua.LUserData).Value.(*Spawner).values
+		label, ok := values.Get("label")
+		require.True(t, ok)
+		require.Equal(t, want, label)
+		shared, ok := values.Get("shared")
+		require.True(t, ok)
+		require.Equal(t, true, shared)
+		_, ok = values.Get("1")
+		require.False(t, ok)
+	}
+	require.ErrorContains(t, l.DoString(`process.with_context({[1]="invalid"})`), "context keys must be strings")
 }
 
 func TestSpawnerPreservesAliasedArguments(t *testing.T) {

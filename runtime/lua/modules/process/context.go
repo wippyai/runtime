@@ -321,12 +321,9 @@ func spawnerWithContext(l *lua.LState) int {
 	}
 
 	ctxTable.ForEach(func(k, v lua.LValue) {
-		key, ok := k.(lua.LString)
-		if !ok {
-			l.ArgError(2, "context keys must be strings")
-			return
+		if key, ok := k.(lua.LString); ok {
+			newValues.Set(string(key), value.ToGoAny(v))
 		}
-		newValues.Set(string(key), value.ToGoAny(v))
 	})
 
 	newSpawner := cloneSpawner(spawner)
