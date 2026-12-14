@@ -4,12 +4,14 @@ package sqs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -35,6 +37,7 @@ const (
 
 	// queue-side declare-time defaults (Config.DriverOptions["sqs"])
 	optionQueueDefaultVisibilityTimeout = "default_visibility_timeout"
+	optionMsgPackEnvelope               = "msgpack_envelope"
 
 	// per-publish keys on the "sqs.*" namespace — typed on SendMessage
 	publishDelaySeconds = "sqs.delay_seconds"
@@ -43,9 +46,10 @@ const (
 )
 
 type declaredQueue struct {
-	cfg  *queueapi.Config
-	name string
-	url  string
+	cfg      *queueapi.Config
+	name     string
+	url      string
+	envelope bool
 }
 
 // Driver implements the AWS SQS queue driver.
@@ -111,8 +115,12 @@ func queueCodec(cfg *queueapi.Config) string {
 	return payload.JSON
 }
 
-// sqsBatchLimit is the maximum number of messages per SQS SendMessageBatch call.
-const sqsBatchLimit = 10
+// SQS limits both individual messages and the combined size of each send batch.
+const (
+	sqsBatchLimit     = 10
+	sqsAttributeLimit = 10
+	sqsByteLimit      = 1 << 20
+)
 
 func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queueapi.Message) error {
 	d.mu.RLock()
@@ -120,7 +128,9 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	client := d.client
 	var cfg *queueapi.Config
 	var url, name string
+	var envelope bool
 	if exists {
+		envelope = q.envelope
 		cfg = q.cfg
 		url = q.url
 		name = q.name
@@ -138,6 +148,7 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	fifo := isFIFOName(name)
 
 	entries := make([]types.SendMessageBatchRequestEntry, 0, len(msgs))
+	largest := 0
 	for i, msg := range msgs {
 		if msg.ID == "" {
 			msg.ID = uuid.New().String()
@@ -154,25 +165,38 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 			return apierror.New(apierror.Invalid, "sqs marshal body").WithCause(err).WithRetryable(apierror.False)
 		}
 
-		entry := types.SendMessageBatchRequestEntry{
-			Id:          aws.String(strconv.Itoa(i)),
-			MessageBody: aws.String(string(body)),
+		if codec == payload.MsgPack && !envelope && !utf8.Valid(body) {
+			// The SDK would silently replace invalid UTF-8 with replacement characters.
+			return apierror.New(apierror.Invalid, "sqs: binary MessagePack requires msgpack_envelope after upgrading readers").WithRetryable(apierror.False)
 		}
+		if codec == payload.MsgPack && len(body) == 0 {
+			return apierror.New(apierror.Invalid, "sqs: empty MessagePack body").WithRetryable(apierror.False)
+		}
+
+		entry := types.SendMessageBatchRequestEntry{Id: aws.String(strconv.Itoa(i))}
 		if err := applyHeaders(&entry, msg.Headers); err != nil {
 			return err
 		}
 		if fifo && entry.DelaySeconds > 0 {
 			return apierror.New(apierror.Invalid, "sqs fifo queues require a queue-level delay").WithRetryable(apierror.False)
 		}
+		if len(entry.MessageAttributes) > sqsAttributeLimit {
+			return apierror.New(apierror.Invalid, fmt.Sprintf("sqs: message %d exceeds the %d attribute limit", i+1, sqsAttributeLimit)).WithRetryable(apierror.False)
+		}
+		attrBytes := messageAttributeBytes(entry.MessageAttributes)
+		bodyLimit := sqsByteLimit - attrBytes
+		if len(body) > bodyLimit || (envelope && len(msgpackPrefix)+base64.StdEncoding.EncodedLen(len(body)) > bodyLimit) {
+			return apierror.New(apierror.Invalid, fmt.Sprintf("sqs: message %d exceeds the 1 MiB limit", i+1)).WithRetryable(apierror.False)
+		}
+		wireBody := encodeBody(envelope, body)
+		entry.MessageBody = aws.String(wireBody)
+		largest = max(largest, len(wireBody)+attrBytes)
 		entries = append(entries, entry)
 	}
 
-	for start := 0; start < len(entries); start += sqsBatchLimit {
-		end := start + sqsBatchLimit
-		if end > len(entries) {
-			end = len(entries)
-		}
-		chunk := entries[start:end]
+	for len(entries) > 0 {
+		chunk := publishBatch(entries, largest)
+		entries = entries[len(chunk):]
 
 		// Optimize: use SendMessage for single-message batches.
 		if len(chunk) == 1 {
@@ -206,6 +230,32 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	}
 
 	return nil
+}
+
+// All entries have passed the individual size limit. Small messages need only
+// the count limit, so avoid measuring their attributes a second time.
+func publishBatch(entries []types.SendMessageBatchRequestEntry, largest int) []types.SendMessageBatchRequestEntry {
+	batch := entries[:min(len(entries), sqsBatchLimit)]
+	if largest <= sqsByteLimit/len(batch) {
+		return batch
+	}
+	size := 0
+	for i := range batch {
+		size += len(*batch[i].MessageBody) + messageAttributeBytes(batch[i].MessageAttributes)
+		if size > sqsByteLimit {
+			return batch[:i]
+		}
+	}
+	return batch
+}
+
+// SQS counts each user attribute's name, data type and value toward both limits.
+func messageAttributeBytes(attributes map[string]types.MessageAttributeValue) int {
+	size := 0
+	for name, attr := range attributes {
+		size += len(name) + len(aws.ToString(attr.DataType)) + len(aws.ToString(attr.StringValue)) + len(attr.BinaryValue)
+	}
+	return size
 }
 
 // applyHeaders routes merged headers into the SendMessage / batch entry fields.
@@ -626,6 +676,17 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		return err
 	}
 
+	// Old readers cannot decode framed messages. A publisher must opt in
+	// after every reader of this queue understands the envelope.
+	var envelope bool
+	if raw, present := cfg.DriverBag("sqs")[optionMsgPackEnvelope]; present {
+		enabled, ok := raw.(bool)
+		if !ok || (enabled && queueCodec(cfg) != payload.MsgPack) {
+			return apierror.New(apierror.Invalid, "sqs: msgpack_envelope requires a boolean and can only be enabled for MessagePack").WithRetryable(apierror.False)
+		}
+		envelope = enabled
+	}
+
 	visTimeout, err := queueVisibilityTimeout(cfg)
 	if err != nil {
 		return err
@@ -640,6 +701,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		err := ctx.Err()
 		if err == nil {
 			existing.cfg = cfg
+			existing.envelope = envelope
 		}
 		d.mu.Unlock()
 		return err
@@ -657,7 +719,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	d.mu.Lock()
 	err = ctx.Err()
 	if err == nil {
-		d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg}
+		d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg, envelope: envelope}
 	}
 	d.mu.Unlock()
 	return err
