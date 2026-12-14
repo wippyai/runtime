@@ -374,7 +374,11 @@ func (h *Host) prepareContext(ctx context.Context, processID pid.PID, start *pro
 	pairs[0] = ctxapi.Pair{Key: runtime.FrameIDKey, Value: start.Source}
 	pairs[1] = ctxapi.Pair{Key: runtime.FramePIDKey, Value: processID}
 	pairs[2] = ctxapi.Pair{Key: runtime.FrameLifecycleOptionsKey, Value: start.Options}
-	tc := terminalapi.NewTerminalContextWithArgs(h.stdin, os.Stdout, os.Stderr, args)
+	var stdin io.Reader
+	if h.raw.file != nil {
+		stdin = h.raw.file
+	}
+	tc := terminalapi.NewTerminalContextWithArgs(stdin, os.Stdout, os.Stderr, args)
 	tc.Raw = h.raw
 	input := NewInputReader(h.raw.file, tc.Stdout, h.raw, h.scheduler, processID)
 	input.stream, _ = h.stdin.(*streamInput)

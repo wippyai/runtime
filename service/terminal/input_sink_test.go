@@ -631,7 +631,13 @@ func TestCanonicalLineHandsQuotedNewlineTailToRawEvents(t *testing.T) {
 	frame := h.prepareContext(ctxapi.NewRootContext(), pid.PID{}, &process.Start{})
 	defer ctxapi.ReleaseFrameContext(ctxapi.FrameFromContext(frame))
 	tc := terminalapi.GetTerminalContext(frame)
-	lines, ok := tc.Stdin.(interface{ ReadString(byte) (string, error) })
+	require.Same(t, slave, tc.Stdin)
+	original := tc.Stdin
+	replacement := strings.NewReader("replacement")
+	tc.Stdin = replacement
+	require.Same(t, replacement, tc.Reader())
+	tc.Stdin = original
+	lines, ok := tc.Reader().(interface{ ReadString(byte) (string, error) })
 	require.True(t, ok, "managed terminal must batch line reads")
 	// VLNEXT quotes the first newline. The kernel returns both parts in one
 	// canonical read; readline ends at the quoted newline.
@@ -641,7 +647,7 @@ func TestCanonicalLineHandsQuotedNewlineTailToRawEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "first\n", line)
 	var b [1]byte
-	_, err = io.ReadFull(tc.Stdin, b[:])
+	_, err = io.ReadFull(tc.Reader(), b[:])
 	require.NoError(t, err)
 	require.Equal(t, byte('x'), b[0])
 

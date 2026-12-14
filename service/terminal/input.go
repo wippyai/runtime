@@ -43,6 +43,15 @@ type InputReader struct {
 	doneClosed      bool
 }
 
+// StreamFor uses the shared cursor only while the port refers to our file.
+// Replacing Stdin must not expose bytes buffered from an earlier source.
+func (r *InputReader) StreamFor(source io.Reader) io.Reader {
+	if file, ok := source.(*os.File); ok && r != nil && r.stream != nil && file == r.stdin {
+		return r.stream
+	}
+	return source
+}
+
 // NewEventInputReader creates an InputReader that delivers events to the given sink
 // without requiring an actor scheduler or PID routing.
 //
