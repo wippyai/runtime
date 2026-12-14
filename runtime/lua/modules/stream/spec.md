@@ -199,9 +199,11 @@ Scans for next token.
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
 | scanner closed | errors.INTERNAL | no |
+| another scan is already in progress on this scanner | errors.INTERNAL | no |
 | scan failure | errors.INTERNAL | no |
 
 **Notes:**
+- Use one consumer per scanner. A second scan that overlaps a pending read returns an error without consuming a token.
 - Must call before `text()` to advance scanner
 - Returns false at EOF without error
 - Updates internal state for `text()` and `err()`
