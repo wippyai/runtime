@@ -18,4 +18,4 @@ func newDriver(int) *sqlite3.SQLiteDriver { return NewDriver() }
 func checkpointBusy(error) bool     { return false }
 func checkpointReadOnly(error) bool { return false }
 
-func withCheckpointAdmission(c driver.Conn, _ *checkpointer) driver.Conn { return c }
+func managedConnection(c driver.Conn, _ *checkpointer) driver.Conn { return c }
