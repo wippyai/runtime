@@ -227,7 +227,7 @@ func (cm *Manager) compileFingerprintMemo(memGraph *MemoryGraph, id registry.ID,
 		return "", err
 	}
 	shared := memGraph.fingerprintMemo()
-	context := fingerprintContext{toolchain: cm.toolchainIdentity}
+	context := fingerprintContext{toolchain: cm.toolchainIdentity, typeConfig: cm.typeCfgHash, builtins: cm.builtinHash}
 	if result, ok := shared.get(compileStage, node, context); ok {
 		memo[id] = result.fingerprint
 		meta[id] = result.deps
@@ -253,7 +253,7 @@ func (cm *Manager) compileFingerprintMemo(memGraph *MemoryGraph, id registry.ID,
 			CompileFingerprint: fp,
 		})
 	}
-	fp := CompileFingerprint(cm.toolchainIdentity, node.ID.String(), node.Kind, nodeContentHash(node), node.Method, depFPs)
+	fp := CompileFingerprintForConfig(cm.toolchainIdentity, node.ID.String(), node.Kind, nodeContentHash(node), node.Method, cm.typeCfgHash, cm.builtinHash, depFPs)
 	shared.put(compileStage, node, context, fp, depMeta)
 	memo[id] = fp
 	meta[id] = depMeta
