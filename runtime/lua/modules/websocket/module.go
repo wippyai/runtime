@@ -4,8 +4,10 @@ package websocket
 
 import (
 	"fmt"
+	"math"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/runtime"
@@ -26,6 +28,8 @@ var subscriptionCounter uint64
 // parseDuration parses a Lua value into time.Duration.
 // Supports numbers (as milliseconds) and strings (Go duration format).
 func parseDuration(lv lua.LValue) (time.Duration, bool) {
+	const maxMillis = math.MaxInt64 / int64(time.Millisecond)
+	const minMillis = math.MinInt64 / int64(time.Millisecond)
 	switch v := lv.(type) {
 	case lua.LString:
 		d, err := time.ParseDuration(string(v))
@@ -33,8 +37,17 @@ func parseDuration(lv lua.LValue) (time.Duration, bool) {
 			return 0, false
 		}
 		return d, true
-	case lua.LNumber:
+	case lua.LInteger:
+		if v < lua.LInteger(minMillis) || v > lua.LInteger(maxMillis) {
+			return 0, false
+		}
 		return time.Duration(v) * time.Millisecond, true
+	case lua.LNumber:
+		ms := math.Trunc(float64(v))
+		if !(ms >= float64(minMillis) && ms <= float64(maxMillis)) {
+			return 0, false
+		}
+		return time.Duration(ms) * time.Millisecond, true
 	default:
 		return 0, false
 	}
@@ -61,6 +74,7 @@ func safeInt64(lv lua.LValue, minVal, maxVal int64) (int64, bool) {
 
 const (
 	wsConnTypeName = "websocket.Client"
+	closeNoStatus  = 1005
 )
 
 // Module is the websocket module definition.
@@ -104,7 +118,7 @@ func buildModule() (*lua.LTable, []luaapi.YieldType) {
 	closeCodeTbl.RawSetString("PROTOCOL_ERROR", lua.LNumber(1002))
 	closeCodeTbl.RawSetString("UNSUPPORTED_DATA", lua.LNumber(1003))
 	closeCodeTbl.RawSetString("RESERVED", lua.LNumber(1004))
-	closeCodeTbl.RawSetString("NO_STATUS", lua.LNumber(1005))
+	closeCodeTbl.RawSetString("NO_STATUS", lua.LNumber(closeNoStatus))
 	closeCodeTbl.RawSetString("ABNORMAL_CLOSURE", lua.LNumber(1006))
 	closeCodeTbl.RawSetString("INVALID_PAYLOAD", lua.LNumber(1007))
 	closeCodeTbl.RawSetString("POLICY_VIOLATION", lua.LNumber(1008))
@@ -353,17 +367,43 @@ func connClose(l *lua.LState) int {
 	}
 	code := 1000
 	reason := ""
-	if l.GetTop() >= 2 {
-		// Valid WebSocket close codes: 1000-1015, 3000-4999
-		if v, ok := safeInt(l.Get(2), 1000, 4999); ok {
-			code = v
+	if arg := l.Get(2); arg != lua.LNil {
+		v, ok := closeCode(arg)
+		if !ok {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, "invalid websocket close code").WithKind(lua.Invalid).WithRetryable(false))
+			return 2
 		}
+		code = v
 	}
 	if l.GetTop() >= 3 {
 		reason = l.CheckString(3)
+		if code == closeNoStatus && reason != "" {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, "a websocket close without a status cannot carry a reason").WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
+		// Two bytes of the 125-byte control payload carry the status code.
+		if len(reason) > 123 || !utf8.ValidString(reason) {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, "websocket close reason must be valid UTF-8 of at most 123 bytes").WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
 	}
 
 	yield := AcquireWsCloseYield(conn.ID, code, reason, conn)
 	l.Push(yield)
 	return -1
+}
+
+func closeCode(arg lua.LValue) (int, bool) {
+	if arg.Type() != lua.LTNumber && arg.Type() != lua.LTInteger {
+		return 0, false
+	}
+	code, ok := safeInt(arg, 1000, 4999)
+	if !ok || lua.LNumber(code) != lua.LVAsNumber(arg) {
+		return 0, false
+	}
+	// NO_STATUS requests an empty close frame. The transport omits the code itself.
+	return code, code == closeNoStatus || code <= 1003 || (code >= 1007 && code <= 1014) || code >= 3000
 }

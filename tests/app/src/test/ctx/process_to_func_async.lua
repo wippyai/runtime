@@ -23,7 +23,7 @@ local function main()
 
 	local event = result.value
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event")
-	assert.is_nil(event.error, "worker exited without error")
+	assert.is_nil(event.result.error, "worker exited without error")
 	assert.eq(event.result.value, true, "worker returned true")
 
 	return true

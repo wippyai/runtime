@@ -23,7 +23,7 @@ var (
 	ErrClientReferenceEmpty                    = apierror.New(apierror.Invalid, "client reference is required").WithRetryable(apierror.False)
 	ErrTaskQueueEmpty                          = apierror.New(apierror.Invalid, "task queue is required").WithRetryable(apierror.False)
 	ErrMaxConcurrentActivityInvalid            = apierror.New(apierror.Invalid, "max concurrent activity execution size must be > 0").WithRetryable(apierror.False)
-	ErrMaxConcurrentWorkflowInvalid            = apierror.New(apierror.Invalid, "max concurrent workflow task execution size must be > 0").WithRetryable(apierror.False)
+	ErrMaxConcurrentWorkflowInvalid            = apierror.New(apierror.Invalid, "max concurrent workflow task execution size must be at least 2").WithRetryable(apierror.False)
 	ErrMaxConcurrentWorkflowTaskPollersInvalid = apierror.New(apierror.Invalid, "max concurrent workflow task pollers cannot be 1").WithRetryable(apierror.False)
 	ErrWorkerActivitiesPerSecondInvalid        = apierror.New(apierror.Invalid, "worker activities per second cannot be negative").WithRetryable(apierror.False)
 	ErrWorkerLocalActivitiesPerSecondInvalid   = apierror.New(apierror.Invalid, "worker local activities per second cannot be negative").WithRetryable(apierror.False)

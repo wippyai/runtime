@@ -130,7 +130,7 @@ func (d *Dispatcher) handleMonitor(_ context.Context, cmd dispatcher.Command, ta
 	monitorCmd := cmd.(*api.MonitorCmd)
 
 	if d.topo == nil {
-		receiver.CompleteYield(tag, nil, nil)
+		receiver.CompleteYield(tag, nil, NewTopologyNotAvailableError())
 		return nil
 	}
 
@@ -156,7 +156,7 @@ func (d *Dispatcher) handleLink(_ context.Context, cmd dispatcher.Command, tag u
 	linkCmd := cmd.(*api.LinkCmd)
 
 	if d.topo == nil {
-		receiver.CompleteYield(tag, nil, nil)
+		receiver.CompleteYield(tag, nil, NewTopologyNotAvailableError())
 		return nil
 	}
 

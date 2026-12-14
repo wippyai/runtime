@@ -480,6 +480,10 @@ func init() {
 	})
 
 	// Builder submodule type (must be after builder types are initialized)
+	columns := typ.NewMap(typ.String, typ.Any)
+	comparison := typ.Func().Param("columns", columns).Returns(sqlizerType).Build()
+	conditions := typ.NewMap(typ.Any, typ.NewUnion(sqlizerType, columns))
+	group := typ.Func().Param("conditions", conditions).Returns(sqlizerType).Build()
 	builderType = typ.NewInterface("sql.builder", []typ.Method{
 		{Name: "select", Type: typ.Func().
 			Variadic(typ.String).
@@ -502,54 +506,16 @@ func init() {
 			Variadic(typ.Any).
 			Returns(sqlizerType).
 			Build()},
-		{Name: "eq", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "not_eq", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "lt", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "lte", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "gt", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "gte", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "like", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "not_like", Type: typ.Func().
-			Param("column", typ.String).
-			Param("value", typ.Any).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "and_", Type: typ.Func().
-			Variadic(sqlizerType).
-			Returns(sqlizerType).
-			Build()},
-		{Name: "or_", Type: typ.Func().
-			Variadic(sqlizerType).
-			Returns(sqlizerType).
-			Build()},
+		{Name: "eq", Type: comparison},
+		{Name: "not_eq", Type: comparison},
+		{Name: "lt", Type: comparison},
+		{Name: "lte", Type: comparison},
+		{Name: "gt", Type: comparison},
+		{Name: "gte", Type: comparison},
+		{Name: "like", Type: comparison},
+		{Name: "not_like", Type: comparison},
+		{Name: "and_", Type: group},
+		{Name: "or_", Type: group},
 	})
 }
 
@@ -581,19 +547,15 @@ var asType = typ.NewInterface("sql.as", []typ.Method{
 		Param("value", typ.Any).
 		Returns(typ.Any).
 		Build()},
-	{Name: "string", Type: typ.Func().
+	{Name: "text", Type: typ.Func().
 		Param("value", typ.Any).
 		Returns(typ.Any).
 		Build()},
-	{Name: "bool", Type: typ.Func().
+	{Name: "binary", Type: typ.Func().
 		Param("value", typ.Any).
 		Returns(typ.Any).
 		Build()},
 	{Name: "null", Type: typ.Func().
-		Returns(typ.Any).
-		Build()},
-	{Name: "json", Type: typ.Func().
-		Param("value", typ.Any).
 		Returns(typ.Any).
 		Build()},
 })

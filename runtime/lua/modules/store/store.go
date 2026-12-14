@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/numparse"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/resource"
@@ -320,9 +322,16 @@ func storeKeySet(l *lua.LState) int {
 	}
 
 	var ttl time.Duration
-	if l.GetTop() >= 4 {
-		ttlSeconds := l.CheckNumber(4)
-		ttl = time.Duration(float64(ttlSeconds) * float64(time.Second))
+	if l.GetTop() >= 4 && l.Get(4) != lua.LNil {
+		seconds := l.CheckNumber(4)
+		if seconds == 0 && underflowedTTLString(l.Get(4)) {
+			return invalidError(l, invalidTTL)
+		}
+		var valid bool
+		ttl, valid = ttlFromLua(seconds)
+		if !valid {
+			return invalidError(l, invalidTTL)
+		}
 	}
 
 	transcoder := payload.GetTranscoder(l.Context())
@@ -486,11 +495,11 @@ func parsePutOptions(l *lua.LState, idx int) (store.PutOptions, string) {
 
 	var opts store.PutOptions
 	if ttl := tbl.RawGetString("ttl"); ttl != lua.LNil {
-		n, ok := numberFromLua(ttl)
-		if !ok || n < 0 {
-			return opts, "ttl must be a non-negative number"
+		duration, ok := ttlFromLua(ttl)
+		if !ok {
+			return opts, invalidTTL
 		}
-		opts.TTL = time.Duration(n * float64(time.Second))
+		opts.TTL = duration
 	}
 	if onlyIfAbsent := tbl.RawGetString("only_if_absent"); onlyIfAbsent != lua.LNil {
 		b, ok := onlyIfAbsent.(lua.LBool)
@@ -513,12 +522,53 @@ func parsePutOptions(l *lua.LState, idx int) (store.PutOptions, string) {
 	return opts, ""
 }
 
-func numberFromLua(v lua.LValue) (float64, bool) {
+const invalidTTL = "ttl must be zero or a positive duration in seconds representable at nanosecond precision"
+
+// underflowedTTLString distinguishes a nonzero numeral from an explicit zero
+// after CheckNumber has accepted it and rounded its value to zero.
+func underflowedTTLString(v lua.LValue) bool {
+	literal, ok := v.(lua.LString)
+	if !ok {
+		return false
+	}
+	if _, ok := numparse.ParseIntegerLiteral(string(literal)); ok {
+		return false // Includes hexadecimal integers that wrap to zero in Lua.
+	}
+	mantissa := strings.TrimLeft(string(literal), " \t\n\v\f\r+-")
+	exponent := "eE"
+	if strings.HasPrefix(mantissa, "0x") || strings.HasPrefix(mantissa, "0X") {
+		mantissa = mantissa[2:]
+		exponent = "pP"
+	}
+	if i := strings.IndexAny(mantissa, exponent); i >= 0 {
+		mantissa = mantissa[:i]
+	}
+	return strings.Trim(mantissa, "0. \t\n\v\f\r") != ""
+}
+
+func ttlFromLua(v lua.LValue) (time.Duration, bool) {
 	switch n := v.(type) {
-	case lua.LNumber:
-		return float64(n), true
 	case lua.LInteger:
-		return float64(n), true
+		if n < 0 || int64(n) > math.MaxInt64/int64(time.Second) {
+			return 0, false
+		}
+		return time.Duration(n) * time.Second, true
+	case lua.LNumber:
+		seconds := float64(n)
+		const limit = float64(1<<63) / float64(time.Second)
+		if !(seconds >= 0 && seconds < limit) {
+			return 0, false
+		}
+		ns := seconds * float64(time.Second)
+		if seconds != 0 && ns < 1 {
+			return 0, false
+		}
+		if ns < 1<<53 {
+			return time.Duration(ns), true
+		}
+		// At this magnitude scaling the whole float can round away nanoseconds.
+		whole, fraction := math.Modf(seconds)
+		return time.Duration(whole)*time.Second + time.Duration(fraction*float64(time.Second)), true
 	default:
 		return 0, false
 	}
@@ -534,7 +584,7 @@ func nonNegativeIntFromLua(v lua.LValue) (int, bool) {
 		return int(n), true
 	case lua.LNumber:
 		f := float64(n)
-		if f < 0 || math.Trunc(f) != f || f > float64(maxInt) {
+		if f < 0 || math.Trunc(f) != f || f >= float64(uint64(maxInt)+1) {
 			return 0, false
 		}
 		return int(f), true

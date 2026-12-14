@@ -84,6 +84,7 @@ local function main()
 	-- Test: Many parsers without explicit close
 	for i = 1, 5 do
 		local p = treesitter.parser()
+		assert.not_nil(p, "parser " .. i .. " created")
 		p:set_language("javascript")
 		local t = p:parse("const x = " .. i)
 		assert.not_nil(t, "parser " .. i .. " produced tree")
