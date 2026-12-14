@@ -10,6 +10,7 @@ import (
 	lua "github.com/wippyai/go-lua"
 	clockapi "github.com/wippyai/runtime/api/clock"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/internal/workflowversion"
 )
 
 var startTime = time.Now()
@@ -43,7 +44,11 @@ func getNow(l *lua.LState) time.Time {
 func osClock(l *lua.LState) int {
 	var elapsed float64
 	if ref := clockapi.GetTimeReference(l.Context()); ref != nil {
-		elapsed = ref.Now().Sub(ref.StartTime()).Seconds()
+		origin := startTime
+		if !workflowversion.Legacy(l.Context(), "clock-origin") {
+			origin = ref.StartTime()
+		}
+		elapsed = ref.Now().Sub(origin).Seconds()
 	} else {
 		elapsed = time.Since(startTime).Seconds()
 	}

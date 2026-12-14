@@ -123,6 +123,8 @@ Returns elapsed seconds in the active clock domain.
 - With an execution time reference, subtracts its start from its current time
 - Does not measure CPU consumption
 
+A Temporal workflow records its clock origin policy when it uses `os.clock()`. Unmarked histories retain the worker-relative calculation. Its value can vary across worker restarts. Use elapsed intervals for decisions.
+
 ### difftime(t2: integer, t1: integer) → number
 
 Returns difference between two timestamps in seconds.
