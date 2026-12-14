@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	clockapi "github.com/wippyai/runtime/api/clock"
 	"github.com/wippyai/runtime/api/pid"
+	"go.temporal.io/sdk/workflow"
 )
 
 func TestTimerEntry_Fields(t *testing.T) {
@@ -198,4 +199,56 @@ func TestSignalQueue_Append(t *testing.T) {
 	// Clear queue
 	queue = queue[:0]
 	assert.Empty(t, queue)
+}
+
+type resetEnvironment struct{ recordedEnvironment }
+
+func (*resetEnvironment) Now() time.Time { return time.Unix(42, 0) }
+
+func TestTimerManagerReset(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version workflow.Version
+		stop    bool
+	}{
+		{"ignore superseded deadlines", 1, false},
+		{"stop replacement by route", 1, true},
+		{"retain historical first callback", workflow.DefaultVersion, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := &resetEnvironment{}
+			env.version = tc.version
+			var signals []incomingSignal
+			m := NewTimerManager(env, nil, &signals)
+			var id uint64
+			m.StartTimer(clockapi.TimerStartCmd{Topic: "due", Duration: time.Second, Epoch: 8, ChID: 3}, func(v any, err error) {
+				require.NoError(t, err)
+				id = v.(clockapi.TimerStartResult).ID
+			})
+			accepted := func(v any, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				require.Equal(t, true, v)
+			}
+			m.ResetTimer(id, 2*time.Second, accepted)
+			m.ResetTimer(id, 3*time.Second, accepted)
+			require.Len(t, env.timers, 3)
+			require.Equal(t, 3*time.Second, env.timers[2].duration)
+			require.Len(t, env.versions, 2)
+			require.Equal(t, "wippy/temporal/timer-reset", env.versions[0].changeID)
+			if tc.stop {
+				m.StopTimerByChID(8, 3, accepted)
+			}
+			for i, timer := range env.timers {
+				timer.callback(nil, nil)
+				if tc.stop || (tc.version != workflow.DefaultVersion && i < 2) {
+					require.Empty(t, signals, "callback %d", i)
+				} else {
+					require.Len(t, signals, 1)
+					require.Equal(t, "due", signals[0].Name)
+				}
+			}
+			require.Empty(t, m.timers)
+		})
+	}
 }
