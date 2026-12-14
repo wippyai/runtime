@@ -357,6 +357,31 @@ func goroutinesSettle(baseline int, budget stdtime.Duration) int {
 	return last
 }
 
+func TestWsInvalidCloseKeepsConnectionUsable(t *testing.T) {
+	srv := echoServer(t)
+	defer srv.Close()
+	host := setupWsTest(t, 2)
+	defer host.Close()
+	script := fmt.Sprintf(`
+		local conn = assert(websocket.connect(%q))
+		local ch = assert(conn:receive())
+		conn:close(websocket.CLOSE_CODES.NO_STATUS, "cannot be sent")
+		assert(conn:send("still connected"), "invalid close retired the connection")
+		assert(ch:receive().data == "still connected")
+		conn:close()
+		return "closed"
+	`, wsURLOf(srv))
+	frame, pid := host.frameCtxPID(t)
+	frame, cancel := context.WithTimeout(frame, 5*stdtime.Second)
+	defer cancel()
+	result, err := host.scheduler.Execute(frame, pid, newWsProcess(t, script), "", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Nil(t, result.Error, "script error: %v", result.Error)
+	require.NotNil(t, result.Value)
+	require.Equal(t, "closed", resultString(result.Value.Data()))
+}
+
 // WS normal connect/use/close: the subscription returns to 0 and the read-loop
 // goroutine exits.
 func TestWsSendAndPingReturnDispatcherResults(t *testing.T) {
@@ -366,7 +391,8 @@ func TestWsSendAndPingReturnDispatcherResults(t *testing.T) {
 	defer tc.Close()
 	script := fmt.Sprintf(`
 		local conn = assert(websocket.connect(%q))
-		local ch = assert(conn:channel())
+		local ch = assert(conn:receive())
+		assert(ch == conn:channel(), "receive and channel must share a subscription")
 		local ok, err = conn:send("hello")
 		assert(ok == true and err == nil, "send must report success")
 		local msg = ch:receive()

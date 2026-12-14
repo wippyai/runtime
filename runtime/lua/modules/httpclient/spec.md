@@ -114,7 +114,7 @@ Execute multiple HTTP requests concurrently.
 
 | Index | Type | Required | Notes |
 |-------|------|----------|-------|
-| [1] | string | yes | HTTP method |
+| [1] | string | yes | HTTP method (an empty string sends GET) |
 | [2] | string | yes | URL |
 | [3] | table | no | Request options (stream not supported) |
 
@@ -122,18 +122,20 @@ Execute multiple HTTP requests concurrently.
 
 **Returns:**
 - Success (all requests succeeded): `responses, nil` - array of Response tables
-- Partial failure: `responses, errors` - responses[i] is Response or nil, errors[i] is error string or nil
-- Parse error: `nil, error` - invalid request format
+- Partial failure: `responses, errors` - each position holds either a response or a structured error in the corresponding table
+- Parse error: `nil, error` - invalid request format. The batch is rejected before dispatch.
 
-**Errors (strings):**
+**Errors:**
 - `"no context"` - missing execution context
-- `"requests table cannot be empty"` - empty requests array
+- An empty requests array raises the argument error `"requests table cannot be empty"`.
+- `"requests must be a dense array"` - sparse or mixed keys can break positional correlation
+- `"options must be a table"` - invalid third tuple element
 - `"each request must be a table"` - invalid request format
 - `"method must be a string"` - missing/invalid method
 - `"URL must be a string"` - missing/invalid URL
 - `"not allowed: {url}"` - security policy denied (PERMISSION_DENIED, not retryable, `details.url`), including denied redirect hops
 - `"streaming not supported in batch requests"` - stream option used
-- Individual request errors returned in errors array
+- An empty URL that passes the caller’s permission checks produces an error in that request’s slot. Other requests still run.
 
 **Notes:**
 - Streaming (`stream = true`) is not supported in batch requests
@@ -191,9 +193,11 @@ The `options` table supports the following fields:
 |-------|------|----------|---------|-------|
 | name | string | yes | - | Form field name |
 | filename | string | yes | - | Filename |
-| content | string | no | - | File content (either content or reader required) |
-| reader | userdata | no | - | io.Reader for file content |
-| content_type | string | no | "application/octet-stream" | MIME type |
+| content | string | no | - | Explicit bytes, including an empty string for a zero-byte file |
+| reader | userdata | no | - | Single requests only. Caller owns and closes the reader. |
+| content_type | string | no | "application/octet-stream" | Parsed but ignored by the transport, which sends application/octet-stream |
+
+Supply one source per file. Single requests buffer the reader before dispatch. An invalid reader or a read failure returns nil and an error without sending a request. Batch requests require content and reject reader-backed uploads before dispatching the batch.
 
 **Timeout formats:**
 - Integer: seconds (e.g., `30` = 30 seconds)
@@ -257,8 +261,7 @@ local resp4, err4 = http_client.post("https://api.example.com/upload", {
         {
             name = "attachment",
             filename = "test.txt",
-            content = "file content here",
-            content_type = "text/plain"
+            content = "file content here"
         }
     }
 })

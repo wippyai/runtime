@@ -9,12 +9,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/registry"
 	cdcapi "github.com/wippyai/runtime/api/service/cdc"
+	"github.com/wippyai/runtime/runtime/lua/code"
 )
 
 type fakeInspector struct {
@@ -269,6 +271,16 @@ func TestStreamRejectsInvalidBuffer(t *testing.T) {
 	`))
 }
 
+func TestStreamPassesOperationNamesToSource(t *testing.T) {
+	l := newStateWithInspector(t, &fakeInspector{})
+	require.NoError(t, l.DoString(`
+		stream = assert(cdc.stream("source", {snapshot=true, ops={"snapshot", "custom_op", " INSERT "}}))
+	`))
+	stream := l.GetGlobal("stream").(*lua.LUserData).Value.(*Stream)
+	require.Equal(t, []string{"snapshot", "custom_op", " INSERT "}, stream.Options.Ops)
+	require.True(t, stream.Options.Snapshot)
+}
+
 func TestStreamRejectsMalformedOptions(t *testing.T) {
 	cases := map[string]string{
 		"tables type":          `{ tables = "accounts" }`,
@@ -461,4 +473,42 @@ func TestListSourcesFailsWithoutInspector(t *testing.T) {
 		assert(rows == nil)
 		assert(err ~= nil)
 	`))
+}
+
+func TestStreamAcquisitionTypes(t *testing.T) {
+	found := map[string]bool{}
+	for _, m := range cdcStreamType.Methods {
+		if m.Name != "channel" && m.Name != "receive" {
+			continue
+		}
+		found[m.Name] = true
+		require.Len(t, m.Type.Returns, 2, m.Name)
+		require.True(t, typ.TypeEquals(m.Type.Returns[1], typ.NewOptional(typ.LuaError)))
+		ch, ok := m.Type.Returns[0].(*typ.Instantiated)
+		require.True(t, ok)
+		require.Len(t, ch.TypeArgs, 1)
+		require.True(t, typ.TypeEquals(ch.TypeArgs[0], changeType))
+	}
+	require.True(t, found["channel"] && found["receive"])
+}
+
+func TestCheckedStreamRead(t *testing.T) {
+	tc := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+	_, diagnostics, err := tc.Check(`
+local cdc = require("cdc")
+local stream, err = cdc.stream("app:changes")
+if err then return nil, err end
+local ch, subscribe_err = stream:channel()
+if subscribe_err then
+    stream:close()
+    return nil, subscribe_err
+end
+local change, ok = ch:receive()
+stream:close()
+if not ok then return nil end
+local op: string = change.op
+return op
+`, "cdc_checked_read.lua", map[string]*io.Manifest{"cdc": ModuleTypes()})
+	require.NoError(t, err)
+	require.False(t, code.HasErrors(diagnostics), "unexpected diagnostics: %v", diagnostics)
 }

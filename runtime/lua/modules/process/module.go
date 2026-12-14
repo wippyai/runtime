@@ -511,42 +511,41 @@ func setOptions(l *lua.LState) int {
 	}
 
 	options := l.CheckTable(1)
-	var unsupportedOption string
-
-	options.ForEach(func(k lua.LValue, v lua.LValue) {
-		if k.Type() != lua.LTString {
+	// Stage partial updates so validation failures leave both flags intact.
+	trapLinks, upgradable := proc.IsTrapLinks(), proc.IsUpgradable()
+	var invalid string
+	options.ForEach(func(k, v lua.LValue) {
+		if invalid != "" {
 			return
 		}
-		key := string(k.(lua.LString))
-
+		key, ok := k.(lua.LString)
+		if !ok {
+			invalid = "option keys must be strings"
+			return
+		}
 		switch key {
-		case "trap_links":
-			if v.Type() != lua.LTBool {
-				unsupportedOption = "trap_links must be a boolean"
+		case "trap_links", "upgradable":
+			flag, ok := v.(lua.LBool)
+			if !ok {
+				invalid = string(key) + " must be a boolean"
 				return
 			}
-			proc.SetTrapLinks(bool(v.(lua.LBool)))
-		case "upgradable":
-			if v.Type() != lua.LTBool {
-				unsupportedOption = "upgradable must be a boolean"
-				return
+			if key == "trap_links" {
+				trapLinks = bool(flag)
+			} else {
+				upgradable = bool(flag)
 			}
-			proc.SetUpgradable(bool(v.(lua.LBool)))
 		default:
-			if unsupportedOption == "" {
-				unsupportedOption = fmt.Sprintf("option %s is not supported", key)
-			}
+			invalid = fmt.Sprintf("option %s is not supported", key)
 		}
 	})
-
-	if unsupportedOption != "" {
-		l.Push(lua.LBool(false))
-		l.Push(newProcessError(l, lua.Invalid, unsupportedOption))
-	} else {
-		l.Push(lua.LBool(true))
-		l.Push(lua.LNil)
+	if invalid != "" {
+		return pushProcessError(l, lua.LFalse, newProcessError(l, lua.Invalid, invalid))
 	}
-
+	proc.SetTrapLinks(trapLinks)
+	proc.SetUpgradable(upgradable)
+	l.Push(lua.LTrue)
+	l.Push(lua.LNil)
 	return 2
 }
 
@@ -650,6 +649,27 @@ func unlink(l *lua.LState) int {
 	return -1
 }
 
+// registryScope defaults only omitted or nil mutation selectors to local.
+// A nil lookup selector uses composed resolution and is handled by the caller.
+func registryScope(raw lua.LValue) (topology.RegistrationMode, bool) {
+	if raw == lua.LNil {
+		return topology.Local, true
+	}
+	if raw.Type() == lua.LTNumber || raw.Type() == lua.LTInteger {
+		switch lua.LVAsNumber(raw) {
+		case lua.LNumber(topology.Local):
+			return topology.Local, true
+		case lua.LNumber(topology.Eventual):
+			return topology.Eventual, true
+		case lua.LNumber(topology.Consistent):
+			return topology.Consistent, true
+		case lua.LNumber(topology.Strong):
+			return topology.Strong, true
+		}
+	}
+	return topology.Local, false
+}
+
 func registryRegister(l *lua.LState) int {
 	reg, ok := getRegistry(l)
 	if !ok {
@@ -669,7 +689,6 @@ func registryRegister(l *lua.LState) int {
 	//   scope: process.registry.LOCAL | EVENTUAL | CONSISTENT | STRONG (default LOCAL)
 	// Foreign PID (pid != self) requires process.registry.foreign on the
 	// target PID in addition to the per-scope register capability on the name.
-	mode := topology.Local
 	p := self
 
 	if l.GetTop() >= 2 && l.Get(2) != lua.LNil {
@@ -684,14 +703,10 @@ func registryRegister(l *lua.LState) int {
 		p = parsed
 	}
 
-	if l.GetTop() >= 3 && l.Get(3) != lua.LNil {
-		num := l.Get(3)
-		if num.Type() != lua.LTNumber && num.Type() != lua.LTInteger {
-			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be a number (process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG)"))
-		}
-		mode = topology.RegistrationMode(int(lua.LVAsNumber(num)))
+	mode, valid := registryScope(l.Get(3))
+	if !valid {
+		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
 	}
-
 	// Mounting a name on a foreign PID is gated by an explicit second-axis
 	// capability — the per-scope register permission gates the NAME, this
 	// gates the TARGET PID. Default policy should deny; operators grant
@@ -719,6 +734,9 @@ func registryRegister(l *lua.LState) int {
 
 		_, err := globalReg.RegisterScope(l.Context(), name, p, global.RegistrationMode(mode))
 		if err != nil {
+			if errors.Is(err, global.ErrNameAlreadyRegistered) || errors.Is(err, global.ErrPendingConflict) {
+				return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.AlreadyExists))
+			}
 			return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.Internal))
 		}
 
@@ -748,6 +766,9 @@ func registryRegister(l *lua.LState) int {
 
 	_, err := reg.Register(name, p)
 	if err != nil {
+		if errors.Is(err, topology.ErrNameAlreadyRegistered) {
+			return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.AlreadyExists))
+		}
 		return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.Internal))
 	}
 
@@ -817,20 +838,15 @@ func registryLookup(l *lua.LState) int {
 
 	name := l.CheckString(1)
 	if l.GetTop() >= 2 && l.Get(2) != lua.LNil {
-		raw := l.Get(2)
-		if raw.Type() != lua.LTNumber && raw.Type() != lua.LTInteger {
+		mode, valid := registryScope(l.Get(2))
+		if !valid {
 			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
 		}
-		number := lua.LVAsNumber(raw)
-		if number != lua.LNumber(topology.Local) && number != lua.LNumber(topology.Eventual) &&
-			number != lua.LNumber(topology.Consistent) && number != lua.LNumber(topology.Strong) {
-			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
-		}
-		timeout, invalid := lookupTimeout(l, topology.RegistrationMode(number))
+		timeout, invalid := lookupTimeout(l, mode)
 		if invalid != "" {
 			return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, invalid))
 		}
-		p, found, err := topology.LookupScopedPID(ctx, name, topology.RegistrationMode(number))
+		p, found, err := topology.LookupScopedPID(ctx, name, mode)
 		if err != nil {
 			kind := lua.Internal
 			if errors.Is(err, topology.ErrNameRegistryUnavailable) {
@@ -942,14 +958,10 @@ func registryUnregister(l *lua.LState) int {
 	name := l.CheckString(1)
 	secAttrs := map[string]any{"pid": self.String()}
 
-	// Check for mode argument.
-	mode := topology.Local
-	if l.GetTop() >= 2 {
-		if modeVal := l.Get(2); modeVal.Type() == lua.LTNumber || modeVal.Type() == lua.LTInteger {
-			mode = topology.RegistrationMode(int(lua.LVAsNumber(modeVal)))
-		}
+	mode, valid := registryScope(l.Get(2))
+	if !valid {
+		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "scope must be process.registry.LOCAL|EVENTUAL|CONSISTENT|STRONG"))
 	}
-
 	switch mode {
 	case topology.Consistent, topology.Strong:
 		permission := "process.registry.unregister.consistent"

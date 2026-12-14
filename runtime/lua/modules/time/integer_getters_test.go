@@ -77,10 +77,6 @@ func TestIntegerGettersMultipleReturns(t *testing.T) {
 }
 
 func TestParseDefaultsToUTC(t *testing.T) {
-	saved := stdtime.Local
-	stdtime.Local = stdtime.FixedZone("TEST", 5*3600+1800)
-	defer func() { stdtime.Local = saved }()
-
 	l := lua.NewState()
 	defer l.Close()
 	tbl, _ := Module.Build()

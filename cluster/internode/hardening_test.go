@@ -136,47 +136,40 @@ func TestConnectionForUnmanagedNodeIsClosed(t *testing.T) {
 	require.True(t, conn.closed.Load(), "a connection for an unmanaged node leaked")
 }
 
-// fakeDialPeer accepts the manager's dials and plays the plain handshake as
-// the peer. hold, when set, delays the peer's half of the handshake; resume
-// controls whether the peer answers RESUME.
+// The peer reads the client's endpoint synchronously so the test controls
+// exactly when the other half of the handshake completes.
 type fakeDialPeer struct {
-	listener net.Listener
-	conns    chan net.Conn
-	hold     chan struct{}
+	listener *net.TCPListener
 	id       cluster.NodeID
 }
 
-func startFakeDialPeer(t *testing.T, id cluster.NodeID, hold chan struct{}) *fakeDialPeer {
+func startFakeDialPeer(t *testing.T, id cluster.NodeID) *fakeDialPeer {
 	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	p := &fakeDialPeer{listener: listener, conns: make(chan net.Conn, 16), hold: hold, id: id}
 	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			go func() {
-				if _, err := readPlainEndpoint(conn); err != nil {
-					return
-				}
-				if p.hold != nil {
-					<-p.hold
-				}
-				if err := writePlainEndpoint(conn, handshakeEndpoint{id: id, incarnation: testIncarnation}); err != nil {
-					return
-				}
-				p.conns <- conn
-			}()
-		}
-	}()
-	return p
+	return &fakeDialPeer{listener: listener.(*net.TCPListener), id: id}
 }
 
 func (p *fakeDialPeer) port() int { return p.listener.Addr().(*net.TCPAddr).Port }
+
+func (p *fakeDialPeer) accept(t *testing.T, within time.Duration) net.Conn {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	require.NoError(t, p.listener.SetDeadline(deadline))
+	conn, err := p.listener.Accept()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetDeadline(deadline))
+	_, err = readPlainEndpoint(conn)
+	require.NoError(t, err)
+	return conn
+}
+
+func (p *fakeDialPeer) reply(t *testing.T, conn net.Conn) {
+	t.Helper()
+	require.NoError(t, writePlainEndpoint(conn, handshakeEndpoint{id: p.id, incarnation: testIncarnation}))
+}
 
 // requireClosedByManager waits until the manager closes its end of conn.
 func requireClosedByManager(t *testing.T, conn net.Conn, within time.Duration) {
@@ -216,16 +209,23 @@ func TestDialCompletingAfterLoopEndsIsClosed(t *testing.T) {
 			require.NoError(t, m.Start(context.Background(), func(cluster.NodeID, []byte) {}, ignoreSessionEnd))
 			defer func() { require.NoError(t, m.Stop()) }()
 
-			hold := make(chan struct{})
-			peer := startFakeDialPeer(t, "z-peer", hold)
+			peer := startFakeDialPeer(t, "z-peer")
 			m.AddManagedNode("z-peer")
 			m.EnsureConnection("z-peer", "127.0.0.1", peer.port())
-			// Wait until the dial reached the held handshake, then end the
-			// loop before the handshake completes.
-			time.Sleep(20 * time.Millisecond)
+			conn := peer.accept(t, cfg.HandshakeTimeout)
+
+			m.controlLoopsMu.Lock()
+			loop := m.controlLoops["z-peer"]
+			m.controlLoopsMu.Unlock()
+			require.NotNil(t, loop)
 			m.RemoveManagedNode("z-peer", 0)
-			close(hold)
-			conn := <-peer.conns
+			// Removal cancels the loop but does not wait for it to exit.
+			require.Eventually(t, func() bool {
+				loop.sendMu.RLock()
+				defer loop.sendMu.RUnlock()
+				return loop.exited
+			}, 2*time.Second, time.Millisecond)
+			peer.reply(t, conn)
 			requireClosedByManager(t, conn, 2*time.Second)
 		}()
 	}
@@ -246,16 +246,14 @@ func TestMissingResumeTimesOutAndRedials(t *testing.T) {
 	require.NoError(t, m.Start(context.Background(), func(cluster.NodeID, []byte) {}, ignoreSessionEnd))
 	defer func() { require.NoError(t, m.Stop()) }()
 
-	peer := startFakeDialPeer(t, "z-peer", nil)
+	peer := startFakeDialPeer(t, "z-peer")
 	m.AddManagedNode("z-peer")
 	m.EnsureConnection("z-peer", "127.0.0.1", peer.port())
-	first := <-peer.conns
+	first := peer.accept(t, 3*time.Second)
+	peer.reply(t, first)
 	requireClosedByManager(t, first, 3*time.Second)
-	select {
-	case <-peer.conns:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the manager did not dial again")
-	}
+	second := peer.accept(t, 3*time.Second)
+	peer.reply(t, second)
 }
 
 // acceptFromIncarnation feeds m an inbound connection from peer claiming the

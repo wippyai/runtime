@@ -7,6 +7,7 @@ package treesitter
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	treesitter "github.com/tree-sitter/go-tree-sitter"
@@ -84,8 +85,6 @@ func (p *ParserWrapper) Close() {
 }
 
 func newParser(l *lua.LState) int {
-	parser := treesitter.NewParser()
-
 	ctx := l.Context()
 	if ctx == nil {
 		err := lua.NewLuaError(l, "no context found").
@@ -96,7 +95,7 @@ func newParser(l *lua.LState) int {
 		return 2
 	}
 
-	pushParser(l, NewParser(ctx, parser))
+	pushParser(l, NewParser(ctx, treesitter.NewParser()))
 	return 1
 }
 
@@ -296,83 +295,93 @@ func parserSetRanges(l *lua.LState) int {
 	}
 	rangesTable := l.CheckTable(2)
 
-	var ranges []treesitter.Range
-	var parseError error
-
-	rangesTable.ForEach(func(_, value lua.LValue) {
-		if parseError != nil {
-			return
-		}
-
-		if t, ok := value.(*lua.LTable); ok {
-			var r treesitter.Range
-
-			if v := t.RawGetString("start_byte"); isNumber(v) {
-				r.StartByte = toUint(v)
-			} else {
-				parseError = fmt.Errorf("start_byte must be a number")
-				return
-			}
-
-			if v := t.RawGetString("end_byte"); isNumber(v) {
-				r.EndByte = toUint(v)
-			} else {
-				parseError = fmt.Errorf("end_byte must be a number")
-				return
-			}
-
-			if v := t.RawGetString("start_row"); isNumber(v) {
-				r.StartPoint.Row = toUint(v)
-			} else {
-				parseError = fmt.Errorf("start_row must be a number")
-				return
-			}
-
-			if v := t.RawGetString("start_col"); isNumber(v) {
-				r.StartPoint.Column = toUint(v)
-			} else {
-				parseError = fmt.Errorf("start_col must be a number")
-				return
-			}
-
-			if v := t.RawGetString("end_row"); isNumber(v) {
-				r.EndPoint.Row = toUint(v)
-			} else {
-				parseError = fmt.Errorf("end_row must be a number")
-				return
-			}
-
-			if v := t.RawGetString("end_col"); isNumber(v) {
-				r.EndPoint.Column = toUint(v)
-			} else {
-				parseError = fmt.Errorf("end_col must be a number")
-				return
-			}
-
-			ranges = append(ranges, r)
-		}
-	})
-
-	if parseError != nil {
-		err := lua.NewLuaError(l, parseError.Error()).
-			WithKind(lua.Invalid).
-			WithRetryable(false)
+	invalid := func(err error) int {
 		l.Push(lua.LFalse)
-		l.Push(err)
+		l.Push(lua.NewLuaError(l, err.Error()).WithKind(lua.Invalid).WithRetryable(false))
 		return 2
 	}
-
-	if setErr := p.SetIncludedRanges(ranges); setErr != nil {
-		err := lua.WrapErrorWithLua(l, setErr, "failed to set ranges").
-			WithKind(lua.Internal).
-			WithRetryable(false)
-		l.Push(lua.LFalse)
-		l.Push(err)
-		return 2
+	// Validate the whole list before replacing the previous selection. Passing
+	// zero ranges to Tree-sitter explicitly restores whole-document parsing.
+	count := 0
+	rangesTable.ForEach(func(_, _ lua.LValue) { count++ })
+	ranges := make([]treesitter.Range, 0, count)
+	before := func(a, b treesitter.Point) bool { return a.Row < b.Row || (a.Row == b.Row && a.Column < b.Column) }
+	var previous treesitter.Range
+	for i := 1; i <= count; i++ {
+		row, ok := rangesTable.RawGetInt(i).(*lua.LTable)
+		if !ok {
+			return invalid(fmt.Errorf("range %d: expected a table in a dense array", i))
+		}
+		r, err := readIncludedRange(row)
+		if err != nil {
+			return invalid(fmt.Errorf("range %d: %w", i, err))
+		}
+		if r.EndByte < r.StartByte || r.StartByte < previous.EndByte {
+			return invalid(fmt.Errorf("range %d: byte ranges must be ordered and non-overlapping", i))
+		}
+		if before(r.EndPoint, r.StartPoint) || before(r.StartPoint, previous.EndPoint) {
+			return invalid(fmt.Errorf("range %d: points must be ordered and non-overlapping", i))
+		}
+		previous = r
+		ranges = append(ranges, r)
+	}
+	if err := p.SetIncludedRanges(ranges); err != nil {
+		return invalid(err)
 	}
 
 	l.Push(lua.LTrue)
 	return 1
+}
+
+// readIncludedRange accepts the original flat fields or the nested points
+// returned by Tree:included_ranges. Do not silently choose between both.
+func readIncludedRange(t *lua.LTable) (treesitter.Range, error) {
+	var r treesitter.Range
+	start, end := t.RawGetString("start_point"), t.RawGetString("end_point")
+	if start != lua.LNil || end != lua.LNil {
+		for _, name := range []string{"start_row", "start_col", "end_row", "end_col"} {
+			if t.RawGetString(name) != lua.LNil {
+				return r, fmt.Errorf("cannot mix flat and nested points")
+			}
+		}
+	}
+	read := func(t *lua.LTable, key string, dst *uint) error {
+		n, ok := toNumber(t.RawGetString(key))
+		if !ok || n < 0 || n > math.MaxUint32 || math.Trunc(n) != n {
+			return fmt.Errorf("%s must be an integer between 0 and 4294967295", key)
+		}
+		*dst = uint(n)
+		return nil
+	}
+	point := func(prefix string, raw lua.LValue, dst *treesitter.Point) error {
+		if raw == lua.LNil {
+			if err := read(t, prefix+"_row", &dst.Row); err != nil {
+				return err
+			}
+			return read(t, prefix+"_col", &dst.Column)
+		}
+		pt, ok := raw.(*lua.LTable)
+		if !ok {
+			return fmt.Errorf("%s_point must be a table", prefix)
+		}
+		if err := read(pt, "row", &dst.Row); err != nil {
+			return err
+		}
+		return read(pt, "column", &dst.Column)
+	}
+	if err := read(t, "start_byte", &r.StartByte); err != nil {
+		return r, err
+	}
+	if err := read(t, "end_byte", &r.EndByte); err != nil {
+		return r, err
+	}
+	if err := point("start", start, &r.StartPoint); err != nil {
+		return r, err
+	}
+	if err := point("end", end, &r.EndPoint); err != nil {
+		return r, err
+	}
+	return r, nil
 }
 
 func checkParser(l *lua.LState) *ParserWrapper {
