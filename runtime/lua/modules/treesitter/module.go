@@ -31,16 +31,6 @@ func parseDuration(l *lua.LState, idx int) (time.Duration, error) {
 	}
 }
 
-// isNumber checks if a LValue is a number (LNumber or LInteger)
-func isNumber(v lua.LValue) bool {
-	switch v.(type) {
-	case lua.LNumber, lua.LInteger:
-		return true
-	default:
-		return false
-	}
-}
-
 // toUint converts LValue to uint, handling both LNumber and LInteger
 func toUint(v lua.LValue) uint {
 	switch n := v.(type) {
