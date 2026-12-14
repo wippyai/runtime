@@ -175,7 +175,7 @@ Creates a snapshot of the registry at a specific version.
 |-----------|------|-----------|
 | No context available | errors.INTERNAL | no |
 | Registry not in context | errors.INTERNAL | no |
-| Invalid version ID (≤ 0) | errors.INVALID | no |
+| Invalid version ID (nonpositive, fractional, nonfinite or out of range) | errors.INVALID | no |
 | History not available | errors.INTERNAL | no |
 | Get versions failed | errors.INTERNAL | no |
 | Version not found | errors.NOT_FOUND | no |
@@ -706,7 +706,11 @@ Returns all available versions in the history.
 
 #### history:get_version(id: integer) → Version, error
 
-Retrieves a specific version by its ID.
+Retrieves a specific version by its ID. Both numeric lookup methods accept
+whole numbers that fit both a Lua integer and the host unsigned integer range. Pass IDs at or above
+2^53 as Lua integers to preserve their exact value. Floating-point inputs
+at or above 2^53 are rejected. Version zero is allowed here and excluded
+from the module-level `registry.snapshot_at`.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -721,7 +725,7 @@ Retrieves a specific version by its ID.
 
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
-| Invalid version ID (< 0) | errors.INVALID | no |
+| Invalid version ID (negative, fractional, nonfinite or out of range) | errors.INVALID | no |
 | Get versions failed | errors.INTERNAL | no |
 | Version not found | errors.NOT_FOUND | no |
 

@@ -17,7 +17,12 @@ func versionID(l *lua.LState) int {
 		return 0
 	}
 
-	l.Push(lua.LNumber(version.ID()))
+	id := uint64(version.ID())
+	if id >= 1<<53 && id <= 1<<63-1 {
+		l.Push(lua.LInteger(id))
+	} else {
+		l.Push(lua.LNumber(id))
+	}
 	return 1
 }
 
