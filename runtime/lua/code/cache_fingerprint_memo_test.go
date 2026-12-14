@@ -92,10 +92,13 @@ func TestFingerprintMemoConfigurationAndBounds(t *testing.T) {
 	initial := fingerprintValues(t, cm, cm.memGraph, app)
 	cm.builtinHash = "new-builtins"
 	builtins := fingerprintValues(t, cm, cm.memGraph, app)
-	require.Equal(t, initial[:2], builtins[:2])
+	require.Equal(t, initial[0], builtins[0])
+	require.NotEqual(t, initial[1], builtins[1])
 	require.NotEqual(t, initial[2], builtins[2])
 	cm.typeCfgHash = "new-config"
 	config := fingerprintValues(t, cm, cm.memGraph, app)
+	require.Equal(t, builtins[0], config[0])
+	require.NotEqual(t, builtins[1], config[1])
 	require.NotEqual(t, builtins[2], config[2])
 	cm.toolchainIdentity = "new-toolchain"
 	toolchain := fingerprintValues(t, cm, cm.memGraph, app)

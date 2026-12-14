@@ -98,9 +98,15 @@ func EffectiveMethod(kind, method string) string {
 	return method
 }
 
-// CompileFingerprint computes the compile fingerprint for a node.
+// CompileFingerprint computes a fingerprint without a type environment.
 func CompileFingerprint(toolchainIdentity, entryID, kind, sourceHash, method string, deps []cache.DepFingerprint) string {
-	self := cache.HashStrings("compile", cacheSchemaVersion, toolchainIdentity, entryID, kind, method, sourceHash)
+	return CompileFingerprintForConfig(toolchainIdentity, entryID, kind, sourceHash, method, "", "", deps)
+}
+
+// CompileFingerprintForConfig includes the inputs that determine the manifest
+// passed to CompileWithOptions. Type names affect bytecode as well as TypeInfo.
+func CompileFingerprintForConfig(toolchainIdentity, entryID, kind, sourceHash, method, typecheckHash, builtinHash string, deps []cache.DepFingerprint) string {
+	self := cache.HashStrings("compile", cacheSchemaVersion, toolchainIdentity, entryID, kind, method, sourceHash, typecheckHash, builtinHash)
 	return cache.Fingerprint(self, deps)
 }
 
