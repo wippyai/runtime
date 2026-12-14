@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,6 +89,45 @@ func TestDefaultClientFactory_buildClientOptions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, opts.Interceptors, 2)
 	})
+}
+
+func TestDefaultClientFactory_KeepAliveOptions(t *testing.T) {
+	factory := NewDefaultClientFactory(nil, newTestDataConverterProvider(), nil, nil)
+	for _, tc := range []struct {
+		name                  string
+		cfg                   api.ClientConfig
+		wantTime, wantTimeout time.Duration
+	}{
+		{name: "defaults", wantTime: 30 * time.Second, wantTimeout: 10 * time.Second},
+		{
+			name:     "overrides",
+			cfg:      api.ClientConfig{KeepAliveTime: 45 * time.Second, KeepAliveTimeout: 7 * time.Second},
+			wantTime: 45 * time.Second, wantTimeout: 7 * time.Second,
+		},
+		{
+			name: "overrides with TLS",
+			cfg: api.ClientConfig{
+				KeepAliveTime: 50 * time.Second, KeepAliveTimeout: 9 * time.Second,
+				TLS: &api.TLSConfig{Enabled: true, ServerName: "temporal.example.com"},
+			},
+			wantTime: 50 * time.Second, wantTimeout: 9 * time.Second,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.Address = "temporal.example.com:7233"
+			cfg.InitDefaults()
+			require.NoError(t, cfg.Validate())
+			opts, err := factory.buildClientOptions(zap.NewNop(), &cfg)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTime, opts.ConnectionOptions.KeepAliveTime)
+			assert.Equal(t, tc.wantTimeout, opts.ConnectionOptions.KeepAliveTimeout)
+			if cfg.TLS != nil {
+				require.NotNil(t, opts.ConnectionOptions.TLS)
+				assert.Equal(t, cfg.TLS.ServerName, opts.ConnectionOptions.TLS.ServerName)
+			}
+		})
+	}
 }
 
 func newTestDataConverterProvider() func() converter.DataConverter {

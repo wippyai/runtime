@@ -1092,3 +1092,19 @@ entries:
       - time
     imports:
       assert2: app.lib:assert
+
+  - name: startup_message_worker
+    kind: process.lua
+    source: file://startup_message_worker.lua
+    method: main
+
+  - name: startup_message_reuse
+    kind: function.lua
+    meta:
+      type: test
+      suite: process
+      description: A reused spawner delivers its startup message on each launch
+    source: file://startup_message_reuse.lua
+    method: main
+    modules:
+      - time

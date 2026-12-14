@@ -73,7 +73,7 @@ func (e *Entry) Writer() io.Writer {
 type ScannerEntry struct {
 	lastErr  error
 	scanner  *bufio.Scanner
-	lastText string
+	scanning atomic.Bool
 	done     bool
 }
 
@@ -118,7 +118,9 @@ func InsertWithSize(table *resource.Table, stream io.Closer, size int64) uint64 
 		entry.caps.Seekable = true
 	}
 
-	return uint64(table.Insert(TypeStream, entry))
+	// A delayed read or close must never target the next occupant of the
+	// same slot. Stream IDs retain the complete 64-bit handle.
+	return uint64(table.InsertVersioned(TypeStream, entry))
 }
 
 // Get retrieves a stream entry by handle.
@@ -260,13 +262,13 @@ func Stat(table *resource.Table, id uint64) (size int64, position int64, caps Ca
 
 // Close closes stream with given ID.
 func Close(table *resource.Table, id uint64) error {
-	val, ok := table.Remove(resource.Handle(id))
+	val, ok := resource.NewTypedTable[*Entry](table, TypeStream).Remove(resource.Handle(id))
 	if !ok {
 		return streamapi.ErrNotFound
 	}
 	// Remove calls Drop synchronously. The handle stays retired even if
 	// finalizing the underlying writer failed.
-	return val.(*Entry).closeErr
+	return val.closeErr
 }
 
 // CreateScanner creates a scanner from a stream.
@@ -298,7 +300,13 @@ func CreateScanner(table *resource.Table, streamID uint64, splitType int) (uint6
 		scanner: scanner,
 	}
 
-	return uint64(table.Insert(TypeScanner, scanEntry)), nil
+	// A reset may retire the source after Get. Validate its generation again
+	// under the lock that publishes the scanner.
+	id := table.InsertVersioned(TypeScanner, scanEntry, resource.Handle(streamID))
+	if id == 0 {
+		return 0, streamapi.ErrScannerNotFound
+	}
+	return uint64(id), nil
 }
 
 // GetScanner retrieves a scanner entry by handle.
@@ -310,12 +318,21 @@ func GetScanner(table *resource.Table, id uint64) (*ScannerEntry, error) {
 	return val.(*ScannerEntry), nil
 }
 
-// ScanNext advances the scanner and returns the result.
+var errScanInProgress = errors.New("scan already in progress")
+
+// ScanNext advances the scanner and returns the result. Only one scan may be
+// in flight per scanner. Waiting for a blocked scan here could occupy every
+// dispatcher worker and prevent the stream close that wakes the reader.
 func ScanNext(table *resource.Table, scannerID uint64) (streamapi.ScanResult, error) {
 	entry, err := GetScanner(table, scannerID)
 	if err != nil {
 		return streamapi.ScanResult{}, err
 	}
+
+	if !entry.scanning.CompareAndSwap(false, true) {
+		return streamapi.ScanResult{}, errScanInProgress
+	}
+	defer entry.scanning.Store(false)
 
 	if entry.done {
 		return streamapi.ScanResult{
@@ -326,10 +343,9 @@ func ScanNext(table *resource.Table, scannerID uint64) (streamapi.ScanResult, er
 	}
 
 	if entry.scanner.Scan() {
-		entry.lastText = entry.scanner.Text()
 		return streamapi.ScanResult{
 			HasToken: true,
-			Text:     entry.lastText,
+			Text:     entry.scanner.Text(),
 			Error:    "",
 		}, nil
 	}
@@ -372,7 +388,7 @@ type Dispatcher struct {
 }
 
 type job struct {
-	ctx      context.Context
+	table    *resource.Table
 	cmd      dispatcher.Command
 	receiver dispatcher.ResultReceiver
 	tag      uint64
@@ -421,7 +437,8 @@ func (d *Dispatcher) worker() {
 }
 
 func (d *Dispatcher) submit(ctx context.Context, cmd dispatcher.Command, tag uint64, receiver dispatcher.ResultReceiver) {
-	j := job{ctx: ctx, cmd: cmd, tag: tag, receiver: receiver}
+	// Resolve ownership while the submitting frame is still active.
+	j := job{table: resource.GetTable(ctx), cmd: cmd, tag: tag, receiver: receiver}
 	if d.jobs == nil {
 		d.execute(j)
 		return
@@ -436,7 +453,7 @@ func (d *Dispatcher) submit(ctx context.Context, cmd dispatcher.Command, tag uin
 }
 
 func (d *Dispatcher) execute(j job) {
-	table := resource.GetTable(j.ctx)
+	table := j.table
 	if table == nil {
 		j.receiver.CompleteYield(j.tag, nil, streamapi.ErrNoTable)
 		return
