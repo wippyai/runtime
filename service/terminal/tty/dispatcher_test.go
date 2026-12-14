@@ -8,7 +8,9 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	ctxapi "github.com/wippyai/runtime/api/context"
@@ -16,7 +18,9 @@ import (
 	"github.com/wippyai/runtime/api/runtime/resource"
 	"github.com/wippyai/runtime/api/service/terminal"
 	ttyapi "github.com/wippyai/runtime/api/tty"
+	"github.com/wippyai/runtime/runtime/wasm/host/wippy/hosts/stdio"
 	systemtty "github.com/wippyai/runtime/system/tty"
+	"github.com/wippyai/wasm-runtime/wasi/preview2"
 )
 
 type testReceiver struct {
@@ -456,5 +460,94 @@ func TestDispatcherRawEnableDisable(t *testing.T) {
 	}
 	if raw.disableCalls != 1 {
 		t.Fatalf("expected disable to be called once, got %d", raw.disableCalls)
+	}
+}
+
+func TestDispatcherReadLineKeepsFollowingInput(t *testing.T) {
+	d := NewDispatcher()
+	ctx := withTerminalContext("first\r\n\nnext\nend")
+	for _, want := range []string{"first", "", "next"} {
+		r := &testReceiver{}
+		if err := d.handle(ctx, ttyapi.ReadLineCmd{}, 1, r); err != nil || r.err != nil || r.data != want {
+			t.Fatalf("line %q: got %#v, %v, %v", want, r.data, err, r.err)
+		}
+	}
+	r := &testReceiver{}
+	if err := d.handle(ctx, ttyapi.ReadCmd{Size: 3}, 1, r); err != nil || r.err != nil || string(r.data.([]byte)) != "end" {
+		t.Fatalf("tail: got %#v, %v, %v", r.data, err, r.err)
+	}
+}
+
+type terminalFinalRead struct{ err error }
+
+func (r terminalFinalRead) Read(p []byte) (int, error) { return copy(p, "tail"), r.err }
+
+func TestDispatcherReadBytesBeforeEOF(t *testing.T) {
+	d := NewDispatcher()
+	ctx := withTerminalContext("")
+	terminal.GetTerminalContext(ctx).Stdin = iotest.DataErrReader(bytes.NewBufferString("tail"))
+	r := &testReceiver{}
+	d.handle(ctx, ttyapi.ReadCmd{Size: 4}, 1, r)
+	if r.err != nil || !bytes.Equal(r.data.([]byte), []byte("tail")) {
+		t.Fatalf("got %#v, %v", r.data, r.err)
+	}
+	d.handle(ctx, ttyapi.ReadLineCmd{}, 2, r)
+	if !errors.Is(r.err, io.EOF) {
+		t.Fatalf("expected deferred EOF, got %v", r.err)
+	}
+}
+
+func TestDispatcherReadLinePartialFailure(t *testing.T) {
+	d := NewDispatcher()
+	ctx := withTerminalContext("")
+	terminal.GetTerminalContext(ctx).Stdin = terminalFinalRead{io.ErrClosedPipe}
+	r := &testReceiver{}
+	d.handle(ctx, ttyapi.ReadLineCmd{}, 1, r)
+	if !errors.Is(r.err, io.ErrClosedPipe) || r.data != nil {
+		t.Fatalf("got %#v, %v", r.data, r.err)
+	}
+}
+
+func TestReadLineReaderOnly(t *testing.T) {
+	input := bytes.NewBufferString("first\ntail")
+	line, err := readTerminalLine(struct{ io.Reader }{input})
+	if err != nil || line != "first\n" || input.String() != "tail" {
+		t.Fatalf("got %q, remaining %q, %v", line, input.String(), err)
+	}
+}
+
+func TestReadLineLeavesInputForWASI(t *testing.T) {
+	ctx := withTerminalContext("first\nsecond")
+	receiver := &testReceiver{}
+	if err := NewDispatcher().handle(ctx, ttyapi.ReadLineCmd{}, 1, receiver); err != nil || receiver.err != nil || receiver.data != "first" {
+		t.Fatalf("first line = %#v, %v, %v", receiver.data, receiver.err, err)
+	}
+	resources := preview2.NewResourceTable()
+	handle := stdio.NewHost(resources).GetStdin(ctx)
+	stream, ok := resources.Get(handle)
+	if !ok {
+		t.Fatal("missing WASI stdin")
+	}
+	tail, err := stream.(interface{ Read(uint64) ([]byte, error) }).Read(6)
+	if err != nil || string(tail) != "second" {
+		t.Fatalf("WASI stdin after readline = %q, %v", tail, err)
+	}
+}
+
+func TestReadLineUsesReplacementStdin(t *testing.T) {
+	ctx := withTerminalContext("first\nold tail")
+	port := terminal.GetTerminalContext(ctx)
+	d := NewDispatcher()
+	r := &testReceiver{}
+	if err := d.handle(ctx, ttyapi.ReadLineCmd{}, 1, r); err != nil || r.err != nil || r.data != "first" {
+		t.Fatalf("first line = %#v, %v, %v", r.data, r.err, err)
+	}
+	replacement := bytes.NewBufferString("new input\n")
+	port.Stdin = replacement
+	if err := d.handle(ctx, ttyapi.ReadLineCmd{}, 2, r); err != nil || r.err != nil || r.data != "new input" {
+		t.Fatalf("replacement line = %#v, %v, %v", r.data, r.err, err)
+	}
+	if port.Reader() != replacement {
+		t.Fatal("Reader did not return the supplied stdin")
 	}
 }

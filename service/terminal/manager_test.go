@@ -5,6 +5,8 @@ package terminal
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,6 +152,94 @@ func TestManager_Add_DecodeError(t *testing.T) {
 	require.ErrorAs(t, err, &termErr)
 	assert.Contains(t, termErr.Error(), "failed to decode terminal config")
 	assert.Contains(t, termErr.Details().GetString("cause", ""), assert.AnError.Error())
+}
+
+func TestRedirectedInputSurvivesHostUpdate(t *testing.T) {
+	input, output, err := os.Pipe()
+	require.NoError(t, err)
+	previous := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() {
+		os.Stdin = previous
+		_ = input.Close()
+	})
+	_, err = io.WriteString(output, "first\nsecond\nlast")
+	require.NoError(t, err)
+	require.NoError(t, output.Close())
+
+	manager := NewManager(&mockBus{}, &mockTranscoder{}, &mockCommandRegistry{}, &mockFactory{}, zap.NewNop())
+	entry := registry.Entry{ID: registry.NewID("test", "cli"), Kind: terminal.Host, Data: payload.New(nil)}
+	require.NoError(t, manager.Add(t.Context(), entry))
+	first := manager.hosts[entry.ID].stdin.(interface{ ReadString(byte) (string, error) })
+	line, err := first.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "first\n", line)
+	other := entry
+	other.ID = registry.NewID("test", "another-cli")
+	require.NoError(t, manager.Add(t.Context(), other))
+	second := manager.hosts[other.ID].stdin.(interface{ ReadString(byte) (string, error) })
+	line, err = second.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "second\n", line)
+	require.NoError(t, manager.Update(t.Context(), entry))
+	rest, err := io.ReadAll(manager.hosts[entry.ID].stdin)
+	require.NoError(t, err)
+	require.Equal(t, "last", string(rest))
+
+	replacement, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = replacement.Close() })
+	_, err = io.WriteString(writer, "replacement")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	os.Stdin = replacement
+	require.NoError(t, manager.Update(t.Context(), entry))
+	rest, err = io.ReadAll(manager.hosts[entry.ID].stdin)
+	require.NoError(t, err)
+	require.Equal(t, "replacement", string(rest))
+}
+
+func TestReattachRedirectedInput(t *testing.T) {
+	for _, mode := range []string{"add", "update"} {
+		t.Run(mode, func(t *testing.T) {
+			previous := os.Stdin
+			t.Cleanup(func() { os.Stdin = previous })
+			input := func(data string) *os.File {
+				r, w, err := os.Pipe()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = r.Close() })
+				_, err = io.WriteString(w, data)
+				require.NoError(t, w.Close())
+				require.NoError(t, err)
+				return r
+			}
+			a, b := input("one\ntwo\n"), input("three\n")
+			manager := NewManager(&mockBus{}, &mockTranscoder{}, &mockCommandRegistry{}, &mockFactory{}, zap.NewNop())
+			first := registry.Entry{ID: registry.NewID("test", "first"), Kind: terminal.Host, Data: payload.New(nil)}
+			other := first
+			other.ID = registry.NewID("test", "other")
+			os.Stdin = a
+			require.NoError(t, manager.Add(t.Context(), first))
+			line, err := manager.hosts[first.ID].stdin.(*streamInput).ReadString('\n')
+			require.NoError(t, err)
+			require.Equal(t, "one\n", line)
+			os.Stdin = b
+			require.NoError(t, manager.Add(t.Context(), other))
+			os.Stdin = a
+			if mode == "update" {
+				require.NoError(t, manager.Update(t.Context(), first))
+			} else {
+				first.ID = registry.NewID("test", "third")
+				require.NoError(t, manager.Add(t.Context(), first))
+			}
+			rest, err := io.ReadAll(manager.hosts[first.ID].stdin)
+			require.NoError(t, err)
+			require.Equal(t, "two\n", string(rest))
+			rest, err = io.ReadAll(manager.hosts[other.ID].stdin)
+			require.NoError(t, err)
+			require.Equal(t, "three\n", string(rest))
+		})
+	}
 }
 
 func TestManager_Delete(t *testing.T) {
