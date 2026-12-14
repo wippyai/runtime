@@ -10,6 +10,7 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	workflowapi "github.com/wippyai/runtime/api/runtime/workflow"
+	"github.com/wippyai/runtime/internal/workflowversion"
 	"github.com/wippyai/runtime/runtime/lua/engine"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 	payloadmod "github.com/wippyai/runtime/runtime/lua/modules/payload"
@@ -259,7 +260,9 @@ func futureError(l *lua.LState) int {
 
 	if ok, err := f.Error(); ok {
 		luaErr := lua.WrapErrorWithLua(l, err, "async call failed")
-		if luaErr.Kind() == lua.Unknown {
+		if workflowversion.Legacy(l.Context(), "future-error") {
+			luaErr = luaErr.WithKind(lua.Internal).WithRetryable(false)
+		} else if luaErr.Kind() == lua.Unknown {
 			luaErr = luaErr.WithKind(lua.Internal)
 			if luaErr.Retryable() == lua.TernaryUnknown {
 				luaErr = luaErr.WithRetryable(false)
