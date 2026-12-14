@@ -67,7 +67,8 @@ func (b *sqliteBackend) Snapshot(ctx context.Context, opts sqlapi.SnapshotOption
 		_ = conn.Close()
 		return nil, fmt.Errorf("establish sqlite snapshot view: %w", err)
 	}
-	if err := validateSnapshotTablesTx(ctx, tx, opts.Tables); err != nil {
+	opts.Tables, err = validateSnapshotTablesTx(ctx, tx, opts.Tables)
+	if err != nil {
 		_ = tx.Rollback()
 		_ = conn.Close()
 		return nil, err
@@ -173,29 +174,44 @@ func snapshotTables(ctx context.Context, tx *sql.Tx, requested []string) ([]snap
 	return tables, nil
 }
 
-func validateSnapshotTablesTx(ctx context.Context, tx *sql.Tx, requested []string) error {
+func validateSnapshotTablesTx(ctx context.Context, tx *sql.Tx, requested []string) ([]string, error) {
 	tables, err := snapshotTables(ctx, tx, requested)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, table := range tables {
+	// Resolve caller spelling once against the fenced schema. Carry the
+	// stored name into both the snapshot scan and the exact live filter.
+	// An omitted selector must stay unrestricted after the handoff.
+	var resolved []string
+	for i, table := range tables {
 		if strings.EqualFold(table.schema, "temp") {
-			return errors.New("sqlite snapshot does not support TEMP tables")
+			return nil, errors.New("sqlite snapshot does not support TEMP tables")
 		}
 		var definition sql.NullString
-		query := sqliteMasterQuery(table.schema)
-		if err := tx.QueryRowContext(ctx, query, table.name).Scan(&definition); err != nil {
-			return fmt.Errorf("inspect sqlite snapshot table %s.%s: %w", table.schema, table.name, err)
+		var actual string
+		query := "SELECT name, sql FROM " + quoteIdentifier(table.schema) + ".sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE"
+		if err := tx.QueryRowContext(ctx, query, table.name).Scan(&actual, &definition); err != nil {
+			return nil, fmt.Errorf("inspect sqlite snapshot table %s.%s: %w", table.schema, table.name, err)
+		}
+		if len(requested) > 0 {
+			if strings.Contains(requested[i], ".") {
+				schema := table.schema
+				if strings.EqualFold(schema, "main") {
+					schema = "main"
+				}
+				actual = schema + "." + actual
+			}
+			resolved = append(resolved, actual)
 		}
 		upper := strings.ToUpper(definition.String)
 		if strings.Contains(upper, "WITHOUT ROWID") {
-			return fmt.Errorf("sqlite snapshot does not support WITHOUT ROWID table %s.%s", table.schema, table.name)
+			return nil, fmt.Errorf("sqlite snapshot does not support WITHOUT ROWID table %s.%s", table.schema, table.name)
 		}
 		if strings.HasPrefix(strings.TrimSpace(upper), "CREATE VIRTUAL TABLE") {
-			return fmt.Errorf("sqlite snapshot does not support virtual table %s.%s", table.schema, table.name)
+			return nil, fmt.Errorf("sqlite snapshot does not support virtual table %s.%s", table.schema, table.name)
 		}
 	}
-	return nil
+	return resolved, nil
 }
 
 func scanSnapshotTable(ctx context.Context, tx *sql.Tx, stream *mutationStream, schema, table string, batchSize int) error {

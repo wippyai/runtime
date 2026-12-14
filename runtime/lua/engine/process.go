@@ -6,6 +6,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -628,6 +629,20 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 		fc.Seal()
 	}
 
+	// Decode all arguments before running a module initializer or scheduling
+	// a task. A failed conversion must not invoke the handler with nil.
+	var args []lua.LValue
+	if len(input) != 0 {
+		args = make([]lua.LValue, len(input))
+		for i, pl := range input {
+			v, err := decodeLuaValue(ctx, pl)
+			if err != nil {
+				return fmt.Errorf("decode Lua argument %d: %w", i+1, err)
+			}
+			args[i] = v
+		}
+	}
+
 	// Determine which function to execute
 	var fn *lua.LFunction
 
@@ -664,15 +679,7 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 
 	// Create main task
 	p.mainTask = p.createTask(fn)
-
-	// Convert input payloads to Lua values as arguments
-	if len(input) > 0 {
-		args := make([]lua.LValue, 0, len(input))
-		for _, pl := range input {
-			args = append(args, transcodeToLua(ctx, pl))
-		}
-		p.mainTask.Resumed = args
-	}
+	p.mainTask.Resumed = args
 
 	return nil
 }
@@ -2262,31 +2269,38 @@ func (p *Process) clearExecution() {
 	// Note: p.ctx is cleared by Reset(), not here
 }
 
-// transcodeToLua converts a payload to Lua value using context transcoder.
+// transcodeToLua retains the nil fallback of the message and event APIs.
 func transcodeToLua(ctx context.Context, pl payload.Payload) lua.LValue {
-	if pl == nil {
+	v, err := decodeLuaValue(ctx, pl)
+	if err != nil {
 		return lua.LNil
 	}
+	return v
+}
 
-	// Already a Lua value
-	if pl.Format() == payload.Lua {
-		if lv, ok := pl.Data().(lua.LValue); ok {
-			return lv
-		}
+func decodeLuaValue(ctx context.Context, pl payload.Payload) (lua.LValue, error) {
+	if pl == nil {
+		return lua.LNil, nil
 	}
-
-	// Try transcoding via context transcoder
-	dtt := payload.GetTranscoder(ctx)
-	if dtt != nil {
-		transcoded, err := dtt.Transcode(pl, payload.Lua)
-		if err == nil {
-			if lv, ok := transcoded.Data().(lua.LValue); ok {
-				return lv
-			}
+	if pl.Format() != payload.Lua {
+		tc := payload.GetTranscoder(ctx)
+		if tc == nil {
+			return nil, runtimelua.NewRuntimeError("payload transcoder unavailable")
 		}
+		converted, err := tc.Transcode(pl, payload.Lua)
+		if err != nil {
+			return nil, err
+		}
+		if converted == nil || converted.Format() != payload.Lua {
+			return nil, runtimelua.NewInvalidFormatError("expected a Lua payload")
+		}
+		pl = converted
 	}
-
-	return lua.LNil
+	v, ok := pl.Data().(lua.LValue)
+	if !ok {
+		return nil, runtimelua.NewInvalidTypeError("expected a Lua value")
+	}
+	return v, nil
 }
 
 // extractReturnError checks if a Lua value represents an error in the

@@ -87,3 +87,15 @@ entries:
       - stream
     imports:
       assert2: app.lib:assert
+
+  - name: batch
+    kind: function.lua
+    meta:
+      type: test
+      suite: httpclient
+      description: Preserve batch response positions when a request fails
+    source: file://batch.lua
+    method: main
+    modules:
+      - http_client
+      - json

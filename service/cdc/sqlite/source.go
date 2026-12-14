@@ -22,6 +22,7 @@ import (
 	config "github.com/wippyai/runtime/api/service/cdc"
 	sqlapi "github.com/wippyai/runtime/api/service/sql"
 	"github.com/wippyai/runtime/api/supervisor"
+	"github.com/wippyai/runtime/service/cdc/internal/sqlstream"
 	sqlservice "github.com/wippyai/runtime/service/sql"
 )
 
@@ -678,7 +679,7 @@ func (s *Source) Subscribe(ctx context.Context, opts config.StreamOptions) (conf
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := opts.Validate(); err != nil {
+	if err := sqlstream.Validate(opts); err != nil {
 		return nil, err
 	}
 	if opts.After != "" {
@@ -779,6 +780,9 @@ func (s *Source) runSnapshot(ctx context.Context, stream sqlapi.SnapshotStream, 
 	defer func() { _ = stream.Close() }()
 
 	watermark := stream.Watermark()
+	// Every snapshot batch shares the watermark as its transaction. Keep a
+	// position across batch and table boundaries, including filtered rows.
+	var snapshotPosition uint64
 	for {
 		select {
 		case <-ctx.Done():
@@ -798,17 +802,18 @@ func (s *Source) runSnapshot(ctx context.Context, stream sqlapi.SnapshotStream, 
 					sub.closeWithError(err)
 					return
 				}
-				change.Cursor = snapshotCursor(watermark, batch.Transaction, i)
+				position := uint64(i)
 				if batch.Snapshot {
+					position = snapshotPosition
+					snapshotPosition++
 					change.Op = "snapshot"
-				}
-				if batch.Snapshot {
 					if !sub.matchesSnapshot(change) {
 						continue
 					}
 				} else if !sub.matches(change) {
 					continue
 				}
+				change.Cursor = snapshotCursor(watermark, batch.Transaction, position)
 				sub.send(change, config.EstimateChangeBytes(change))
 				if sub.isClosed() {
 					return
@@ -818,7 +823,7 @@ func (s *Source) runSnapshot(ctx context.Context, stream sqlapi.SnapshotStream, 
 	}
 }
 
-func snapshotCursor(watermark, transaction string, index int) string {
+func snapshotCursor(watermark, transaction string, index uint64) string {
 	parts := make([]string, 0, 3)
 	if watermark != "" {
 		parts = append(parts, watermark)
@@ -826,45 +831,49 @@ func snapshotCursor(watermark, transaction string, index int) string {
 	if transaction != "" {
 		parts = append(parts, transaction)
 	}
-	parts = append(parts, strconv.Itoa(index))
+	parts = append(parts, strconv.FormatUint(index, 10))
 	return strings.Join(parts, "/")
 }
 
+// A bare snapshot selector resolves to main in the SQLite observer. Keep
+// the configured name when narrowing a source and scan each table once.
 func intersectTables(source, requested []string) ([]string, bool) {
-	if len(source) == 0 {
-		return append([]string(nil), requested...), false
+	if len(source) == 0 && len(requested) == 0 {
+		return nil, false
+	}
+	allowed := make(map[string]string, len(source))
+	for _, name := range source {
+		allowed[snapshotKey(name)] = name
 	}
 	if len(requested) == 0 {
-		return append([]string(nil), source...), false
+		requested = source
 	}
+	seen := make(map[string]struct{}, len(requested))
 	matched := make([]string, 0, len(requested))
-	for _, want := range requested {
-		for _, allowed := range source {
-			if tableNamesEqual(want, allowed) {
-				matched = append(matched, want)
-				break
-			}
+	for _, name := range requested {
+		key := snapshotKey(name)
+		if _, ok := seen[key]; ok {
+			continue
 		}
+		if len(allowed) > 0 {
+			configured, ok := allowed[key]
+			if !ok {
+				continue
+			}
+			name = configured
+		}
+		seen[key] = struct{}{}
+		matched = append(matched, strings.TrimSpace(name))
 	}
 	return matched, len(matched) == 0
 }
 
-func tableNamesEqual(left, right string) bool {
-	left = strings.ToLower(strings.TrimSpace(left))
-	right = strings.ToLower(strings.TrimSpace(right))
-	if left == right {
-		return true
+func snapshotKey(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if !strings.Contains(name, ".") {
+		return "main." + name
 	}
-	left = tableNameOnly(left)
-	right = tableNameOnly(right)
-	return left != "" && left == right
-}
-
-func tableNameOnly(value string) string {
-	if index := strings.LastIndexByte(value, '.'); index >= 0 {
-		return value[index+1:]
-	}
-	return value
+	return name
 }
 
 var _ config.Source = (*Source)(nil)

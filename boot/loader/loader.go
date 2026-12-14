@@ -93,14 +93,14 @@ func (l *Loader) LoadFile(ctx context.Context, fs iofs.FS, filePath string) ([]r
 // processFile processes a single file and returns registry entries
 func (l *Loader) processFile(ctx context.Context, fSys iofs.FS, p *FilePayload) ([]registry.Entry, error) {
 	processor := NewEntryProcessor(l.dtt)
-	candidate, err := processor.isEntryFileCandidate(p)
+	candidate, err := processor.entryFileCandidate(p)
 	if err != nil {
 		if !isStrictManifestSource(p.Source()) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	if !candidate {
+	if candidate == nil {
 		return nil, nil
 	}
 
@@ -115,7 +115,7 @@ func (l *Loader) processFile(ctx context.Context, fSys iofs.FS, p *FilePayload) 
 	}
 
 	// Extract entries
-	newEntries, err := processor.ExtractDependenciesToEntries(ctx, interpolated)
+	newEntries, err := processor.extractEntries(ctx, interpolated, p)
 	if err != nil {
 		return nil, NewExtractEntriesError(err)
 	}

@@ -165,6 +165,10 @@ func fileRead(l *lua.LState) int {
 
 	buf := make([]byte, size)
 	n, err := f.Read(buf)
+	// A reader may deliver the last bytes together with EOF.
+	if n > 0 && errors.Is(err, io.EOF) {
+		err = nil
+	}
 
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -194,7 +198,10 @@ func fileWrite(l *lua.LState) int {
 		return 2
 	}
 
-	_, err := f.Write([]byte(data))
+	n, err := f.Write([]byte(data))
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
 		l.Push(lua.LFalse)
 		l.Push(wrapFilesystemError(l, err, "write failed", lua.Internal))

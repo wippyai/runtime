@@ -1187,3 +1187,88 @@ func TestResolve_IncompatibleRangesReportAvailability(t *testing.T) {
 	assert.Contains(t, result.Errors[0].Message, "no available version of wippy/dataflow")
 	assert.NotContains(t, result.Errors[0].Message, "conflicting version constraints")
 }
+
+func TestResolve_OmittedVersionAlongsideExplicitConstraints(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		locked string
+		want   string
+	}{
+		{"fresh", "", "0.3.18"},
+		{"satisfying lock", "0.3.15", "0.3.15"},
+		{"outdated lock", "0.3.12", "0.3.18"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newFakeProvider()
+			for _, v := range []string{"0.3.12", "0.3.15", "0.3.18"} {
+				p.addModule("wippy", "bootloader", v)
+			}
+			p.addModule("wippy", "migration", "1.0.0", ManifestDep{Org: "wippy", Name: "bootloader", Constraint: ">=v0.3.0"})
+			roots := []DependencySpec{
+				{Org: "wippy", Name: "bootloader"},
+				{Org: "wippy", Name: "bootloader", Constraint: ">=0.3.12"},
+				{Org: "wippy", Name: "bootloader", Constraint: ">=0.3.14"},
+				{Org: "wippy", Name: "migration", Constraint: "1.0.0"},
+			}
+			result, err := Resolve(context.Background(), p, roots, &ResolveOptions{LockedVersions: map[string]string{"wippy/bootloader": tt.locked}})
+			require.NoError(t, err)
+			require.Empty(t, result.Errors)
+			require.Len(t, result.Modules, 2)
+			for _, m := range result.Modules {
+				if m.Name == "bootloader" {
+					require.Equal(t, tt.want, m.Version)
+				}
+			}
+			if tt.locked == tt.want {
+				require.Zero(t, p.listAllVersion["wippy/bootloader"])
+			}
+		})
+	}
+}
+
+func TestResolve_OmittedVersionKeepsDirectManifestLookup(t *testing.T) {
+	for _, selector := range []string{"", "@latest", "1.0.0"} {
+		p := newFakeProvider()
+		p.addModule("acme", "lib", "1.0.0")
+		p.manifests["acme/lib@"+selector] = p.manifests["acme/lib@1.0.0"]
+		result, err := Resolve(context.Background(), p, []DependencySpec{
+			{Org: "acme", Name: "lib", Constraint: selector},
+			{Org: "acme", Name: "lib"},
+		}, nil)
+		require.NoError(t, err)
+		require.Empty(t, result.Errors, selector)
+		require.Len(t, result.Modules, 1)
+		require.Equal(t, "1.0.0", result.Modules[0].Version)
+		require.Zero(t, p.listAllVersion["acme/lib"])
+	}
+}
+
+func TestResolve_OmittedVersionSurvivesConflictAndRetraction(t *testing.T) {
+	p := newFakeProvider()
+	p.addModule("acme", "lib", "1.0.0")
+	p.addModule("acme", "lib", "2.0.0")
+	p.manifests["acme/lib@"] = p.manifests["acme/lib@2.0.0"]
+	r := newResolver(p, defaultMaxDepth, defaultMaxModules, nil, nil)
+	const key = "acme/lib"
+	r.addConstraint(key, rootSource(0), "")
+	r.addConstraint(key, rootSource(1), "1.0.0")
+	r.addConstraint(key, rootSource(2), "2.0.0")
+	ctx := context.Background()
+	require.NoError(t, r.run(ctx))
+	require.Len(t, r.collectErrors(), 1)
+	require.Empty(t, r.collectModules())
+
+	r.retract(rootSource(2))
+	require.NoError(t, r.run(ctx))
+	require.Empty(t, r.collectErrors())
+	require.Equal(t, "1.0.0", r.modules[key].Version)
+
+	r.retract(rootSource(1))
+	require.NoError(t, r.run(ctx))
+	require.Empty(t, r.collectErrors())
+	require.Equal(t, "2.0.0", r.modules[key].Version)
+
+	r.retract(rootSource(0))
+	require.NoError(t, r.run(ctx))
+	require.Empty(t, r.collectModules())
+}

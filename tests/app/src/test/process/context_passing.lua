@@ -11,7 +11,7 @@ local function main()
 
 	local spawner = process.with_context({
 		request_id = "req-123",
-		user_id = 42,
+		user_id = 9007199254740993,
 		is_admin = true
 	})
 	assert.not_nil(spawner, "with_context returns spawner")
@@ -35,7 +35,8 @@ local function main()
 	local event = result.value
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event")
 	assert.eq(event.from, child_pid, "event from child")
-	assert.is_nil(event.error, "worker exited without error (context was correct)")
+	assert.is_nil(event.result.error, "worker exited without error (context was correct)")
+	assert.eq(event.result.value, true, "worker verified its context")
 
 	-- Test chaining with_context calls
 	local spawner2 = process.with_context({ key1 = "value1" })
@@ -57,7 +58,9 @@ local function main()
 
 	event = result.value
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event for chained")
-	assert.is_nil(event.error, "chained worker exited without error (context was correct)")
+	assert.is_nil(event.result.error, "chained worker exited without error (context was correct)")
+
+	assert.eq(event.result.value, true, "worker verified its chained context")
 
 	return true
 end
