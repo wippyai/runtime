@@ -384,6 +384,11 @@ func (r *resolver) liveConstraints(key string) []string {
 		}
 	}
 	sort.Strings(out)
+	// An omitted version keeps the module reachable but imposes no bound.
+	// Keep it only when it is the sole selector, for the Hub default lookup.
+	if len(out) > 1 && out[0] == "" {
+		return out[1:]
+	}
 	return out
 }
 

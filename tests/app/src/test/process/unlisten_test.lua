@@ -6,29 +6,29 @@ local time = require("time")
 
 local function main()
 	local events_ch = process.events()
+	local ready = process.listen("ready")
 
 	-- Spawn worker that unlistens and verifies no more messages
-	local worker_pid, err = process.spawn_monitored("app.test.process:unlisten_worker", "app:processes")
+	local worker_pid, err = process.spawn_monitored("app.test.process:unlisten_worker", "app:processes", process.pid())
 	assert.is_nil(err, "spawn worker no error")
 	assert.not_nil(worker_pid, "got worker pid")
 
-	-- Give worker time to subscribe
-	time.sleep("10ms")
+	local function await_phase(expected)
+		local result = channel.select { ready:case_receive(), time.after("5s"):case_receive() }
+		assert.eq(result.channel, ready, "worker reached " .. expected)
+		assert.eq(result.value, expected, "worker phase")
+	end
+	await_phase("subscribed")
 
 	-- Send first message - should be received
 	local _, send_err = process.send(worker_pid, "test_topic", "msg1")
 	assert.is_nil(send_err, "send msg1 no error")
 
-	-- Wait for worker to process and unlisten
-	time.sleep("50ms")
+	await_phase("unsubscribed")
 
-	-- Send second message - should NOT be received after unlisten
+	-- With the listener retired, the second message goes to the inbox.
 	_, send_err = process.send(worker_pid, "test_topic", "msg2")
 	assert.is_nil(send_err, "send msg2 no error")
-
-	-- Signal worker to finish via inbox
-	_, send_err = process.send(worker_pid, "inbox", "done")
-	assert.is_nil(send_err, "send done no error")
 
 	-- Wait for EXIT
 	local timeout = time.after("5s")
@@ -44,11 +44,12 @@ local function main()
 	local event = result.value
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event")
 
-	-- Check worker didn't fail
-	if event.error then
-		return false, "worker failed: " .. tostring(event.error)
+	assert.eq(event.from, worker_pid, "exit from worker")
+	if event.result.error then
+		return false, "worker failed: " .. tostring(event.result.error)
 	end
 
+	assert.eq(event.result.value, "msg2", "second message reached the inbox")
 	return true
 end
 
