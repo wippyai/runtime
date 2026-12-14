@@ -4,6 +4,7 @@ package sqs
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -93,4 +94,24 @@ func TestPublishRespectsSQSByteLimit(t *testing.T) {
 	m.Headers.Set("text", strings.Repeat("é", 256<<10))
 	require.NoError(t, d.Publish(ctx, q, m, m))
 	require.Equal(t, []int{1, 1}, batchLengths)
+
+	// The control field is sent separately. Ten user attributes still fit.
+	batchLengths = nil
+	last = queueapi.NewMessage(payload.NewPayload([]byte{42}, payload.MsgPack))
+	delete(last.Headers, queueapi.HeaderTimestamp)
+	last.Headers.Set(publishDelaySeconds, 10)
+	for i := range 10 {
+		last.Headers.Set("field"+strconv.Itoa(i), "value")
+	}
+	require.NoError(t, d.Publish(ctx, q, last))
+	require.Equal(t, []int{1}, batchLengths)
+
+	// Reject a bad final message before any earlier batch is delivered.
+	batchLengths = nil
+	last.Headers.Set("overflow", "value")
+	err = d.Publish(ctx, q, append(msgs, last)...)
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, apierror.Invalid, invalid.Kind())
+	require.Equal(t, apierror.False, invalid.Retryable())
+	require.Empty(t, batchLengths)
 }

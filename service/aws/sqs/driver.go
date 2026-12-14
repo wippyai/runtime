@@ -114,8 +114,9 @@ func queueCodec(cfg *queueapi.Config) string {
 
 // SQS limits both individual messages and the combined size of each send batch.
 const (
-	sqsBatchLimit = 10
-	sqsByteLimit  = 1 << 20
+	sqsBatchLimit     = 10
+	sqsAttributeLimit = 10
+	sqsByteLimit      = 1 << 20
 )
 
 func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queueapi.Message) error {
@@ -169,6 +170,9 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 		}
 		if fifo && entry.DelaySeconds > 0 {
 			return apierror.New(apierror.Invalid, "sqs fifo queues require a queue-level delay").WithRetryable(apierror.False)
+		}
+		if len(entry.MessageAttributes) > sqsAttributeLimit {
+			return apierror.New(apierror.Invalid, fmt.Sprintf("sqs: message %d exceeds the %d attribute limit", i+1, sqsAttributeLimit)).WithRetryable(apierror.False)
 		}
 		attrBytes := messageAttributeBytes(entry.MessageAttributes)
 		bodyLimit := sqsByteLimit - attrBytes

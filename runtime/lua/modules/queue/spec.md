@@ -14,7 +14,7 @@ local queue = require("queue")
 
 Consumers on an `application/msgpack` queue accept legacy raw bytes and bodies beginning with `wippy:msgpack:v1:` followed by standard padded Base64. The driver decodes the envelope before delivering the message. An unknown envelope version, empty encoded body or invalid Base64 leaves the message on SQS for redelivery or the queue's configured dead-letter policy.
 
-The SQS publisher uses this envelope for MessagePack single and batch sends. The prefix, Base64 body and user attribute names, types and values count toward the SQS 1 MiB message and batch limits. A message over the service limit fails validation before any message in that publish call is sent. A queue can enforce a lower individual message limit.
+The SQS publisher uses this envelope for MessagePack single and batch sends. The prefix, Base64 body and user attribute names, types and values count toward the SQS 1 MiB message and batch limits. Each message can include at most 10 user attributes, including the automatic timestamp when present. Delay, group ID and deduplication ID use separate SQS fields. A message over either service limit fails validation before any message in that publish call is sent. A queue can enforce a lower individual message limit.
 
 Upgrade every reader of a shared queue before sending framed bodies. An older reader can interpret the first byte of the prefix as the integer `119` and acknowledge the wrong value.
 
