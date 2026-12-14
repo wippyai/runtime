@@ -10,6 +10,7 @@ import (
 	"github.com/tmc/langchaingo/textsplitter"
 	lua "github.com/wippyai/go-lua"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/internal/workflowversion"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 )
 
@@ -275,7 +276,7 @@ func regexpFindString(l *lua.LState) int {
 	content := l.CheckString(2)
 	span := wrapper.re.FindStringIndex(content)
 
-	if span == nil {
+	if span == nil || (span[0] == span[1] && workflowversion.Legacy(l.Context(), "regexp-empty")) {
 		l.Push(lua.LNil)
 	} else {
 		l.Push(lua.LString(content[span[0]:span[1]]))
@@ -534,32 +535,45 @@ func differPatchApply(l *lua.LState) int {
 	patchesTable := l.CheckTable(2)
 	text := l.CheckString(3)
 
-	// Decode the entire sequence before applying any edits. Skipping a bad
-	// record would let a partial transformation report success.
-	reject := func() int {
-		l.Push(lua.LString(text))
-		l.Push(lua.LFalse)
-		return 2
-	}
-	count := 0
-	patchesTable.ForEach(func(_, _ lua.LValue) { count++ })
 	var patches []diffmatchpatch.Patch
-	for i := 1; i <= count; i++ {
-		row, ok := patchesTable.RawGetInt(i).(*lua.LTable)
-		if !ok {
-			return reject()
+	if workflowversion.Legacy(l.Context(), "patch-input") {
+		// Unmarked histories skipped invalid rows and applied the rest.
+		patchesTable.ForEach(func(_, value lua.LValue) {
+			if patchTable, ok := value.(*lua.LTable); ok {
+				patchText := patchTable.RawGetString("text").String()
+				patchObjects, err := wrapper.dmp.PatchFromText(patchText)
+				if err == nil {
+					patches = append(patches, patchObjects...)
+				}
+			}
+		})
+	} else {
+		// Decode the entire sequence before applying any edits. Skipping a bad
+		// record would let a partial transformation report success.
+		reject := func() int {
+			l.Push(lua.LString(text))
+			l.Push(lua.LFalse)
+			return 2
 		}
-		encoded, ok := row.RawGetString("text").(lua.LString)
-		if !ok {
-			return reject()
-		}
-		decoded, err := wrapper.dmp.PatchFromText(string(encoded))
-		if err != nil || len(decoded) == 0 {
-			return reject()
-		}
-		patches = append(patches, decoded...)
-	}
+		count := 0
+		patchesTable.ForEach(func(_, _ lua.LValue) { count++ })
 
+		for i := 1; i <= count; i++ {
+			row, ok := patchesTable.RawGetInt(i).(*lua.LTable)
+			if !ok {
+				return reject()
+			}
+			encoded, ok := row.RawGetString("text").(lua.LString)
+			if !ok {
+				return reject()
+			}
+			decoded, err := wrapper.dmp.PatchFromText(string(encoded))
+			if err != nil || len(decoded) == 0 {
+				return reject()
+			}
+			patches = append(patches, decoded...)
+		}
+	}
 	results, success := wrapper.dmp.PatchApply(patches, text)
 
 	allSuccess := true

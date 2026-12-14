@@ -185,6 +185,8 @@ Returns array of patch objects with `text` field.
 
 Returns patched text and success boolean. A malformed sequence or undecodable row returns the original text and false. An empty sequence succeeds unchanged. If only some decoded patches apply, the result can contain partial edits and success is false.
 
+For replay, unmarked Temporal histories retain the previous empty-match and partial-patch behavior. The two operations are versioned independently.
+
 ### Splitter
 
 Returned by `text.splitter.recursive()` or `text.splitter.markdown()`.
