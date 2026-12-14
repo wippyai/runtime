@@ -96,7 +96,7 @@ func rememberUpgradeDelivery(l *lua.LState, result *ChannelResult) {
 		return
 	}
 	if p := GetProcess(l); p != nil {
-		if task, err := p.GetTask(l); err == nil {
+		if task, err := p.GetTask(result.Updates[0].State); err == nil {
 			task.takeDelivery(result.Updates[0])
 		}
 	}
