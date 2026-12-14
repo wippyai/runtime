@@ -279,8 +279,8 @@ func TestFutureError_Lua(t *testing.T) {
 		if not ok then
 			error("expected ok=true")
 		end
-		if err == nil then
-			error("expected error")
+		if err:kind() ~= "Internal" or err:retryable() ~= false then
+			error("expected an unclassified failure to default to non-retryable Internal")
 		end
 	`)
 	if err != nil {

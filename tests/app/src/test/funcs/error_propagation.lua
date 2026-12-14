@@ -75,11 +75,26 @@ local function main()
 	check_raised(err, errors.INVALID, "bad declaration")
 	assert.eq(err:retryable(), false, "nested returned retryable")
 
-	local raised_future = funcs.async("app.test.funcs:raise_with_kind", errors.INTERNAL, "bad declaration", true)
-	local async_err, received = raised_future:response():receive()
-	assert.eq(received, true, "raised async response received")
-	check_raised(async_err, errors.INTERNAL, "bad declaration")
-	assert.eq(async_err:retryable(), true, "async retryable")
+	for _, case in ipairs({
+		{kind = errors.UNAVAILABLE, retryable = true},
+		{kind = errors.INVALID, retryable = false},
+		{kind = errors.NOT_FOUND},
+	}) do
+		local future = funcs.async("app.test.funcs:raise_with_kind",
+			case.kind, "bad declaration", case.retryable)
+		local delivered, received = future:response():receive()
+		assert.eq(received, true, "raised async response received")
+		local value, result_err = future:result()
+		assert.is_nil(value, "failed future has no value")
+		local cached, failed = future:error()
+		assert.eq(failed, true, "failed future reports its error")
+		check_raised(delivered, case.kind, "bad declaration")
+		check_raised(result_err, case.kind, "bad declaration")
+		check_raised(cached, case.kind, "bad declaration")
+		assert.eq(delivered:retryable(), case.retryable, "response retryable")
+		assert.eq(result_err:retryable(), case.retryable, "result retryable")
+		assert.eq(cached:retryable(), case.retryable, "cached error retryable")
+	end
 
 	local ok, local_err = pcall(function()
 		error(errors.new({ message = "local error", kind = errors.INVALID, retryable = false }))
