@@ -4,8 +4,10 @@ package registry
 
 import (
 	"errors"
+	"math"
 
 	lua "github.com/wippyai/go-lua"
+	apierror "github.com/wippyai/runtime/api/error"
 	regapi "github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 	"github.com/wippyai/runtime/system/registry/topology"
@@ -55,8 +57,8 @@ func historyGetVersion(l *lua.LState) int {
 		return 0
 	}
 
-	vID := l.CheckNumber(2)
-	if vID < 0 {
+	vID, valid := lookupVersionID(l, 2)
+	if !valid {
 		err := lua.NewLuaError(l, "invalid version ID").
 			WithKind(lua.Invalid).
 			WithRetryable(false)
@@ -65,7 +67,7 @@ func historyGetVersion(l *lua.LState) int {
 		return 2
 	}
 
-	foundVersion, lookupErr := findHistoryVersion(history.hist, uint(vID))
+	foundVersion, lookupErr := findHistoryVersion(history.hist, vID)
 	if lookupErr != nil {
 		err := lua.WrapErrorWithLua(l, lookupErr, "get version").
 			WithKind(lua.Internal).
@@ -89,9 +91,31 @@ func historyGetVersion(l *lua.LState) int {
 	return 2
 }
 
+// Keep Lua integers out of CheckNumber, which rounds large IDs through float64.
+// Fractional or ambiguous floating-point IDs must never select a nearby version.
+func lookupVersionID(l *lua.LState, index int) (uint, bool) {
+	if n, ok := l.Get(index).(lua.LInteger); ok {
+		if n < 0 || uint64(n) > math.MaxUint {
+			return 0, false
+		}
+		return uint(n), true
+	}
+	n := float64(l.CheckNumber(index))
+	if n < 0 || n >= 1<<53 || n > math.MaxUint || math.Trunc(n) != n {
+		return 0, false
+	}
+	return uint(n), true
+}
+
 func findHistoryVersion(history regapi.History, id uint) (regapi.Version, error) {
 	if lookup, ok := history.(regapi.VersionLookup); ok {
-		return lookup.GetVersion(id)
+		v, err := lookup.GetVersion(id)
+		// Match the enumeration path when a lookup backend reports a missing ID.
+		var typed apierror.Error
+		if errors.As(err, &typed) && typed.Kind() == apierror.NotFound {
+			return nil, nil
+		}
+		return v, err
 	}
 	versions, err := history.Versions()
 	if err != nil {
