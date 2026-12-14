@@ -126,6 +126,8 @@ local id, err = uuid.v7()
 
 ### validate(input: any) → boolean, nil
 
+Temporal histories recorded with the permissive UUID parser retain that behavior for malformed delimiters and non-string format selectors.
+
 Accepts standard, compact hexadecimal, brace-enclosed and UUID URN forms.
 
 | Param | Type | Required | Default | Notes |
