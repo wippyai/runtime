@@ -76,7 +76,7 @@ func hostsProcesses(l *lua.LState) int {
 		t.RawSetString("source", lua.LString(p.Source.String()))
 		t.RawSetString("state", lua.LString(p.State))
 		t.RawSetString("steps", lua.LNumber(p.Steps))
-		t.RawSetString("started_at", lua.LNumber(p.StartedAt))
+		t.RawSetString("started_at", lua.LInteger(p.StartedAt))
 		if p.Parent.UniqID != "" {
 			t.RawSetString("parent", lua.LString(p.Parent.String()))
 		}
