@@ -1196,3 +1196,27 @@ func TestRunWithAcceptsBothDBAndTransaction(t *testing.T) {
 		})
 	}
 }
+
+func TestInsertSelectPlaceholderScope(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	mod, _ := Module.Build()
+	l.SetGlobal("sql", mod)
+	if err := l.DoString(`
+local b = sql.builder
+local source = b.select("id"):from("orders"):where("status = ?", "paid"):placeholder_format(b.dollar)
+local stmt = b.insert("archive"):columns("id")
+    :prefix("WITH batch AS (SELECT ? AS n)", 8)
+    :select(source)
+    :suffix("RETURNING id, ? AS label", "receipt")
+local query, args = stmt:placeholder_format(b.dollar):to_sql()
+assert(query == "WITH batch AS (SELECT $1 AS n) INSERT INTO archive (id) SELECT id FROM orders WHERE status = $2 RETURNING id, $3 AS label", query)
+assert(#args == 3 and args[1] == 8 and args[2] == "paid" and args[3] == "receipt")
+local plain = stmt:to_sql()
+assert(plain == "WITH batch AS (SELECT ? AS n) INSERT INTO archive (id) SELECT id FROM orders WHERE status = ? RETURNING id, ? AS label", plain)
+local standalone = source:to_sql()
+assert(standalone == "SELECT id FROM orders WHERE status = $1", standalone)
+`); err != nil {
+		t.Fatal(err)
+	}
+}
