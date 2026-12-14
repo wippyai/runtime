@@ -349,12 +349,12 @@ func TestStreamCleanupOnStoreClose(t *testing.T) {
 	var closed1, closed2, closed3 bool
 
 	table := resource.GetTable(ctx)
-	Insert(table, &trackingCloser{strings.NewReader("a"), &closed1})
+	first := Insert(table, &trackingCloser{strings.NewReader("a"), &closed1})
 	Insert(table, &trackingCloser{strings.NewReader("b"), &closed2})
 	Insert(table, &trackingCloser{strings.NewReader("c"), &closed3})
 
-	if _, err := Read(table, 1, 1); err != nil {
-		t.Errorf("stream 1 should be readable: %v", err)
+	if _, err := Read(table, first, 1); err != nil {
+		t.Errorf("first stream should be readable: %v", err)
 	}
 
 	_ = store.Close()

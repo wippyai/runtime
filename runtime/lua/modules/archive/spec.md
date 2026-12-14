@@ -112,7 +112,10 @@ r:close()
 ### 2.2 Sequential reader — forward-only stream (uploads)
 
 For a source that cannot seek (an HTTP upload body / multipart file). Entries are
-visited **in archive order**; each entry's reader is valid only until you advance.
+visited **in archive order**. Each member stream is valid until it is closed, the
+walker advances (including through `extract_all`), or the walker closes. Finish
+reading the member before advancing. A scanner may still hold bytes it already
+buffered from that member. Further reads from the retired member fail.
 No random `open(name)`.
 
 ```lua
