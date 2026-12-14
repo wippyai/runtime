@@ -79,9 +79,11 @@ Formats timestamp as string or returns date table.
 | %M | Minute (00-59) | "30" |
 | %p | AM/PM | "PM" |
 | %S | Second (00-59) | "45" |
-| %U | Week number (ISO) | "24" |
+| %U | Week number, first Sunday starts week 01 | "24" |
+| %G | ISO week-year | "2024" |
+| %V | ISO week number | "24" |
 | %w | Weekday (0-6, Sunday=0) | "6" |
-| %W | Week number (ISO) | "24" |
+| %W | Week number, first Monday starts week 01 | "24" |
 | %x | Date only | "01/02/06" |
 | %X | Time only | "15:04:05" |
 | %y | 2-digit year | "24" |
@@ -89,6 +91,8 @@ Formats timestamp as string or returns date table.
 | %z | Timezone offset | "-0700" |
 | %Z | Timezone name | "MST" |
 | %% | Literal % | "%" |
+
+Temporal histories recorded before the calendar correction retain the original ISO week values for `%U` and `%W`, literal `%G` and `%V`, and the former offset-based `isdst` calculation.
 
 **Date table fields (when format is "*t"):**
 
