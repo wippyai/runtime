@@ -83,3 +83,27 @@ func TestGCPercentCallTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestNanosecondTimestampTypes(t *testing.T) {
+	data, err := ModuleTypes().Encode()
+	require.NoError(t, err)
+	manifest, err := io.DecodeManifest(data)
+	require.NoError(t, err)
+	for _, item := range []string{
+		"system.hosts.processes('test')[1].started_at",
+		"system.supervisor.state('test:worker').started_at",
+		"system.supervisor.state('test:worker').last_update",
+		"system.supervisor.states()[1].started_at",
+		"system.supervisor.states()[1].last_update",
+	} {
+		t.Run(item, func(t *testing.T) {
+			for _, target := range []string{"integer", "number", "string"} {
+				checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+				source := "local system = require('system')\nlocal stamp: " + target + " = " + item + "\nreturn stamp"
+				_, diagnostics, err := checker.Check(source, "timestamps.lua", map[string]*io.Manifest{"system": manifest})
+				require.NoError(t, err)
+				require.Equal(t, target == "string", code.HasErrors(diagnostics), "target %s, diagnostics: %v", target, diagnostics)
+			}
+		})
+	}
+}

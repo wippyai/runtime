@@ -606,6 +606,12 @@ PID; `nil` + structured error on internal failure.
 
 **Permissions:** Requires `system.lock` on the lock name.
 
+## system.hosts.processes(host_id: string) → table, error
+
+Returns the inspected processes on a host. Each process has an integer
+`started_at` in Unix nanoseconds. Keep timestamps as integers when comparing
+start times or subtracting them to measure elapsed nanoseconds.
+
 ## system.supervisor
 
 Service supervisor state queries.
@@ -628,8 +634,8 @@ Returns state for specific service.
 | status | string | Current status |
 | desired | string | Desired status |
 | retry_count | number | Number of retries |
-| last_update | number | Last update timestamp (nanoseconds) |
-| started_at | number | Start timestamp (nanoseconds) |
+| last_update | integer | Last update in Unix nanoseconds |
+| started_at | integer | Start time in Unix nanoseconds |
 | details | string | Optional details (formatted) |
 
 **Errors (structured):**

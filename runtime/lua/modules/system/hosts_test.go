@@ -152,7 +152,7 @@ func TestHostsProcessesWithInspector(t *testing.T) {
 					Source:    registry.NewID("services", "worker"),
 					State:     "idle",
 					Steps:     7,
-					StartedAt: 1700000001000000000,
+					StartedAt: 1700000000000000001,
 					Stats:     attrs.Bag{"requests": 150, "errors": 3},
 				},
 			},
@@ -177,7 +177,7 @@ func TestHostsProcessesWithInspector(t *testing.T) {
 
 		assert(procs[2].state == "idle", "expected idle")
 		assert(procs[2].steps == 7, "expected 7 steps")
-		assert(procs[2].started_at == 1700000001000000000, "expected started_at")
+		assert(procs[2].started_at == 1700000000000000001, "expected started_at")
 		assert(type(procs[2].parent) == "string", "expected parent PID string")
 		assert(type(procs[2].stats) == "table", "expected stats table")
 		assert(procs[2].stats.requests == 150, "expected 150 requests")

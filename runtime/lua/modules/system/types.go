@@ -99,7 +99,7 @@ var processStatsType = typ.NewRecord().
 	Field("source", typ.String).
 	Field("state", typ.String).
 	Field("steps", typ.Number).
-	Field("started_at", typ.Number).
+	Field("started_at", typ.Integer).
 	Field("parent", typ.NewOptional(typ.String)).
 	Field("actor_id", typ.NewOptional(typ.String)).
 	Field("stats", typ.NewOptional(typ.NewMap(typ.String, typ.Any))).
@@ -118,8 +118,8 @@ var serviceStateType = typ.NewRecord().
 	Field("status", typ.String).
 	Field("desired", typ.String).
 	Field("retry_count", typ.Number).
-	Field("last_update", typ.Number).
-	Field("started_at", typ.Number).
+	Field("last_update", typ.Integer).
+	Field("started_at", typ.Integer).
 	Field("details", typ.NewOptional(typ.String)).
 	Build()
 

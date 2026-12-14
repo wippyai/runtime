@@ -45,8 +45,8 @@ func supervisorState(l *lua.LState) int {
 	stateTable.RawSetString("status", lua.LString(state.Status))
 	stateTable.RawSetString("desired", lua.LString(state.Desired))
 	stateTable.RawSetString("retry_count", lua.LNumber(state.RetryCount))
-	stateTable.RawSetString("last_update", lua.LNumber(state.LastUpdate.UnixNano()))
-	stateTable.RawSetString("started_at", lua.LNumber(state.StartedAt.UnixNano()))
+	stateTable.RawSetString("last_update", lua.LInteger(state.LastUpdate.UnixNano()))
+	stateTable.RawSetString("started_at", lua.LInteger(state.StartedAt.UnixNano()))
 	if state.Details != nil {
 		stateTable.RawSetString("details", lua.LString(fmt.Sprintf("%v", state.Details)))
 	}
@@ -79,8 +79,8 @@ func supervisorStates(l *lua.LState) int {
 		stateTable.RawSetString("status", lua.LString(state.Status))
 		stateTable.RawSetString("desired", lua.LString(state.Desired))
 		stateTable.RawSetString("retry_count", lua.LNumber(state.RetryCount))
-		stateTable.RawSetString("last_update", lua.LNumber(state.LastUpdate.UnixNano()))
-		stateTable.RawSetString("started_at", lua.LNumber(state.StartedAt.UnixNano()))
+		stateTable.RawSetString("last_update", lua.LInteger(state.LastUpdate.UnixNano()))
+		stateTable.RawSetString("started_at", lua.LInteger(state.StartedAt.UnixNano()))
 		if state.Details != nil {
 			stateTable.RawSetString("details", lua.LString(fmt.Sprintf("%v", state.Details)))
 		}
