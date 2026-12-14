@@ -623,12 +623,12 @@ func TestFirstRetryDelayCapped(t *testing.T) {
 
 func TestInterceptor_ContextErrorDuringRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
 		cause    error
+		name     string
 		inResult bool
 	}{
-		{"canceled", context.Canceled, false},
-		{"deadline in result", context.DeadlineExceeded, true},
+		{cause: context.Canceled, name: "canceled"},
+		{cause: context.DeadlineExceeded, name: "deadline in result", inResult: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
