@@ -15,6 +15,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	lua "github.com/wippyai/go-lua"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/internal/workflowversion"
 )
 
 const (
@@ -99,14 +100,14 @@ func internalError(l *lua.LState, goErr error, context string) int {
 	return 2
 }
 
-// integerOption applies defaults only to absent options. Reject an invalid
-// explicit limit instead of silently decoding with a larger default budget.
+// Only a previously accepted invalid option needs a workflow version decision.
+// Omitted and exact in-range options use the same path for all callers.
 func integerOption(l *lua.LState, key string, fallback, min, max int64) (int64, bool) {
 	if l.GetTop() < 2 || l.Get(2).Type() == lua.LTNil {
 		return fallback, true
 	}
 	if l.Get(2).Type() != lua.LTTable {
-		return 0, false
+		return fallback, workflowversion.Legacy(l.Context(), "compress-options")
 	}
 	v := l.ToTable(2).RawGetString(key)
 	switch v.Type() {
@@ -115,9 +116,25 @@ func integerOption(l *lua.LState, key string, fallback, min, max int64) (int64, 
 	case lua.LTInteger, lua.LTNumber:
 		n := lua.LVAsNumber(v)
 		i := int64(n)
-		return i, lua.LNumber(i) == n && i >= min && i <= max
+		if i >= min && i <= max && lua.LNumber(i) == n {
+			return i, true
+		}
+		if !workflowversion.Legacy(l.Context(), "compress-options") {
+			return 0, false
+		}
+		// The old decoder fell back to 128 MiB outside the allowed range.
+		// Level and training size used the host's int width before validation.
+		switch key {
+		case "max_size":
+			if i < min || i > max {
+				return fallback, true
+			}
+		case "level", "size":
+			i = int64(int(n))
+		}
+		return i, i >= min && i <= max
 	default:
-		return 0, false
+		return fallback, workflowversion.Legacy(l.Context(), "compress-options")
 	}
 }
 
@@ -553,7 +570,7 @@ func zstdTrainDict(l *lua.LState) int {
 
 	size, ok := integerOption(l, "size", zstdDictDefaultSize, zstdDictMinSize, zstdDictMaxSize)
 	if !ok {
-		return invalidInputError(l, "dict size must be an integer between 256 and 1048576")
+		return invalidInputError(l, "dict size must be between 256 and 1048576")
 	}
 	id, ok := integerOption(l, "id", 0, 0, 0xFFFFFFFF)
 	if !ok {
@@ -561,7 +578,7 @@ func zstdTrainDict(l *lua.LState) int {
 	}
 	level, ok := integerOption(l, "level", 0, minLevel, zstdMaxLevel)
 	if !ok {
-		return invalidInputError(l, "level must be an integer between 1 and 22")
+		return invalidInputError(l, "level must be between 1 and 22")
 	}
 	opts := dict.Options{
 		MaxDictSize:    int(size),

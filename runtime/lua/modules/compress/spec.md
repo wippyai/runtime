@@ -4,6 +4,8 @@
 
 Data compression and decompression supporting gzip, deflate, zlib, brotli, and zstd. Encoding, deterministic.
 
+Temporal histories with unmarked invalid options keep the former defaults and truncation during replay. New calls validate explicit limits. Upgrade callers that request more than 1 GiB before deploying this change. Omitting `max_size` selects the 128 MiB default.
+
 ## Loading
 
 ```lua
