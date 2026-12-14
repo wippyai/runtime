@@ -113,15 +113,17 @@ Formats timestamp as string or returns date table.
 
 ### clock() → number
 
-Returns elapsed CPU time in seconds since module load.
+Returns elapsed seconds in the active clock domain.
 
-**Returns:** `number` - Seconds elapsed since module initialization
+**Returns:** `number` - Elapsed seconds
 
 **Notes:**
 - Returns floating-point seconds
-- Measures time since the Lua runtime started
-- Not the same as wall-clock time
-- Always non-negative
+- Outside workflows, measures elapsed time since OS-time module initialization
+- With an execution time reference, subtracts its start from its current time
+- Does not measure CPU consumption
+
+A Temporal workflow records its clock origin policy when it uses `os.clock()`. Unmarked histories retain the worker-relative calculation. Its value can vary across worker restarts. Use elapsed intervals for decisions.
 
 ### difftime(t2: integer, t1: integer) → number
 
