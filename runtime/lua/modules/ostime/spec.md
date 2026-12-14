@@ -79,9 +79,11 @@ Formats timestamp as string or returns date table.
 | %M | Minute (00-59) | "30" |
 | %p | AM/PM | "PM" |
 | %S | Second (00-59) | "45" |
-| %U | Week number (ISO) | "24" |
+| %U | Week number, first Sunday starts week 01 | "24" |
+| %G | ISO week-year | "2024" |
+| %V | ISO week number | "24" |
 | %w | Weekday (0-6, Sunday=0) | "6" |
-| %W | Week number (ISO) | "24" |
+| %W | Week number, first Monday starts week 01 | "24" |
 | %x | Date only | "01/02/06" |
 | %X | Time only | "15:04:05" |
 | %y | 2-digit year | "24" |
@@ -89,6 +91,8 @@ Formats timestamp as string or returns date table.
 | %z | Timezone offset | "-0700" |
 | %Z | Timezone name | "MST" |
 | %% | Literal % | "%" |
+
+Temporal histories recorded before the calendar correction retain the original ISO week values for `%U` and `%W`, literal `%G` and `%V`, and the former offset-based `isdst` calculation.
 
 **Date table fields (when format is "*t"):**
 
@@ -113,15 +117,17 @@ Formats timestamp as string or returns date table.
 
 ### clock() → number
 
-Returns elapsed CPU time in seconds since module load.
+Returns elapsed seconds in the active clock domain.
 
-**Returns:** `number` - Seconds elapsed since module initialization
+**Returns:** `number` - Elapsed seconds
 
 **Notes:**
 - Returns floating-point seconds
-- Measures time since the Lua runtime started
-- Not the same as wall-clock time
-- Always non-negative
+- Outside workflows, measures elapsed time since OS-time module initialization
+- With an execution time reference, subtracts its start from its current time
+- Does not measure CPU consumption
+
+A Temporal workflow records its clock origin policy when it uses `os.clock()`. Unmarked histories retain the worker-relative calculation. Its value can vary across worker restarts. Use elapsed intervals for decisions.
 
 ### difftime(t2: integer, t1: integer) → number
 

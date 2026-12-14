@@ -36,6 +36,13 @@ func marshalBody(tc payload.Transcoder, codec string, p payload.Payload) ([]byte
 const msgpackNamespace = "wippy:msgpack:"
 const msgpackPrefix = msgpackNamespace + "v1:"
 
+func encodeBody(envelope bool, body []byte) string {
+	if envelope {
+		return msgpackPrefix + base64.StdEncoding.EncodeToString(body)
+	}
+	return string(body)
+}
+
 func decodeBody(codec, body string) ([]byte, error) {
 	if codec == payload.MsgPack && strings.HasPrefix(body, msgpackNamespace) {
 		encoded, ok := strings.CutPrefix(body, msgpackPrefix)

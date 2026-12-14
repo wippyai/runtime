@@ -9,6 +9,16 @@ import (
 	regapi "github.com/wippyai/runtime/api/registry"
 )
 
+// hasAuthoredPackOperation identifies the overlays already composed into the
+// target state. Dependency declarations have their own selection precedence.
+func hasAuthoredPackOperation(replay *regapi.ReplayState, packs map[string]struct{}, entry regapi.Entry) bool {
+	if _, pack := packs[entryModule(entry)]; !pack || entry.Kind == regapi.NamespaceDependency {
+		return false
+	}
+	_, authored := replay.Entries[entry.ID.Canonical()]
+	return authored || replay.IsTombstoned(entry.ID)
+}
+
 // replayOwnedDependencyChanges applies edits newer than the last selection of
 // their root-package owner. Earlier pins were replaced by that artifact's
 // closure (#889), whereas later edits remain authored history. This runs only

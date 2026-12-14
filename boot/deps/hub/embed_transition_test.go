@@ -3,18 +3,22 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wippyai/runtime/api/attrs"
 	"github.com/wippyai/runtime/api/event"
 	fsapi "github.com/wippyai/runtime/api/fs"
 	"github.com/wippyai/runtime/api/payload"
@@ -27,6 +31,7 @@ import (
 	systemfs "github.com/wippyai/runtime/system/fs"
 	sysregistry "github.com/wippyai/runtime/system/registry"
 	"github.com/wippyai/runtime/system/registry/events"
+	"github.com/wippyai/runtime/system/registry/expansion"
 	"github.com/wippyai/runtime/system/registry/history/memory"
 	"github.com/wippyai/runtime/system/registry/runner"
 	"github.com/wippyai/runtime/system/registry/topology"
@@ -150,6 +155,22 @@ type transitionHarness struct {
 
 func newTransitionHarness(t *testing.T, directive releaseDirective) *transitionHarness {
 	t.Helper()
+	h := newTransitionListeners(t)
+	log := zap.NewNop()
+	resolver := topology.NewResolver()
+	require.NoError(t, resolver.RegisterPattern(regapi.DependencyPattern{Path: "data.fs"}))
+	require.NoError(t, resolver.RegisterPattern(regapi.DependencyPattern{Path: "data.after"}))
+	builder := topology.NewStateBuilder(log, resolver)
+	busRunner := runner.NewBusRunner(event.GetBus(h.ctx), log, builder,
+		runner.WithDispatchPolicy(runner.NewKindDispatchPolicy([]regapi.Kind{transitionReleaseKind})))
+	h.reg = sysregistry.NewRegistry(memory.New(), busRunner, builder, resolver, log,
+		sysregistry.WithKindDirective(transitionReleaseKind, directive))
+	require.NoError(t, h.reg.LoadState(h.ctx, nil, version.New(0)))
+	return h
+}
+
+func newTransitionListeners(t *testing.T) *transitionHarness {
+	t.Helper()
 	dir := t.TempDir()
 	log := zap.NewNop()
 	ctx, cancel := context.WithCancel(newTestContext())
@@ -179,24 +200,157 @@ func newTransitionHarness(t *testing.T, directive releaseDirective) *transitionH
 	require.NoError(t, router.AddHandler(events.NewRegistryHandler(transitionWasmKind, verifier)))
 	require.NoError(t, router.AddHandler(events.NewRegistryHandler(transitionGateKind, gateListener{})))
 
-	resolver := topology.NewResolver()
-	require.NoError(t, resolver.RegisterPattern(regapi.DependencyPattern{Path: "data.fs"}))
-	require.NoError(t, resolver.RegisterPattern(regapi.DependencyPattern{Path: "data.after"}))
-	builder := topology.NewStateBuilder(log, resolver)
-	busRunner := runner.NewBusRunner(bus, log, builder,
-		runner.WithDispatchPolicy(runner.NewKindDispatchPolicy([]regapi.Kind{transitionReleaseKind})))
-	reg := sysregistry.NewRegistry(memory.New(), busRunner, builder, resolver, log,
-		sysregistry.WithKindDirective(transitionReleaseKind, directive))
-	require.NoError(t, reg.LoadState(ctx, nil, version.New(0)))
-
 	return &transitionHarness{
 		ctx:      ctx,
-		reg:      reg,
 		fsReg:    fsReg,
 		embedReg: embedReg,
 		verifier: verifier,
 		dir:      dir,
 	}
+}
+
+func TestApplyVersionKeepsHubUpdatedWasmFromLockBaseline(t *testing.T) {
+	const v1, v2 = "1.0.0", "2.0.0"
+	h := newTransitionListeners(t)
+	log := zap.NewNop()
+	packV1, hashV1 := packHashedWasm(t, '1')
+	packV2, hashV2 := packHashedWasm(t, '2')
+	packs := map[string][]byte{v1: packV1, v2: packV2}
+	vendor := filepath.Join(h.dir, "vendor")
+	v1Path := filepath.Join(vendor, "org", "mod-"+v1+".wapp")
+	require.NoError(t, os.MkdirAll(filepath.Dir(v1Path), 0o755))
+	require.NoError(t, os.WriteFile(v1Path, packV1, 0o600))
+	lockPath := filepath.Join(h.dir, "wippy.lock")
+	require.NoError(t, os.WriteFile(lockPath, fmt.Appendf(nil, `directories:
+  modules: vendor
+modules:
+  - name: %s
+    version: %s
+    hash: %x
+`, transitionModule, v1, sha256.Sum256(packV1)), 0o600))
+
+	client := &fakeHub{
+		getManifest: func(_ context.Context, org, module, requested string) (*ModuleManifest, error) {
+			pack, ok := packs[requested]
+			if org+"/"+module != transitionModule || !ok {
+				return nil, ErrModuleNotFound
+			}
+			return &ModuleManifest{Org: org, Name: module, Version: requested, VersionID: requested,
+				Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(pack)), SizeBytes: uint64(len(pack)), URL: "memory://mod-" + requested}, nil
+		},
+		downloadFile: func(_ context.Context, url, destination string) error {
+			if url != "memory://mod-"+v2 {
+				return fmt.Errorf("unexpected download %s", url)
+			}
+			return os.WriteFile(destination, packV2, 0o600)
+		},
+	}
+	resolver := topology.NewResolver()
+	require.NoError(t, resolver.RegisterPattern(regapi.DependencyPattern{Path: "data.fs"}))
+	handler, err := NewDependencyHandler(DependencyHandlerOptions{
+		Hub: client, Resolver: resolver, Logger: log, LockPath: lockPath, VendorDir: vendor,
+	})
+	require.NoError(t, err)
+	t.Cleanup(handler.manifestCache.Close)
+	builder := topology.NewStateBuilder(log, resolver)
+	busRunner := runner.NewBusRunner(event.GetBus(h.ctx), log, builder,
+		runner.WithDispatchPolicy(runner.NewKindDispatchPolicy([]regapi.Kind{
+			regapi.NamespaceDependency, regapi.NamespaceDefinition, regapi.EntryKind,
+		})))
+	history := memory.New()
+	h.reg = sysregistry.NewRegistry(history, busRunner, builder, resolver, log,
+		sysregistry.WithKindDirective(regapi.NamespaceDependency,
+			expansion.NewDependencyDirective(handler.Expand).WithChangesExpansion(handler.ExpandChanges).
+				WithResolutionTransition(handler.ReconcileResolution)))
+	ctx := regapi.WithRegistry(embedapi.WithRegistry(h.ctx, h.embedReg), h.reg)
+
+	reader, file := openWapp(t, v1Path)
+	require.NoError(t, h.embedReg.RegisterPack(v1Path, transitionModule, v1, reader, file))
+	baseline, err := loadEntriesFromWapp(v1Path)
+	require.NoError(t, err)
+	for i := range baseline {
+		baseline[i] = markModuleEntry(baseline[i], transitionModule)
+	}
+	require.NoError(t, h.reg.LoadState(ctx, baseline, version.New(regapi.RootVersion)))
+	require.Equal(t, hashV1, h.verifier.hash(transitionFuncID))
+
+	dependency := regapi.Entry{
+		ID: regapi.NewID("app.deps", "mod"), Kind: regapi.NamespaceDependency,
+		Data: payload.New(map[string]any{"component": transitionModule, "version": v1}),
+	}
+	selectedV1, err := h.reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: dependency}})
+	require.NoError(t, err)
+	resolution, err := history.GetDependencyResolution(selectedV1)
+	require.NoError(t, err)
+	require.Equal(t, v1, resolutionModuleVersion(resolution, transitionModule))
+
+	dependency.Data = payload.New(map[string]any{"component": transitionModule, "version": v2})
+	_, err = h.reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryUpdate, Entry: dependency}})
+	require.NoError(t, err)
+	require.Equal(t, hashV2, h.verifier.hash(transitionFuncID))
+	require.True(t, h.embedReg.HasModulePack(transitionModule, v2))
+
+	config := regapi.Entry{ID: regapi.NewID("app", "config"), Kind: regapi.EntryKind, Data: payload.New(map[string]any{"value": 1})}
+	target, err := h.reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: config}})
+	require.NoError(t, err)
+	config.Data = payload.New(map[string]any{"value": 2})
+	head, err := h.reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryUpdate, Entry: config}})
+	require.NoError(t, err)
+	for _, ver := range []regapi.Version{target, head} {
+		resolution, err := history.GetDependencyResolution(ver)
+		require.NoError(t, err)
+		require.Equal(t, v2, resolutionModuleVersion(resolution, transitionModule))
+	}
+
+	require.NoError(t, h.reg.ApplyVersion(ctx, target))
+	require.Equal(t, hashV2, h.registryHash(t))
+	require.Equal(t, hashV2, h.verifier.hash(transitionFuncID))
+	require.Equal(t, hashV2, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(h.servedWasm(t)))))
+
+	function, err := h.reg.GetEntry(transitionFuncID)
+	require.NoError(t, err)
+	function.Meta = attrs.NewBagFrom(map[string]any{"description": "authored converter"})
+	authored, err := h.reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryUpdate, Entry: function}})
+	require.NoError(t, err)
+	deleted, err := h.reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryDelete, Entry: function}})
+	require.NoError(t, err)
+
+	require.NoError(t, h.reg.ApplyVersion(ctx, authored))
+	restored, err := h.reg.GetEntry(transitionFuncID)
+	require.NoError(t, err)
+	require.Equal(t, "authored converter", restored.Meta.GetString("description", ""))
+	require.Equal(t, hashV2, h.registryHash(t))
+	require.Equal(t, hashV2, h.verifier.hash(transitionFuncID))
+
+	require.NoError(t, h.reg.ApplyVersion(ctx, deleted))
+	_, err = h.reg.GetEntry(transitionFuncID)
+	require.Error(t, err)
+	require.Empty(t, h.verifier.hash(transitionFuncID))
+
+	require.NoError(t, h.reg.ApplyVersion(ctx, selectedV1))
+	require.Equal(t, hashV1, h.registryHash(t))
+	require.Equal(t, hashV1, h.verifier.hash(transitionFuncID))
+	require.Equal(t, hashV1, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(h.servedWasm(t)))))
+	require.True(t, h.embedReg.HasModulePack(transitionModule, v1))
+}
+
+func packHashedWasm(t *testing.T, release byte) ([]byte, string) {
+	t.Helper()
+	// An empty component with a one-byte custom-section name distinguishing the releases.
+	wasm := []byte{0, 'a', 's', 'm', 0x0d, 0, 1, 0, 0, 2, 1, release}
+	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(wasm))
+	fsID := wapp.NewID(transitionFSID.NS, transitionFSID.Name)
+	entries := []wapp.Entry{
+		{ID: wapp.NewID("app", "definition"), Kind: regapi.NamespaceDefinition},
+		{ID: fsID, Kind: embedapi.Kind, Data: map[string]any{}},
+		{ID: wapp.NewID(transitionFuncID.NS, transitionFuncID.Name), Kind: transitionWasmKind,
+			Data: map[string]any{"fs": transitionFSID.String(), "path": transitionWasmPath, "hash": hash}},
+	}
+	var pack bytes.Buffer
+	require.NoError(t, wapp.NewWriter().PackWithResources(wapp.Metadata{}, entries, []wapp.ResourceSpec{{
+		ID: fsID, FS: fstest.MapFS{transitionWasmPath: &fstest.MapFile{Data: wasm}},
+	}}, &pack))
+	return pack.Bytes(), hash
 }
 
 func (h *transitionHarness) packPath(release string) string {

@@ -29,6 +29,7 @@ type Manager struct {
 	dtt             payload.Transcoder
 	commandRegistry dispatcherapi.Registry
 	factory         process.Factory
+	stdin           *streamInput
 	log             *zap.Logger
 	hosts           map[registry.ID]*Host
 	mu              sync.RWMutex
@@ -57,6 +58,10 @@ func NewManager(
 
 // Add implements registry.EntryListener.
 func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
+	return m.add(ctx, entry, nil)
+}
+
+func (m *Manager) add(ctx context.Context, entry registry.Entry, previous *streamInput) error {
 	cfg, err := entryutil.DecodeEntryConfig[terminalapi.HostConfig](ctx, m.dtt, entry)
 	if err != nil {
 		return NewDecodeConfigError(err)
@@ -80,6 +85,14 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 	h.scheduler = scheduler
 
 	m.mu.Lock()
+	if stream, ok := h.stdin.(*streamInput); ok {
+		if previous != nil && previous.source == stream.source {
+			stream = previous
+		}
+		h.stdin = m.shareInput(stream)
+	} else {
+		m.stdin = nil
+	}
 	m.hosts[entry.ID] = h
 	m.mu.Unlock()
 
@@ -106,18 +119,40 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 	return nil
 }
 
+// shareInput is called under m.mu. Hosts attached to the same file must use
+// the same cursor even if a different stdin was used for an intervening host.
+func (m *Manager) shareInput(input *streamInput) *streamInput {
+	if m.stdin != nil && m.stdin.source == input.source {
+		return m.stdin
+	}
+	for _, host := range m.hosts {
+		if stream, ok := host.stdin.(*streamInput); ok && stream.source == input.source {
+			input = stream
+			break
+		}
+	}
+	m.stdin = input
+	return input
+}
+
 // Update implements registry.EntryListener.
 func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
-	if err := m.Delete(ctx, entry); err != nil {
-		return err
-	}
-	return m.Add(ctx, entry)
+	previous := m.remove(ctx, entry)
+	return m.add(ctx, entry, previous)
 }
 
 // Delete implements registry.EntryListener.
 func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
+	m.remove(ctx, entry)
+	return nil
+}
+
+// remove returns the retired input cursor so an update can carry unread input
+// across the remove/add event sequence.
+func (m *Manager) remove(ctx context.Context, entry registry.Entry) *streamInput {
 	m.mu.Lock()
-	if _, ok := m.hosts[entry.ID]; !ok {
+	host, ok := m.hosts[entry.ID]
+	if !ok {
 		m.mu.Unlock()
 		return nil
 	}
@@ -143,7 +178,8 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 	// transaction retires it there.
 
 	m.log.Info("terminal host deleted", zap.String("id", entry.ID.String()))
-	return nil
+	stream, _ := host.stdin.(*streamInput)
+	return stream
 }
 
 // GetHost returns a host by ID.

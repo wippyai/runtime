@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	lua "github.com/wippyai/go-lua"
+	"github.com/wippyai/go-lua/types/typ"
 )
 
 func TestLoad(t *testing.T) {
@@ -455,4 +456,64 @@ func TestV3V5Determinism(t *testing.T) {
 	if err != nil {
 		t.Errorf("v3/v5 determinism test failed: %v", err)
 	}
+}
+
+func TestUUIDTextContracts(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+ local id = "550e8400-e29b-41d4-a716-446655440000"
+ for _, text in ipairs({id, string.upper(id), "{"..id.."}", "urn:uuid:"..id, "550e8400e29b41d4a716446655440000"}) do
+   local valid, err = uuid.validate(text)
+   assert(valid and err == nil)
+   assert(uuid.format(text, nil) == id)
+   assert(uuid.v5(text, "doc") == uuid.v5(id, "doc"))
+ end
+ for _, text in ipairs({"["..id.."]", "{"..id.."]", "["..id.."}", 42}) do
+   local valid, err = uuid.validate(text)
+   assert(valid == false and err == nil, "invalid input accepted")
+   for _, inspect in ipairs({uuid.version, uuid.variant, uuid.parse, uuid.format}) do
+     local value, failure = inspect(text)
+     assert(value == nil and failure ~= nil)
+   end
+   for _, generate in ipairs({uuid.v3, uuid.v5}) do
+     local value, failure = generate(text, "doc")
+     assert(value == nil and failure ~= nil)
+   end
+ end
+ `); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUUIDFormatSelector(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	if err := l.DoString(`
+ local id = "550e8400-e29b-41d4-a716-446655440000"
+ for _, selector in ipairs({false, 1, {}, "compact"}) do
+   local value, err = uuid.format(id, selector)
+   assert(value == nil and err ~= nil, "unsupported format accepted")
+ end
+ `); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUUIDValidateManifest(t *testing.T) {
+	for _, method := range ModuleTypes().Export.(*typ.Interface).Methods {
+		if method.Name != "validate" {
+			continue
+		}
+		f := method.Type
+		if len(f.Params) != 1 || f.Params[0].Type != typ.Any || len(f.Returns) != 2 || f.Returns[0] != typ.Boolean || f.Returns[1] != typ.Nil {
+			t.Fatalf("expected validate(any) -> boolean, nil, got %v", f)
+		}
+		return
+	}
+	t.Fatal("missing validate")
 }

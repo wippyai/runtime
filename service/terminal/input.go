@@ -32,6 +32,7 @@ type InputReader struct {
 	done            chan struct{}
 	err             error
 	stdin           *os.File
+	stream          *streamInput
 	graphicsMode    string
 	wg              sync.WaitGroup
 	mu              sync.Mutex
@@ -40,6 +41,15 @@ type InputReader struct {
 	mouseEnabled    bool
 	pasteEnabled    bool
 	doneClosed      bool
+}
+
+// StreamFor uses the shared cursor only while the port refers to our file.
+// Replacing Stdin must not expose bytes buffered from an earlier source.
+func (r *InputReader) StreamFor(source io.Reader) io.Reader {
+	if file, ok := source.(*os.File); ok && r != nil && r.stream != nil && file == r.stdin {
+		return r.stream
+	}
+	return source
 }
 
 // NewEventInputReader creates an InputReader that delivers events to the given sink
@@ -143,6 +153,15 @@ func (r *InputReader) Start() error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	if r.stream != nil {
+		if r.stream.windowsConsole {
+			// NewConsoleReader has discarded the native queue. Invalidate
+			// buffered console bytes without waiting on an unfinished read.
+			r.stream.discardLookahead.Store(true)
+		} else if r.stream.reading != nil {
+			reader = &eventStream{terminalInputReader: reader, ctx: ctx, input: r.stream}
+		}
+	}
 	r.cancel = cancel
 	r.reader = reader
 	r.emitter = newInputEmitter(r.deliverToSink)

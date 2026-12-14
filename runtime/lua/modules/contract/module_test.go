@@ -492,7 +492,7 @@ func TestSchemaDefinitionPreservesNull(t *testing.T) {
 	require.NoError(t, err)
 	for _, input := range []any{json.RawMessage(document), json.RawMessage(quoted), document,
 		map[string]any{"const": nil, "enum": []any{nil, "next"}}} {
-		v, err := schemaDefinitionValue(contract.SchemaDefinition{Format: "application/schema+json", Definition: input})
+		v, err := schemaDefinitionValue(nil, contract.SchemaDefinition{Format: "application/schema+json", Definition: input})
 		require.NoError(t, err)
 		def := v.(*lua.LTable)
 		require.Same(t, value.JSONNull, def.RawGetString("const"))
