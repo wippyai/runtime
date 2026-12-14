@@ -11,6 +11,8 @@ import (
 )
 
 func TestCalendarWeekBoundaries(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
 	for _, tc := range []struct{ day, want string }{
 		{"2021-01-01", "00 00 2020-53"},
 		{"2021-01-03", "01 00 2020-53"},
@@ -24,7 +26,7 @@ func TestCalendarWeekBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := formatDate("%U %W %G-%V", day); got != tc.want {
+		if got := formatDate(l, "%U %W %G-%V", day); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.day, got, tc.want)
 		}
 	}

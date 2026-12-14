@@ -10,6 +10,7 @@ import (
 	lua "github.com/wippyai/go-lua"
 	clockapi "github.com/wippyai/runtime/api/clock"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/internal/workflowversion"
 )
 
 var startTime = time.Now()
@@ -114,7 +115,7 @@ func osDate(l *lua.LState) int {
 		return osDateTable(l, t)
 	}
 
-	result := formatDate(format, t)
+	result := formatDate(l, format, t)
 	l.Push(lua.LString(result))
 	return 1
 }
@@ -131,13 +132,18 @@ func osDateTable(l *lua.LState, t time.Time) int {
 	tbl.RawSetString("wday", lua.LNumber(t.Weekday()+1))
 	tbl.RawSetString("yday", lua.LNumber(t.YearDay()))
 
-	tbl.RawSetString("isdst", lua.LBool(t.IsDST()))
+	dst := t.IsDST()
+	_, offset := t.Zone()
+	if dst != (offset != 0) && workflowversion.Legacy(l.Context(), "calendar") {
+		dst = offset != 0
+	}
+	tbl.RawSetString("isdst", lua.LBool(dst))
 
 	l.Push(tbl)
 	return 1
 }
 
-func formatDate(format string, t time.Time) string {
+func formatDate(l *lua.LState, format string, t time.Time) string {
 	switch format {
 	case "%c":
 		return t.Format("Mon Jan _2 15:04:05 2006")
@@ -151,7 +157,18 @@ func formatDate(format string, t time.Time) string {
 	for i := 0; i < len(format); i++ {
 		if format[i] == '%' && i+1 < len(format) {
 			i++
-			b.WriteString(formatSpecifier(format[i], t))
+			spec := format[i]
+			if (spec == 'U' || spec == 'W' || spec == 'G' || spec == 'V') && workflowversion.Legacy(l.Context(), "calendar") {
+				switch spec {
+				case 'U', 'W':
+					spec = 'V'
+				case 'G', 'V':
+					b.WriteByte('%')
+					b.WriteByte(spec)
+					continue
+				}
+			}
+			b.WriteString(formatSpecifier(spec, t))
 		} else {
 			b.WriteByte(format[i])
 		}

@@ -92,6 +92,8 @@ Formats timestamp as string or returns date table.
 | %Z | Timezone name | "MST" |
 | %% | Literal % | "%" |
 
+Temporal histories recorded before the calendar correction retain the original ISO week values for `%U` and `%W`, literal `%G` and `%V`, and the former offset-based `isdst` calculation.
+
 **Date table fields (when format is "*t"):**
 
 | Field | Type | Notes |
