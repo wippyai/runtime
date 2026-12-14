@@ -576,6 +576,8 @@ Builder exec raises on an empty host or a builder carrying a name, queued
 messages or nonempty launch options. Derive a separate branch from the
 context builder for synchronous calls.
 
+Each spawn sends the builder’s startup messages in the order added. Reusing the builder or deriving another builder keeps the original messages available for later launches.
+
 A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 
 ## Example
