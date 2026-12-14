@@ -60,7 +60,8 @@ func init() {
 		nil,
 	)
 
-	// Set cancel function for Future type
+	// Keep cancellation available to Go callers using future.New.
+	// Futures created by this module bind their own handler in newFuture.
 	future.CancelFunc = futureCancelImpl
 
 	moduleTable = lua.CreateTable(0, 4)
@@ -473,10 +474,8 @@ func contractOpen(l *lua.LState) int {
 	var scope attrs.Bag
 	hasScope := queryArgs != nil || wrapper.values != nil
 
-	scopeIndex := 3
-	if l.GetTop() >= 2 && l.Get(2).Type() == lua.LTNil {
-		scopeIndex = 2
-	}
+	// The receiver occupies slot 1 even when slot 2 is a nil binding ID.
+	const scopeIndex = 3
 	if l.GetTop() >= scopeIndex && l.Get(scopeIndex).Type() == lua.LTTable {
 		hasScope = true
 	}
@@ -777,7 +776,7 @@ func callMethodAsync(l *lua.LState, wrapper *InstanceWrapper, method string, arg
 		return 2
 	}
 
-	f := future.New(topic, ch)
+	f := newFuture(topic, ch)
 	proc.SetTopicHandler(topic, f.CreateHandler())
 
 	yield := AcquireAsyncCallYield()
@@ -792,6 +791,10 @@ func callMethodAsync(l *lua.LState, wrapper *InstanceWrapper, method string, arg
 
 	l.Push(yield)
 	return -1
+}
+
+func newFuture(topic string, ch *engine.Channel) *future.Future {
+	return future.NewWithCancel(topic, ch, futureCancelImpl)
 }
 
 func futureCancelImpl(l *lua.LState) int {

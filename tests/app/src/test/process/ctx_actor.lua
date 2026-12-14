@@ -38,7 +38,7 @@ local function main()
 	local event = result.value
 	assert.eq(event.kind, process.event.EXIT, "got EXIT event")
 	assert.eq(event.from, child_pid, "event from child")
-	assert.is_nil(event.error, "worker exited without error (actor was injected correctly)")
+	assert.is_nil(event.result.error, "worker exited without error (actor was injected correctly)")
 
 	return true
 end

@@ -401,6 +401,37 @@ func TestStore_Cancel(t *testing.T) {
 	})
 }
 
+func TestStore_CancelDuringClose(t *testing.T) {
+	store := NewStore()
+	var order []int
+	cancelFirst := store.AddCleanup(func() error {
+		order = append(order, 1)
+		return nil
+	})
+	store.AddCleanup(func() error {
+		order = append(order, 2)
+		return nil
+	})
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	store.AddCleanup(func() error {
+		close(started)
+		<-resume
+		order = append(order, 3)
+		return nil
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- store.Close() }()
+	<-started
+	cancelFirst()
+	count := store.liveCleanups()
+	close(resume)
+	require.NoError(t, <-done)
+	assert.Zero(t, count)
+	assert.Equal(t, []int{3, 2, 1}, order)
+}
+
 func TestStore_PooledReuseStartsEmpty(t *testing.T) {
 	store := NewStore()
 	_ = store.AddCleanup(func() error { return nil })

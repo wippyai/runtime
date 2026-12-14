@@ -10,9 +10,13 @@ local function main()
 		error("request_id mismatch: expected req-123, got " .. tostring(request_id))
 	end
 
-	local user_id = ctx.get("user_id")
-	if user_id ~= 42 then
-		error("user_id mismatch: expected 42, got " .. tostring(user_id))
+	local values, err = ctx.all()
+	if err then
+		error(err)
+	end
+	local user_id = values.user_id
+	if math.type(user_id) ~= "integer" or tostring(user_id) ~= "9007199254740993" then
+		error("context lost integer precision: " .. tostring(user_id))
 	end
 
 	local is_admin = ctx.get("is_admin")

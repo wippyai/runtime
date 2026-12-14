@@ -584,7 +584,7 @@ func TestErrors(t *testing.T) {
 		{ErrClientReferenceEmpty, "client reference is required"},
 		{ErrTaskQueueEmpty, "task queue is required"},
 		{ErrMaxConcurrentActivityInvalid, "max concurrent activity execution size must be > 0"},
-		{ErrMaxConcurrentWorkflowInvalid, "max concurrent workflow task execution size must be > 0"},
+		{ErrMaxConcurrentWorkflowInvalid, "max concurrent workflow task execution size must be at least 2"},
 		{ErrMaxConcurrentWorkflowTaskPollersInvalid, "max concurrent workflow task pollers cannot be 1"},
 		{ErrWorkerActivitiesPerSecondInvalid, "worker activities per second cannot be negative"},
 		{ErrWorkerLocalActivitiesPerSecondInvalid, "worker local activities per second cannot be negative"},

@@ -283,23 +283,7 @@ func TestService_ConfiguredSeedConvergesAfterOfflineStart(t *testing.T) {
 	// Keep both protocols bound while the joiner starts. A find-free/close
 	// handoff lets the joiner's own automatic allocator take the seed port.
 	// The transport is not a membership node until seed.Start consumes it.
-	var seedTransport *memberlist.NetTransport
-	var err error
-	for range 32 {
-		var port int
-		port, err = freeLoopbackPort(t)
-		if err != nil {
-			continue
-		}
-		seedTransport, err = memberlist.NewNetTransport(&memberlist.NetTransportConfig{
-			BindAddrs: []string{"127.0.0.1"}, BindPort: port,
-		})
-		if err == nil {
-			break
-		}
-	}
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = seedTransport.Shutdown() })
+	seedTransport := loopbackTransport(t)
 	seedPort := seedTransport.GetAutoBindPort()
 
 	joiner := NewService(Config{

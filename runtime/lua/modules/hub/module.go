@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	bootauth "github.com/wippyai/runtime/boot/deps/auth"
 	boothub "github.com/wippyai/runtime/boot/deps/hub"
 	"github.com/wippyai/runtime/runtime/security"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Options configure the hub module.
@@ -1333,13 +1335,17 @@ func tableInt32(l *lua.LState, tbl *lua.LTable, key string) (int32, bool, *lua.E
 	if val == lua.LNil {
 		return 0, false, nil
 	}
-	if num, ok := val.(lua.LNumber); ok {
-		return int32(num), true, nil
+	switch n := val.(type) {
+	case lua.LNumber:
+		if n >= math.MinInt32 && n <= math.MaxInt32 && math.Trunc(float64(n)) == float64(n) {
+			return int32(n), true, nil
+		}
+	case lua.LInteger:
+		if n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true, nil
+		}
 	}
-	if num, ok := val.(lua.LInteger); ok {
-		return int32(num), true, nil
-	}
-	return 0, false, invalidOptionError(l, key, "number", val)
+	return 0, false, invalidOptionError(l, key, "32-bit integer", val)
 }
 
 func tableDuration(l *lua.LState, tbl *lua.LTable, key string) (time.Duration, bool, *lua.Error) {
@@ -1389,10 +1395,9 @@ func tableEnumVisibility(l *lua.LState, tbl *lua.LTable, key string) (modulev1.V
 	}
 
 	switch v := val.(type) {
-	case lua.LNumber:
-		return modulev1.Visibility(v), true, nil
-	case lua.LInteger:
-		return modulev1.Visibility(v), true, nil
+	case lua.LNumber, lua.LInteger:
+		n, ok, err := tableInt32(l, tbl, key)
+		return modulev1.Visibility(n), ok, err
 	case lua.LString:
 		visibility, ok := parseVisibility(string(v))
 		if !ok {
@@ -1411,10 +1416,9 @@ func tableEnumModuleType(l *lua.LState, tbl *lua.LTable, key string) (modulev1.M
 	}
 
 	switch v := val.(type) {
-	case lua.LNumber:
-		return modulev1.ModuleType(v), true, nil
-	case lua.LInteger:
-		return modulev1.ModuleType(v), true, nil
+	case lua.LNumber, lua.LInteger:
+		n, ok, err := tableInt32(l, tbl, key)
+		return modulev1.ModuleType(n), ok, err
 	case lua.LString:
 		moduleType, ok := parseModuleType(string(v))
 		if !ok {
@@ -1433,10 +1437,9 @@ func tableEnumSortOrder(l *lua.LState, tbl *lua.LTable, key string) (modulev1.Mo
 	}
 
 	switch v := val.(type) {
-	case lua.LNumber:
-		return modulev1.ModuleSortOrder(v), true, nil
-	case lua.LInteger:
-		return modulev1.ModuleSortOrder(v), true, nil
+	case lua.LNumber, lua.LInteger:
+		n, ok, err := tableInt32(l, tbl, key)
+		return modulev1.ModuleSortOrder(n), ok, err
 	case lua.LString:
 		sortOrder, ok := parseSortOrder(string(v))
 		if !ok {
@@ -1517,8 +1520,26 @@ func parseDuration(val lua.LValue) (time.Duration, bool) {
 		}
 		return d, true
 	case lua.LNumber:
-		return time.Duration(v) * time.Second, true
+		seconds := float64(v)
+		// At either limit, the nearest float in seconds is already outside int64 nanoseconds.
+		const limit = float64(1<<63) / float64(time.Second)
+		if !(seconds > -limit && seconds < limit) {
+			return 0, false
+		}
+		ns := seconds * float64(time.Second)
+		if seconds != 0 && math.Abs(ns) < 1 {
+			return 0, false
+		}
+		if math.Abs(ns) < 1<<53 {
+			return time.Duration(ns), true
+		}
+		// Scaling the full value here would round to a multiple of several nanoseconds.
+		whole, fraction := math.Modf(seconds)
+		return time.Duration(whole)*time.Second + time.Duration(fraction*float64(time.Second)), true
 	case lua.LInteger:
+		if int64(v) < math.MinInt64/int64(time.Second) || int64(v) > math.MaxInt64/int64(time.Second) {
+			return 0, false
+		}
 		return time.Duration(v) * time.Second, true
 	default:
 		return 0, false
@@ -1784,7 +1805,7 @@ func stringSliceToTable(_ *lua.LState, values []string) *lua.LTable {
 	return items
 }
 
-func formatTime(ts interface{ AsTime() time.Time }) string {
+func formatTime(ts *timestamppb.Timestamp) string {
 	if ts == nil {
 		return ""
 	}

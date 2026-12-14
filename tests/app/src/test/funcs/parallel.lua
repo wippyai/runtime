@@ -1,39 +1,19 @@
 -- SPDX-License-Identifier: MPL-2.0
 
--- Test: Parallel async execution
+-- All five workers must reach the gate before any of them can return.
 local assert = require("assert2")
-local funcs = require("funcs")
-local time = require("time")
+local gate = require("gate")
 
 local function main()
-	local start = time.now()
-
-	-- Start 5 slow operations in parallel (100ms each)
-	local futures = {}
-	for i = 1, 5 do
-		futures[i] = funcs.async("app.test.funcs:slow", 100, "task-" .. i)
+	local futures, release = gate.start(5)
+	release()
+	for index = 1, 5 do
+		local future = futures[index]
+		if not future then error("missing future " .. index) end
+		local payload = future:response():receive()
+		assert.not_nil(payload, "worker returned a result")
+		assert.eq(payload:data(), index, "result belongs to this future")
 	end
-
-	-- Receive all
-	local results = {}
-	for _, f in ipairs(futures) do
-		local payload = f:response():receive()
-		results[i] = payload:data()
-	end
-
-	local elapsed = time.now():sub(start)
-	local elapsed_ms = elapsed:milliseconds()
-
-	-- All should have results
-	for i, r in ipairs(results) do
-		assert.not_nil(r, "result " .. i .. " not nil")
-		assert.eq(r.value, "task-" .. i, "result " .. i .. " has correct value")
-	end
-
-	-- Parallel execution should be faster than sequential (5*100=500ms)
-	-- Allow some overhead but should be well under 400ms for parallel
-	assert.ok(elapsed_ms < 400, "parallel execution faster than sequential: " .. elapsed_ms .. "ms")
-
 	return true
 end
 
