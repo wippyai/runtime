@@ -204,13 +204,14 @@ Forces garbage collection.
 
 **Permissions:** Requires `system.gc` on `gc`.
 
-### set_percent(percent: integer) → number, error
+### set_percent(percent: integer, exact?: boolean) → number, error
 
 Sets the GC target percentage and returns the previous value. Invalid numeric settings leave the current target unchanged.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | percent | integer | yes | - | GC target percentage (100 = GC when heap doubles) |
+| exact | boolean | no | false | Return -1 for a previously disabled target |
 
 **Returns:** `number, error` - previous percentage or nil + structured error
 
@@ -224,11 +225,11 @@ Sets the GC target percentage and returns the previous value. Invalid numeric se
 
 **Permissions:** Requires `system.gc` on `gc_percent`.
 
-**Notes:** A negative target disables percentage-based collection. The previous disabled setting is returned as -1 so it can be restored. The soft memory limit still applies.
+**Notes:** A negative target disables percentage-based collection. By default a previously disabled target is reported as 100 for compatibility. Pass true as the second argument to capture the actual setting when saving it for restoration. The soft memory limit still applies.
 
-### get_percent() → number, error
+### get_percent(exact?: boolean) → number, error
 
-Returns the configured GC target percentage, or -1 when percentage-based collection is disabled.
+Returns the configured GC target percentage. When percentage-based collection is disabled, the default result is 100. Use `get_percent(true)` to distinguish a disabled target (-1) from an explicit target of 100.
 
 **Returns:** `number, error` - percentage or nil + structured error
 
@@ -699,7 +700,7 @@ print("Current allocation:", alloc)
 local ok, err = system.gc.collect()
 if err then error(err) end
 
-local old_pct, err = system.gc.set_percent(200)
+local old_pct, err = system.gc.set_percent(200, true)
 if err then error(err) end
 print("Previous GC percent:", old_pct)
 

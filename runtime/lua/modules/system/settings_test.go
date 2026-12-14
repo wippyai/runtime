@@ -26,11 +26,18 @@ func TestSettingsRoundTrip(t *testing.T) {
 		defer debug.SetGCPercent(debug.SetGCPercent(-1))
 		require.NoError(t, l.DoString(`
     local gc = system.gc
-    local observed = assert(gc.get_percent())
-    local previous = assert(gc.set_percent(150))
+    assert(gc.get_percent() == 100)
+    assert(gc.get_percent(false) == 100)
+    assert(gc.set_percent(-1) == 100)
+    assert(gc.set_percent(-1, false) == 100)
+    local observed = assert(gc.get_percent(true))
+    local previous = assert(gc.set_percent(150, true))
     assert(observed == -1 and previous == -1, "disabled setting was lost")
     assert(gc.set_percent(previous) == 150)
-    assert(gc.get_percent() == observed)
+    assert(gc.get_percent(true) == observed)
+    assert(gc.get_percent() == 100)
+    assert(not pcall(gc.set_percent, 200, "invalid"))
+    assert(gc.get_percent(true) == -1)
   `))
 	})
 	for _, limit := range []int64{math.MaxInt64, 1<<53 + 1} {
@@ -123,8 +130,8 @@ func TestGCPercentBoundaries(t *testing.T) {
 	require.NoError(t, l.DoString(`
 		local gc = system.gc
 		assert(gc.set_percent(-4294967296) == 137)
-		assert(gc.get_percent() == -1)
-		assert(gc.set_percent(2147483647) == -1)
+		assert(gc.get_percent(true) == -1)
+		assert(gc.set_percent(2147483647, true) == -1)
 		assert(gc.get_percent() == 2147483647)
 		assert(gc.set_percent(150.0) == 2147483647)
 		assert(gc.get_percent() == 150)

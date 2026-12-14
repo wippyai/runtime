@@ -57,3 +57,29 @@ func TestMemoryLimitResultTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestGCPercentCallTypes(t *testing.T) {
+	data, err := ModuleTypes().Encode()
+	require.NoError(t, err)
+	manifest, err := io.DecodeManifest(data)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		call    string
+		invalid bool
+	}{
+		{"get_percent()", false},
+		{"get_percent(true)", false},
+		{"set_percent(100)", false},
+		{"set_percent(-1, true)", false},
+		{"set_percent(100, 'yes')", true},
+		{"get_percent(42)", true},
+	} {
+		t.Run(tc.call, func(t *testing.T) {
+			checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+			source := "local gc = require('system').gc\nlocal p: number = gc." + tc.call + "\nreturn p"
+			_, diagnostics, err := checker.Check(source, "gc_percent.lua", map[string]*io.Manifest{"system": manifest})
+			require.NoError(t, err)
+			require.Equal(t, tc.invalid, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
+		})
+	}
+}

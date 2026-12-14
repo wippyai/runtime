@@ -62,8 +62,8 @@ var memoryType = typ.NewInterface("system.memory", []typ.Method{
 // gc submodule type
 var gcType = typ.NewInterface("system.gc", []typ.Method{
 	{Name: "collect", Type: typ.Func().Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "set_percent", Type: typ.Func().Param("percent", typ.Number).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "get_percent", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "set_percent", Type: typ.Func().Param("percent", typ.Number).OptParam("exact", typ.Boolean).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "get_percent", Type: typ.Func().OptParam("exact", typ.Boolean).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
 })
 
 // runtime submodule type

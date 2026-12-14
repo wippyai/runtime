@@ -313,7 +313,11 @@ func setGCPercent(l *lua.LState) int {
 	if percent < 0 {
 		percent = -1
 	}
+	exact := l.OptBool(2, false)
 	old := debug.SetGCPercent(int(percent))
+	if old < 0 && !exact {
+		old = 100
+	}
 
 	l.Push(lua.LNumber(old))
 	l.Push(lua.LNil)
@@ -334,6 +338,7 @@ func getGCPercent(l *lua.LState) int {
 		return 2
 	}
 
+	exact := l.OptBool(1, false)
 	// Read without temporarily disabling percentage-based collection.
 	gcSampleMu.Lock()
 	metrics.Read(gcSample)
@@ -341,7 +346,11 @@ func getGCPercent(l *lua.LState) int {
 	gcSampleMu.Unlock()
 	// Go exports its disabled value (-1) as an unsigned metric.
 	if percent == math.MaxUint64 {
-		l.Push(lua.LNumber(-1))
+		if exact {
+			l.Push(lua.LNumber(-1))
+		} else {
+			l.Push(lua.LNumber(100))
+		}
 	} else {
 		l.Push(lua.LNumber(percent))
 	}
