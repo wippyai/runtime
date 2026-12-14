@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -36,6 +37,7 @@ const (
 
 	// queue-side declare-time defaults (Config.DriverOptions["sqs"])
 	optionQueueDefaultVisibilityTimeout = "default_visibility_timeout"
+	optionMsgPackEnvelope               = "msgpack_envelope"
 
 	// per-publish keys on the "sqs.*" namespace — typed on SendMessage
 	publishDelaySeconds = "sqs.delay_seconds"
@@ -44,9 +46,10 @@ const (
 )
 
 type declaredQueue struct {
-	cfg  *queueapi.Config
-	name string
-	url  string
+	cfg      *queueapi.Config
+	name     string
+	url      string
+	envelope bool
 }
 
 // Driver implements the AWS SQS queue driver.
@@ -125,7 +128,9 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 	client := d.client
 	var cfg *queueapi.Config
 	var url, name string
+	var envelope bool
 	if exists {
+		envelope = q.envelope
 		cfg = q.cfg
 		url = q.url
 		name = q.name
@@ -160,6 +165,10 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 			return apierror.New(apierror.Invalid, "sqs marshal body").WithCause(err).WithRetryable(apierror.False)
 		}
 
+		if codec == payload.MsgPack && !envelope && !utf8.Valid(body) {
+			// The SDK would silently replace invalid UTF-8 with replacement characters.
+			return apierror.New(apierror.Invalid, "sqs: binary MessagePack requires msgpack_envelope after upgrading readers").WithRetryable(apierror.False)
+		}
 		if codec == payload.MsgPack && len(body) == 0 {
 			return apierror.New(apierror.Invalid, "sqs: empty MessagePack body").WithRetryable(apierror.False)
 		}
@@ -176,10 +185,10 @@ func (d *Driver) Publish(ctx context.Context, queueID registry.ID, msgs ...*queu
 		}
 		attrBytes := messageAttributeBytes(entry.MessageAttributes)
 		bodyLimit := sqsByteLimit - attrBytes
-		if len(body) > bodyLimit || (codec == payload.MsgPack && len(msgpackPrefix)+base64.StdEncoding.EncodedLen(len(body)) > bodyLimit) {
+		if len(body) > bodyLimit || (envelope && len(msgpackPrefix)+base64.StdEncoding.EncodedLen(len(body)) > bodyLimit) {
 			return apierror.New(apierror.Invalid, fmt.Sprintf("sqs: message %d exceeds the 1 MiB limit", i+1)).WithRetryable(apierror.False)
 		}
-		wireBody := encodeBody(codec, body)
+		wireBody := encodeBody(envelope, body)
 		entry.MessageBody = aws.String(wireBody)
 		largest = max(largest, len(wireBody)+attrBytes)
 		entries = append(entries, entry)
@@ -667,6 +676,17 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		return err
 	}
 
+	// Old readers cannot decode framed messages. A publisher must opt in
+	// after every reader of this queue understands the envelope.
+	var envelope bool
+	if raw, present := cfg.DriverBag("sqs")[optionMsgPackEnvelope]; present {
+		enabled, ok := raw.(bool)
+		if !ok || (enabled && queueCodec(cfg) != payload.MsgPack) {
+			return apierror.New(apierror.Invalid, "sqs: msgpack_envelope requires a boolean and can only be enabled for MessagePack").WithRetryable(apierror.False)
+		}
+		envelope = enabled
+	}
+
 	visTimeout, err := queueVisibilityTimeout(cfg)
 	if err != nil {
 		return err
@@ -681,6 +701,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 		err := ctx.Err()
 		if err == nil {
 			existing.cfg = cfg
+			existing.envelope = envelope
 		}
 		d.mu.Unlock()
 		return err
@@ -698,7 +719,7 @@ func (d *Driver) DeclareQueue(ctx context.Context, queueID registry.ID, cfg *que
 	d.mu.Lock()
 	err = ctx.Err()
 	if err == nil {
-		d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg}
+		d.queues[queueID] = &declaredQueue{name: name, url: url, cfg: cfg, envelope: envelope}
 	}
 	d.mu.Unlock()
 	return err

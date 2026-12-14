@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/stretchr/testify/require"
+	"github.com/wippyai/runtime/api/attrs"
 	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	queueapi "github.com/wippyai/runtime/api/queue"
@@ -20,7 +23,7 @@ func TestMessagePackBodyRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	q := registry.NewID("test", fmt.Sprintf("mp-%d", time.Now().UnixNano()))
-	require.NoError(t, d.DeclareQueue(ctx, q, &queueapi.Config{Codec: payload.MsgPack}))
+	require.NoError(t, d.DeclareQueue(ctx, q, envelopeConfig(true)))
 	deliveries := make(chan *queueapi.Delivery, 3)
 	stop, err := d.Attach(ctx, q, &queueapi.ConsumerOptions{}, deliveries)
 	require.NoError(t, err)
@@ -49,7 +52,7 @@ func TestPublishRejectsEmptyMessagePackBeforeSendingBatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	q := registry.NewID("test", fmt.Sprintf("mp-empty-%d", time.Now().UnixNano()))
-	require.NoError(t, d.DeclareQueue(ctx, q, &queueapi.Config{Codec: payload.MsgPack}))
+	require.NoError(t, d.DeclareQueue(ctx, q, envelopeConfig(true)))
 	msgs := make([]*queueapi.Message, sqsBatchLimit+1)
 	for i := range msgs {
 		msgs[i] = queueapi.NewMessage(payload.NewPayload([]byte{42}, payload.MsgPack))
@@ -68,8 +71,8 @@ func TestPublishRejectsEmptyMessagePackBeforeSendingBatch(t *testing.T) {
 
 func TestSQSBodyEncoding(t *testing.T) {
 	raw := []byte{0x81, 0xa1, 0x61, 0}
-	require.Equal(t, "wippy:msgpack:v1:gaFhAA==", encodeBody(payload.MsgPack, raw))
-	got, err := decodeBody(payload.MsgPack, encodeBody(payload.MsgPack, raw))
+	require.Equal(t, "wippy:msgpack:v1:gaFhAA==", encodeBody(true, raw))
+	got, err := decodeBody(payload.MsgPack, encodeBody(true, raw))
 	require.NoError(t, err)
 	require.Equal(t, raw, got)
 	for _, v := range []string{"wippy:msgpack:v1:", "wippy:msgpack:v1:!!", "wippy:msgpack:v1:\n", "wippy:msgpack:v2:Kg=="} {
@@ -80,7 +83,7 @@ func TestSQSBodyEncoding(t *testing.T) {
 		{payload.JSON, `{"name":"Olá"}`},
 		{payload.String, "wippy:msgpack:v1:AA=="},
 	} {
-		require.Equal(t, test.body, encodeBody(test.codec, []byte(test.body)))
+		require.Equal(t, test.body, encodeBody(false, []byte(test.body)))
 		got, err = decodeBody(test.codec, test.body)
 		require.NoError(t, err)
 		require.Equal(t, []byte(test.body), got)
@@ -88,4 +91,37 @@ func TestSQSBodyEncoding(t *testing.T) {
 	legacy, err := decodeBody(payload.MsgPack, "*")
 	require.NoError(t, err)
 	require.Equal(t, []byte{42}, legacy)
+}
+
+func envelopeConfig(enabled any) *queueapi.Config {
+	return &queueapi.Config{Codec: payload.MsgPack, DriverOptions: attrs.Bag{"sqs": attrs.Bag{"msgpack_envelope": enabled}}}
+}
+
+func TestMessagePackPublisherRollout(t *testing.T) {
+	d := setupDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	q := registry.NewID("test", fmt.Sprintf("mp-change-%d", time.Now().UnixNano()))
+	legacy := &queueapi.Config{Codec: payload.MsgPack}
+	require.NoError(t, d.DeclareQueue(ctx, q, legacy))
+	url := aws.String(d.queues[q].url)
+	checkWire := func(want string) {
+		t.Helper()
+		msg := queueapi.NewMessage(payload.NewPayload([]byte{42}, payload.MsgPack))
+		require.NoError(t, d.Publish(ctx, q, msg))
+		result, err := d.client.ReceiveMessage(ctx, &awssqs.ReceiveMessageInput{QueueUrl: url, WaitTimeSeconds: 2})
+		require.NoError(t, err)
+		require.Len(t, result.Messages, 1)
+		require.Equal(t, want, aws.ToString(result.Messages[0].Body))
+		_, err = d.client.DeleteMessage(ctx, &awssqs.DeleteMessageInput{QueueUrl: url, ReceiptHandle: result.Messages[0].ReceiptHandle})
+		require.NoError(t, err)
+	}
+	checkWire("*")
+	require.ErrorContains(t, d.Publish(ctx, q, queueapi.NewMessage(payload.NewPayload([]byte{0x81, 0xa1, 0x61, 0}, payload.MsgPack))), "msgpack_envelope")
+	require.NoError(t, d.DeclareQueue(ctx, q, envelopeConfig(true)))
+	checkWire("wippy:msgpack:v1:Kg==")
+	require.ErrorContains(t, d.DeclareQueue(ctx, q, envelopeConfig("true")), "msgpack_envelope")
+	checkWire("wippy:msgpack:v1:Kg==")
+	require.NoError(t, d.DeclareQueue(ctx, q, envelopeConfig(false)))
+	checkWire("*")
 }

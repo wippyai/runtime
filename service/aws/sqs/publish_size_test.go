@@ -26,7 +26,7 @@ func TestPublishRespectsSQSByteLimit(t *testing.T) {
 	tc := systempayload.NewTranscoder()
 	msgpack.Register(tc)
 	d := &Driver{tc: tc, queues: map[registry.ID]*declaredQueue{
-		q: {url: "https://sqs.us-east-1.amazonaws.com/1234/size", cfg: &queueapi.Config{Codec: payload.MsgPack}},
+		q: {url: "https://sqs.us-east-1.amazonaws.com/1234/size", cfg: envelopeConfig(true), envelope: true},
 	}}
 
 	// Capture SDK sends before transport. ElasticMQ 1.6 enforces a smaller batch limit.
