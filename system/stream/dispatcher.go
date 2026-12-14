@@ -73,7 +73,7 @@ func (e *Entry) Writer() io.Writer {
 type ScannerEntry struct {
 	lastErr  error
 	scanner  *bufio.Scanner
-	lastText string
+	scanning atomic.Bool
 	done     bool
 }
 
@@ -310,12 +310,21 @@ func GetScanner(table *resource.Table, id uint64) (*ScannerEntry, error) {
 	return val.(*ScannerEntry), nil
 }
 
-// ScanNext advances the scanner and returns the result.
+var errScanInProgress = errors.New("scan already in progress")
+
+// ScanNext advances the scanner and returns the result. Only one scan may be
+// in flight per scanner. Waiting for a blocked scan here could occupy every
+// dispatcher worker and prevent the stream close that wakes the reader.
 func ScanNext(table *resource.Table, scannerID uint64) (streamapi.ScanResult, error) {
 	entry, err := GetScanner(table, scannerID)
 	if err != nil {
 		return streamapi.ScanResult{}, err
 	}
+
+	if !entry.scanning.CompareAndSwap(false, true) {
+		return streamapi.ScanResult{}, errScanInProgress
+	}
+	defer entry.scanning.Store(false)
 
 	if entry.done {
 		return streamapi.ScanResult{
@@ -326,10 +335,9 @@ func ScanNext(table *resource.Table, scannerID uint64) (streamapi.ScanResult, er
 	}
 
 	if entry.scanner.Scan() {
-		entry.lastText = entry.scanner.Text()
 		return streamapi.ScanResult{
 			HasToken: true,
-			Text:     entry.lastText,
+			Text:     entry.scanner.Text(),
 			Error:    "",
 		}, nil
 	}

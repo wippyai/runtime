@@ -30,11 +30,12 @@ type timerEntry struct {
 	// epoch + chID are non-zero when the timer was started by an
 	// engine ephemeral router yield. They let StopByChID find the
 	// entry without holding the internal id.
-	epoch    uint64
-	chID     uint64
-	ID       uint64
-	Duration time.Duration
-	Canceled bool
+	epoch      uint64
+	chID       uint64
+	ID         uint64
+	Duration   time.Duration
+	Canceled   bool
+	generation uint64
 }
 
 // tickerEntry tracks an active ticker.
@@ -122,9 +123,25 @@ func (m *TimerManager) StartTimer(cmd clockapi.TimerStartCmd, resume func(data a
 	}
 	m.timers[timerID] = timer
 
-	m.env.NewTimer(cmd.Duration, workflow.TimerOptions{}, nil, func(_ *commonpb.Payloads, err error) {
+	m.scheduleTimer(timer)
+
+	resume(clockapi.TimerStartResult{
+		ID: timerID,
+		Stop: func() {
+			if t, ok := m.timers[timerID]; ok {
+				t.Canceled = true
+				delete(m.timers, timerID)
+			}
+		},
+	}, nil)
+}
+
+func (m *TimerManager) scheduleTimer(scheduled *timerEntry) {
+	// A pending SDK callback must not keep the entry or its builder alive.
+	timerID, generation := scheduled.ID, scheduled.generation
+	m.env.NewTimer(scheduled.Duration, workflow.TimerOptions{}, nil, func(_ *commonpb.Payloads, err error) {
 		t, ok := m.timers[timerID]
-		if !ok || t.Canceled {
+		if !ok || t.Canceled || t.generation != generation {
 			return
 		}
 		delete(m.timers, timerID)
@@ -139,16 +156,6 @@ func (m *TimerManager) StartTimer(cmd clockapi.TimerStartCmd, resume func(data a
 			Payloads: payload.Payloads{buildFirePayload(t.build, t.genRef, m.env.Now())},
 		})
 	})
-
-	resume(clockapi.TimerStartResult{
-		ID: timerID,
-		Stop: func() {
-			if t, ok := m.timers[timerID]; ok {
-				t.Canceled = true
-				delete(m.timers, timerID)
-			}
-		},
-	}, nil)
 }
 
 // StopTimer cancels an active timer.
@@ -172,36 +179,15 @@ func (m *TimerManager) ResetTimer(timerID uint64, duration time.Duration, resume
 		return
 	}
 
-	timer.Canceled = true
-	delete(m.timers, timerID)
-
-	newTimer := &timerEntry{
-		ID:       timerID,
-		PID:      timer.PID,
-		Topic:    timer.Topic,
-		Duration: duration,
-		build:    timer.build,
-		genRef:   timer.genRef,
+	// Older histories let the first callback for this ID fire the replacement.
+	// Record the decision at reset, before scheduling the new deadline.
+	if m.env.GetVersion("wippy/temporal/timer-reset", workflow.DefaultVersion, 1, nil) == workflow.DefaultVersion {
+		timer.epoch, timer.chID = 0, 0
+	} else {
+		timer.generation++
 	}
-	m.timers[timerID] = newTimer
-
-	m.env.NewTimer(duration, workflow.TimerOptions{}, nil, func(_ *commonpb.Payloads, err error) {
-		t, ok := m.timers[timerID]
-		if !ok || t.Canceled {
-			return
-		}
-		delete(m.timers, timerID)
-
-		if err != nil {
-			m.replayLog.Debug("timer reset error", zap.Uint64("timer_id", timerID), zap.Error(err))
-			return
-		}
-
-		*m.signalQueue = append(*m.signalQueue, incomingSignal{
-			Name:     t.Topic,
-			Payloads: payload.Payloads{buildFirePayload(t.build, t.genRef, m.env.Now())},
-		})
-	})
+	timer.Duration = duration
+	m.scheduleTimer(timer)
 
 	resume(true, nil)
 }

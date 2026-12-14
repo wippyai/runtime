@@ -3,6 +3,7 @@
 package process
 
 import (
+	"slices"
 	"strings"
 
 	lua "github.com/wippyai/go-lua"
@@ -26,8 +27,8 @@ type Spawner struct {
 	scope    secapi.Scope
 	values   ctxapi.Values
 	options  attrs.Bag
+	messages *startupMessage
 	name     string
-	messages []*relay.Message
 	hasActor bool
 	hasScope bool
 	hasOpts  bool
@@ -206,6 +207,30 @@ func spawnerWithName(l *lua.LState) int {
 	return 1
 }
 
+// Builders share an immutable prefix. Appending one template takes constant
+// space. Each launch owns the relay messages and payload slices that the
+// scheduler may clear after delivery. Lua values keep their existing identity.
+type startupMessage struct {
+	previous *startupMessage
+	topic    string
+	payloads payload.Payloads
+	index    int
+}
+
+func (s *Spawner) launchMessages() []*relay.Message {
+	if s.messages == nil {
+		return nil
+	}
+	out := make([]*relay.Message, s.messages.index+1)
+	for template := s.messages; template != nil; template = template.previous {
+		msg := relay.AcquireMessage()
+		msg.Topic = template.topic
+		msg.Payloads = slices.Clone(template.payloads)
+		out[template.index] = msg
+	}
+	return out
+}
+
 // spawnerWithMessage adds a message to be sent after spawn (or to existing process if name taken)
 func spawnerWithMessage(l *lua.LState) int {
 	ud := l.CheckUserData(1)
@@ -221,21 +246,19 @@ func spawnerWithMessage(l *lua.LState) int {
 		return 0
 	}
 
-	var payloads payload.Payloads
-	for i := 3; i <= l.GetTop(); i++ {
-		payloads = append(payloads, payload.NewPayload(l.Get(i), payload.Lua))
+	msg := &startupMessage{topic: topic, previous: spawner.messages}
+	if msg.previous != nil {
+		msg.index = msg.previous.index + 1
+	}
+	if n := l.GetTop() - 2; n > 0 {
+		msg.payloads = make(payload.Payloads, n)
+		for i := range msg.payloads {
+			msg.payloads[i] = payload.NewPayload(l.Get(i+3), payload.Lua)
+		}
 	}
 
-	msg := relay.AcquireMessage()
-	msg.Topic = topic
-	msg.Payloads = payloads
-
-	newMessages := make([]*relay.Message, len(spawner.messages)+1)
-	copy(newMessages, spawner.messages)
-	newMessages[len(spawner.messages)] = msg
-
 	newSpawner := cloneSpawner(spawner)
-	newSpawner.messages = newMessages
+	newSpawner.messages = msg
 
 	value.PushTypedUserData(l, newSpawner, spawnerTypeName)
 	return 1
@@ -518,7 +541,7 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		Input:    payloads,
 		Context:  buildSpawnerContext(spawner),
 		Options:  options,
-		Messages: spawner.messages,
+		Messages: spawner.launchMessages(),
 	}
 
 	l.Push(yield)
@@ -565,7 +588,7 @@ func spawnerExec(l *lua.LState) int {
 	case spawner.name != "":
 		l.RaiseError("exec does not support with_name")
 		return 0
-	case len(spawner.messages) > 0:
+	case spawner.messages != nil:
 		l.RaiseError("exec does not support with_message")
 		return 0
 	case len(spawner.options) > 0:

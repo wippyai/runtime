@@ -310,3 +310,103 @@ func TestFileLoader(t *testing.T) {
 		}
 	})
 }
+
+func TestFileLoaderSkipDirectoryBoundaries(t *testing.T) {
+	t.Setenv("SKIP_TEST_DIRS", "cache,generated/assets")
+	f := fstest.MapFS{
+		"src/cache/pkg/a.yaml":           {},
+		"src/precache/pkg/b.yaml":        {},
+		"src/generated/assets/c.yaml":    {},
+		"src/pregenerated/assets/d.yaml": {},
+		"src/vendor_node_modules/e.yaml": {},
+		"src/node_modules/f.yaml":        {},
+	}
+	loader := NewFileLoader(nil)
+	for _, root := range []string{".", "src", "src/cache/pkg", "src/precache/pkg"} {
+		t.Run(root, func(t *testing.T) {
+			var got []*FilePayload
+			var err error
+			if root == "." {
+				got, err = loader.LoadFS(f)
+			} else {
+				got, err = loader.LoadDir(f, root)
+			}
+			require.NoError(t, err)
+			var names []string
+			for _, file := range got {
+				names = append(names, file.Source())
+			}
+			switch root {
+			case "src/cache/pkg":
+				require.Empty(t, names)
+			case "src/precache/pkg":
+				require.Equal(t, []string{"src/precache/pkg/b.yaml"}, names)
+			default:
+				require.ElementsMatch(t, []string{"src/precache/pkg/b.yaml", "src/pregenerated/assets/d.yaml", "src/vendor_node_modules/e.yaml"}, names)
+			}
+		})
+	}
+}
+
+func TestFileLoaderPrunesExcludedTrees(t *testing.T) {
+	t.Setenv("SKIP_TEST_DIRS", "cache,generated/assets")
+	files := fstest.MapFS{
+		"src/generated/assets/pkg/ignored.yaml": {},
+		"src/cache/pkg/ignored.yaml":            {},
+		"src/precache/visible.yaml":             {},
+	}
+	loader := NewFileLoader(nil)
+	for _, tc := range []struct{ root, denied string }{
+		{".", "src/generated/assets"},
+		{"src", "src/generated/assets"},
+		{"src/generated/assets/pkg", "src/generated/assets/pkg"},
+		{"src/cache/pkg", "src/cache/pkg"},
+	} {
+		t.Run(tc.root, func(t *testing.T) {
+			var got []*FilePayload
+			var err error
+			f := deniedDirFS{MapFS: files, denied: tc.denied}
+			if tc.root == "." {
+				got, err = loader.LoadFS(f)
+			} else {
+				got, err = loader.LoadDir(f, tc.root)
+			}
+			require.NoError(t, err)
+			if tc.root == "." || tc.root == "src" {
+				require.Len(t, got, 1)
+				require.Equal(t, "src/precache/visible.yaml", got[0].Source())
+			} else {
+				require.Empty(t, got)
+			}
+		})
+	}
+}
+
+type deniedDirFS struct {
+	fstest.MapFS
+	denied string
+}
+
+func (f deniedDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == f.denied {
+		return nil, fs.ErrPermission
+	}
+	return f.MapFS.ReadDir(name)
+}
+
+func TestFileLoaderExcludedAncestorWithFileRoot(t *testing.T) {
+	t.Setenv("SKIP_TEST_DIRS", "generated/assets")
+	const name = "src/generated/assets/pkg/manifest.yaml"
+	files := fstest.MapFS{name: {}}
+	loader := NewFileLoader(nil)
+	got, err := loader.LoadDir(files, name)
+	require.NoError(t, err)
+	require.Empty(t, got)
+	selected, err := loader.LoadFile(files, name)
+	require.NoError(t, err)
+	require.Equal(t, name, selected.Source())
+
+	// Access errors outside an excluded tree must still reach the caller.
+	_, err = loader.LoadFS(deniedDirFS{MapFS: files, denied: "src/generated"})
+	require.ErrorIs(t, err, fs.ErrPermission)
+}

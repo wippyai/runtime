@@ -8,7 +8,7 @@ local function main()
 -- Test context passing through funcs.new():with_context():call()
 	local exec = funcs.new():with_context({
 		request_id = "req-123",
-		user_id = 42,
+		user_id = 9007199254740993,
 		is_admin = true
 	})
 
@@ -17,7 +17,8 @@ local function main()
 	assert.not_nil(result, "call with context returns result")
 
 	assert.eq(result.request_id, "req-123", "context request_id passed")
-	assert.eq(result.user_id, 42, "context user_id passed")
+	assert.eq(math.type(result.user_id), "integer", "context preserves the integer type")
+	assert.eq(tostring(result.user_id), "9007199254740993", "context preserves the exact ID")
 	assert.eq(result.is_admin, true, "context is_admin passed")
 
 	-- Test chaining with_context calls
