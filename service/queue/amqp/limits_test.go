@@ -113,3 +113,10 @@ func TestQueueLimitDefaults(t *testing.T) {
 	_, err = d.queueLimits(nil)
 	require.Error(t, err)
 }
+
+func TestQueueLimitWireWidths(t *testing.T) {
+	d := &Driver{cfg: &amqpapi.Config{}}
+	limits, err := d.queueLimits(attrs.Bag{optionMessageTTL: "2147483647ms", optionQueueExpiry: "2147483648ms"})
+	require.NoError(t, err)
+	require.Equal(t, amqp091.Table{"x-message-ttl": int32(2147483647), "x-expires": int64(2147483648)}, limits.arguments())
+}

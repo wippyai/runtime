@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,18 +22,16 @@ import (
 	"go.uber.org/zap/zaptest"
 )
 
-const (
-	testContainer = "wippy-test-rabbitmq"
-	testAMQPPort  = "25672"
+var (
+	testContainer string
+	testAMQPURL   string
 )
-
-var testAMQPURL string
 
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if testing.Short() {
 		fmt.Println("skipping AMQP integration tests in short mode")
-		os.Exit(0)
+		os.Exit(m.Run())
 	}
 
 	if os.Getenv("AMQP_URL") != "" {
@@ -45,34 +44,36 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 
-	// Cleanup any leftover container.
-	_ = exec.CommandContext(context.Background(), "docker", "rm", "-f", testContainer).Run()
+	os.Exit(runWithRabbitMQ(m))
+}
 
-	// Start RabbitMQ.
-	cmd := exec.CommandContext(context.Background(), "docker", "run", "-d",
-		"--name", testContainer,
-		"-p", testAMQPPort+":5672",
-		"-e", "RABBITMQ_DEFAULT_USER=guest",
-		"-e", "RABBITMQ_DEFAULT_PASS=guest",
-		"rabbitmq:3-management")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		fmt.Printf("failed to start rabbitmq: %s\n%s\n", err, out)
-		os.Exit(1)
+func runWithRabbitMQ(m *testing.M) int {
+	ctx := context.Background()
+	// Concurrent test runs must not share queues or close each other's connections.
+	cmd := exec.CommandContext(ctx, "docker", "run", "-d", "-p", "127.0.0.1::5672", "rabbitmq:3-management")
+	cmd.Stderr = os.Stderr
+	id, err := cmd.Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to start rabbitmq: %v\n", err)
+		return 1
 	}
-
-	testAMQPURL = fmt.Sprintf("amqp://guest:guest@localhost:%s/", testAMQPPort)
-
-	// Wait for RabbitMQ AMQP protocol to be ready.
+	testContainer = strings.TrimSpace(string(id))
+	defer func() {
+		if out, err := exec.CommandContext(ctx, "docker", "rm", "-f", testContainer).CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to remove rabbitmq: %v %s\n", err, out)
+		}
+	}()
+	addr, err := exec.CommandContext(ctx, "docker", "port", testContainer, "5672/tcp").Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to resolve rabbitmq port: %v\n", err)
+		return 1
+	}
+	testAMQPURL = fmt.Sprintf("amqp://guest:guest@%s/", strings.TrimSpace(string(addr)))
 	if !waitForAMQP(testAMQPURL, 60*time.Second) {
 		fmt.Println("rabbitmq did not become ready in time")
-		_ = exec.CommandContext(context.Background(), "docker", "rm", "-f", testContainer).Run()
-		os.Exit(1)
+		return 1
 	}
-
-	code := m.Run()
-
-	_ = exec.CommandContext(context.Background(), "docker", "rm", "-f", testContainer).Run()
-	os.Exit(code)
+	return m.Run()
 }
 
 func waitForAMQP(url string, timeout time.Duration) bool {

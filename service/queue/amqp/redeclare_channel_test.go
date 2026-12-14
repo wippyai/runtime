@@ -29,8 +29,8 @@ import (
 // reconnect. The fix opens a fresh channel per declare so each queue's
 // fate is independent.
 func TestAMQPDriver_Redeclare_IndependentChannelsPerQueue(t *testing.T) {
-	if testAMQPURL == "" {
-		t.Skip("AMQP URL not available (docker or AMQP_URL required)")
+	if testContainer == "" {
+		t.Skip("connection disruption requires the test-owned RabbitMQ container")
 	}
 
 	logger := zaptest.NewLogger(t)
