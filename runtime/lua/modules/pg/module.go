@@ -126,17 +126,21 @@ func pgInstanceRelease(l *lua.LState) int {
 	return 1
 }
 
-// checkInstanceReady validates the instance is alive and returns the ScopeService.
-func checkInstanceReady(l *lua.LState, inst *Instance) (pgapi.ScopeService, bool) {
+func (inst *Instance) activeService() (pgapi.ScopeService, bool) {
 	inst.mu.Lock()
-	released := inst.released
-	svc := inst.svc
-	inst.mu.Unlock()
-	if released {
-		pushPGError(l, lua.LNil, newPGError(l, lua.Invalid, "pg instance is released"))
+	defer inst.mu.Unlock()
+	if inst.released {
 		return nil, false
 	}
-	return svc, true
+	return inst.svc, true
+}
+
+func checkInstanceReady(l *lua.LState, inst *Instance) (pgapi.ScopeService, bool) {
+	svc, ok := inst.activeService()
+	if !ok {
+		pushPGError(l, lua.LNil, newPGError(l, lua.Invalid, "pg instance is released"))
+	}
+	return svc, ok
 }
 
 func pgInstanceJoin(l *lua.LState) int {
@@ -409,24 +413,32 @@ func pgInstanceBroadcastLocal(l *lua.LState) int {
 	return -1
 }
 
+// Match the subscription, snapshot, error tuple used by both yield handlers.
+func pushSubscriptionError(l *lua.LState, err *lua.Error) int {
+	l.Push(lua.LNil)
+	l.Push(lua.LNil)
+	l.Push(err)
+	return 3
+}
+
 func pgInstanceEvents(l *lua.LState) int {
 	inst := checkPGInstance(l)
 	if inst == nil {
 		return 0
 	}
-	svc, ok := checkInstanceReady(l, inst)
+	svc, ok := inst.activeService()
 	if !ok {
-		return 2
+		return pushSubscriptionError(l, newPGError(l, lua.Invalid, "pg instance is released"))
 	}
 
 	ctx := l.Context()
 	if !security.IsAllowed(ctx, "pg.events", "", nil) {
-		return pushPGError(l, lua.LNil, newPGError(l, lua.PermissionDenied, "not allowed to subscribe to pg events"))
+		return pushSubscriptionError(l, newPGError(l, lua.PermissionDenied, "not allowed to subscribe to pg events"))
 	}
 
 	p, ok := runtime.GetFramePID(ctx)
 	if !ok {
-		return pushPGError(l, lua.LNil, newPGError(l, lua.Internal, "no process PID"))
+		return pushSubscriptionError(l, newPGError(l, lua.Internal, "no process PID"))
 	}
 
 	ch := engine.NewChannel(64)
@@ -443,25 +455,25 @@ func pgInstanceMonitor(l *lua.LState) int {
 	if inst == nil {
 		return 0
 	}
-	svc, ok := checkInstanceReady(l, inst)
+	svc, ok := inst.activeService()
 	if !ok {
-		return 2
+		return pushSubscriptionError(l, newPGError(l, lua.Invalid, "pg instance is released"))
 	}
 
 	ctx := l.Context()
 
 	group := l.CheckString(2)
 	if group == "" {
-		return pushPGError(l, lua.LNil, newPGError(l, lua.Invalid, "group name is required"))
+		return pushSubscriptionError(l, newPGError(l, lua.Invalid, "group name is required"))
 	}
 
 	if !security.IsAllowed(ctx, "pg.monitor", group, nil) {
-		return pushPGError(l, lua.LNil, newPGError(l, lua.PermissionDenied, fmt.Sprintf("not allowed to monitor group: %s", group)))
+		return pushSubscriptionError(l, newPGError(l, lua.PermissionDenied, fmt.Sprintf("not allowed to monitor group: %s", group)))
 	}
 
 	p, ok := runtime.GetFramePID(ctx)
 	if !ok {
-		return pushPGError(l, lua.LNil, newPGError(l, lua.Internal, "no process PID"))
+		return pushSubscriptionError(l, newPGError(l, lua.Internal, "no process PID"))
 	}
 
 	ch := engine.NewChannel(64)

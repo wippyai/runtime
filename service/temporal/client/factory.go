@@ -92,6 +92,10 @@ func (f *DefaultClientFactory) buildClientOptions(logger *zap.Logger, config *ap
 		Namespace:      config.Namespace,
 		Logger:         NewZapAdapter(logger),
 		MetricsHandler: f.metricsHandler,
+		ConnectionOptions: client.ConnectionOptions{
+			KeepAliveTime:    config.KeepAliveTime,
+			KeepAliveTimeout: config.KeepAliveTimeout,
+		},
 	}
 
 	// Set data converter if available
@@ -249,9 +253,7 @@ func (f *DefaultClientFactory) configureTLS(logger *zap.Logger, config *api.Clie
 		tlsConfig.RootCAs = caCertPool
 	}
 
-	opts.ConnectionOptions = client.ConnectionOptions{
-		TLS: tlsConfig,
-	}
+	opts.ConnectionOptions.TLS = tlsConfig
 
 	return nil
 }

@@ -4,6 +4,8 @@ package httpclient
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
@@ -190,11 +192,7 @@ func makeMethod(method string) lua.LGoFunc {
 			}
 		}
 
-		yield := AcquireRequestYield()
-		populateYield(yield, method, urlStr, opts)
-
-		l.Push(yield)
-		return -1
+		return yieldRequest(l, method, urlStr, opts)
 	}
 }
 
@@ -259,6 +257,31 @@ func request(l *lua.LState) int {
 		}
 	}
 
+	return yieldRequest(l, method, urlStr, opts)
+}
+
+func yieldRequest(l *lua.LState, method, urlStr string, opts *requestOptions) int {
+	for i, f := range opts.files {
+		if f.reader == nil {
+			continue
+		}
+		var reader io.Reader
+		if ud, ok := f.reader.(*lua.LUserData); ok {
+			reader, _ = ud.Value.(io.Reader)
+		}
+		if reader == nil {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("file %d: reader must implement io.Reader", i+1)).WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("file %d: read failed: %v", i+1, err)).WithKind(lua.Internal).WithRetryable(false))
+			return 2
+		}
+		opts.files[i].data = data
+	}
 	yield := AcquireRequestYield()
 	populateYield(yield, method, urlStr, opts)
 
@@ -292,30 +315,10 @@ func populateYield(yield *RequestYield, method, url string, opts *requestOptions
 	if len(opts.files) > 0 {
 		yield.Files = make([]httpapi.FileUpload, len(opts.files))
 		for i, f := range opts.files {
-			data := f.data
-
-			// If reader is provided, read data from it
-			if f.reader != nil {
-				if r, ok := f.reader.(interface{ Read([]byte) (int, error) }); ok {
-					buf := make([]byte, 0, 4096)
-					tmp := make([]byte, 4096)
-					for {
-						n, err := r.Read(tmp)
-						if n > 0 {
-							buf = append(buf, tmp[:n]...)
-						}
-						if err != nil {
-							break
-						}
-					}
-					data = buf
-				}
-			}
-
 			yield.Files[i] = httpapi.FileUpload{
 				FieldName: f.fieldName,
 				FileName:  f.fileName,
-				Data:      data,
+				Data:      f.data,
 			}
 		}
 	}
@@ -339,11 +342,45 @@ type requestOptions struct {
 }
 
 type fileUpload struct {
-	reader      any
+	reader      lua.LValue
 	fieldName   string
 	fileName    string
 	contentType string
 	data        []byte
+}
+
+func parseFiles(tbl *lua.LTable) []fileUpload {
+	var uploads []fileUpload
+	if files := tbl.RawGetString("files"); files.Type() == lua.LTTable {
+		files.(*lua.LTable).ForEach(func(_, v lua.LValue) {
+			if ft, ok := v.(*lua.LTable); ok {
+				f := fileUpload{}
+				if name := ft.RawGetString("name"); name.Type() == lua.LTString {
+					f.fieldName = name.String()
+				}
+				if filename := ft.RawGetString("filename"); filename.Type() == lua.LTString {
+					f.fileName = filename.String()
+				}
+				if contentType := ft.RawGetString("content_type"); contentType.Type() == lua.LTString {
+					f.contentType = contentType.String()
+				} else {
+					f.contentType = "application/octet-stream"
+				}
+
+				// Support both content (string) and reader (io.Reader)
+				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
+					f.data = []byte(content.String())
+				} else if reader := ft.RawGetString("reader"); reader != lua.LNil {
+					f.reader = reader
+				}
+
+				if f.fieldName != "" && (f.data != nil || f.reader != nil) {
+					uploads = append(uploads, f)
+				}
+			}
+		})
+	}
+	return uploads
 }
 
 func parseOptions(l *lua.LState, idx int) *requestOptions {
@@ -412,35 +449,7 @@ func parseOptions(l *lua.LState, idx int) *requestOptions {
 	}
 
 	// Files (array of {name, filename, content_type?, content?, reader?})
-	if files := tbl.RawGetString("files"); files.Type() == lua.LTTable {
-		files.(*lua.LTable).ForEach(func(_, v lua.LValue) {
-			if ft, ok := v.(*lua.LTable); ok {
-				f := fileUpload{}
-				if name := ft.RawGetString("name"); name.Type() == lua.LTString {
-					f.fieldName = name.String()
-				}
-				if filename := ft.RawGetString("filename"); filename.Type() == lua.LTString {
-					f.fileName = filename.String()
-				}
-				if contentType := ft.RawGetString("content_type"); contentType.Type() == lua.LTString {
-					f.contentType = contentType.String()
-				} else {
-					f.contentType = "application/octet-stream"
-				}
-
-				// Support both content (string) and reader (io.Reader)
-				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
-					f.data = []byte(content.String())
-				} else if reader := ft.RawGetString("reader"); reader.Type() == lua.LTUserData {
-					f.reader = reader.(*lua.LUserData).Value
-				}
-
-				if f.fieldName != "" && (len(f.data) > 0 || f.reader != nil) {
-					opts.files = append(opts.files, f)
-				}
-			}
-		})
-	}
+	opts.files = parseFiles(tbl)
 
 	// Basic auth
 	if auth := tbl.RawGetString("auth"); auth.Type() == lua.LTTable {
@@ -494,11 +503,34 @@ func decodeURI(l *lua.LState) int {
 	return 1
 }
 
+// batchLength accepts exactly the live keys 1..n, regardless of whether
+// the VM stores those keys in the array or hash part of the Lua table.
+func batchLength(t *lua.LTable) (int, bool) {
+	var n int
+	if len(t.Strdict) == 0 && len(t.Dict) == 0 {
+		n = t.Len()
+	} else {
+		t.ForEach(func(_, _ lua.LValue) { n++ })
+	}
+	for i := 1; i <= n; i++ {
+		if t.RawGetInt(i) == lua.LNil {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
 // requestBatch handles concurrent batch HTTP requests.
 // Each entry in the table is: {method, url, options?}
 func requestBatch(l *lua.LState) int {
 	requestsTable := l.CheckTable(1)
-	if requestsTable.Len() == 0 {
+	n, dense := batchLength(requestsTable)
+	if !dense {
+		l.Push(lua.LNil)
+		l.Push(lua.NewLuaError(l, "requests must be a dense array").WithKind(lua.Invalid).WithRetryable(false))
+		return 2
+	}
+	if n == 0 {
 		l.ArgError(1, "requests table cannot be empty")
 		return 0
 	}
@@ -511,31 +543,30 @@ func requestBatch(l *lua.LState) int {
 	}
 
 	yield := AcquireRequestBatchYield()
-	yield.Requests = make([]*httpapi.RequestCmd, 0, requestsTable.Len())
+	yield.Requests = make([]*httpapi.RequestCmd, 0, n)
 
 	var parseErr string
 	parseErrKind := lua.Invalid
-	requestsTable.ForEach(func(_ lua.LValue, value lua.LValue) {
-		if parseErr != "" {
-			return
-		}
+requests:
+	for i := 1; i <= n; i++ {
+		value := requestsTable.RawGetInt(i)
 		if value.Type() != lua.LTTable {
 			parseErr = "each request must be a table"
-			return
+			break
 		}
 
 		reqTable := value.(*lua.LTable)
 		methodVal := reqTable.RawGetInt(1)
 		if methodVal.Type() != lua.LTString {
 			parseErr = "method must be a string"
-			return
+			break
 		}
 		method := strings.ToUpper(methodVal.String())
 
 		urlVal := reqTable.RawGetInt(2)
 		if urlVal.Type() != lua.LTString {
 			parseErr = "URL must be a string"
-			return
+			break
 		}
 		urlStr := urlVal.String()
 
@@ -543,7 +574,7 @@ func requestBatch(l *lua.LState) int {
 		if !security.IsAllowed(ctx, "http_client.request", urlStr, nil) {
 			parseErr = "not allowed: " + urlStr
 			parseErrKind = lua.PermissionDenied
-			return
+			break
 		}
 
 		var opts *requestOptions
@@ -555,28 +586,37 @@ func requestBatch(l *lua.LState) int {
 				if !security.IsAllowed(ctx, "http_client.unix_socket", opts.unixSocket, nil) {
 					parseErr = "not allowed: unix socket " + opts.unixSocket
 					parseErrKind = lua.PermissionDenied
-					return
+					break
 				}
 			}
 			if opts.tls != nil && opts.tls.InsecureSkipVerify {
 				if !security.IsAllowed(ctx, "http_client.insecure_tls", urlStr, nil) {
 					parseErr = "not allowed: insecure TLS for " + urlStr
 					parseErrKind = lua.PermissionDenied
-					return
+					break
 				}
 			}
 			if opts.overlayNetwork != "" {
 				if !security.IsAllowed(ctx, "network.select", opts.overlayNetwork, nil) {
 					parseErr = "not allowed: network " + opts.overlayNetwork
 					parseErrKind = lua.PermissionDenied
-					return
+					break
+				}
+			}
+			for _, file := range opts.files {
+				if file.reader != nil {
+					parseErr = "file reader not supported in batch requests: use content"
+					break requests
 				}
 			}
 			// Streaming not supported in batch
 			if opts.stream {
 				parseErr = "streaming not supported in batch requests"
-				return
+				break
 			}
+		} else if optsVal != lua.LNil {
+			parseErr = "options must be a table"
+			break
 		} else {
 			opts = &requestOptions{}
 		}
@@ -586,7 +626,7 @@ func requestBatch(l *lua.LState) int {
 			if errMsg := checkPrivateIP(ctx, urlStr, hasOverlay(ctx, opts)); errMsg != "" {
 				parseErr = errMsg
 				parseErrKind = lua.PermissionDenied
-				return
+				break
 			}
 		}
 
@@ -623,7 +663,7 @@ func requestBatch(l *lua.LState) int {
 		}
 
 		yield.Requests = append(yield.Requests, req)
-	})
+	}
 
 	if parseErr != "" {
 		ReleaseRequestBatchYield(yield)
@@ -723,35 +763,7 @@ func parseOptionsFromTable(tbl *lua.LTable) *requestOptions {
 		})
 	}
 
-	if files := tbl.RawGetString("files"); files.Type() == lua.LTTable {
-		files.(*lua.LTable).ForEach(func(_, v lua.LValue) {
-			if ft, ok := v.(*lua.LTable); ok {
-				f := fileUpload{}
-				if name := ft.RawGetString("name"); name.Type() == lua.LTString {
-					f.fieldName = name.String()
-				}
-				if filename := ft.RawGetString("filename"); filename.Type() == lua.LTString {
-					f.fileName = filename.String()
-				}
-				if contentType := ft.RawGetString("content_type"); contentType.Type() == lua.LTString {
-					f.contentType = contentType.String()
-				} else {
-					f.contentType = "application/octet-stream"
-				}
-
-				// Support both content (string) and reader (io.Reader)
-				if content := ft.RawGetString("content"); content.Type() == lua.LTString {
-					f.data = []byte(content.String())
-				} else if reader := ft.RawGetString("reader"); reader.Type() == lua.LTUserData {
-					f.reader = reader.(*lua.LUserData).Value
-				}
-
-				if f.fieldName != "" && (len(f.data) > 0 || f.reader != nil) {
-					opts.files = append(opts.files, f)
-				}
-			}
-		})
-	}
+	opts.files = parseFiles(tbl)
 
 	if auth := tbl.RawGetString("auth"); auth.Type() == lua.LTTable {
 		authTbl := auth.(*lua.LTable)

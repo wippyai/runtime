@@ -3,10 +3,12 @@
 -- Worker: Listen on multiple topics and receive from both
 local time = require("time")
 
-local function main()
--- Subscribe to two different topics with message mode to get :topic() and :payload()
+local function main(parent)
+	-- Keep the topic on each message so the parent can verify its payload.
 	local ch_a = process.listen("topic_a", { message = true })
 	local ch_b = process.listen("topic_b", { message = true })
+
+	assert(process.send(parent, "ready", process.pid()))
 
 	local received = {}
 	local count = 0
@@ -26,7 +28,7 @@ local function main()
 
 		local msg = result.value
 		local topic = msg:topic()
-		local payload = msg:payload()
+		local payload = msg:data()
 
 		received[topic] = payload
 		count = count + 1

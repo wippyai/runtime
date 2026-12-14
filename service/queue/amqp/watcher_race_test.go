@@ -63,6 +63,12 @@ func TestAMQPDriver_Watcher_ShutdownDuringReconnectBackoff(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 
 			require.NoError(t, driver.Stop(ctx))
+			select {
+			case <-driver.watcherDone:
+			default:
+				t.Error("Stop returned with the reconnect watcher still running")
+			}
+			require.True(t, driver.conn.IsClosed())
 		}(i)
 	}
 
