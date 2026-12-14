@@ -874,8 +874,11 @@ func (h *DependencyHandler) ReconcileResolution(
 	// A stored graph is authoritative by content identity, not merely version.
 	_, installedDigests := h.currentModuleIdentities(ctx)
 	baselineDigests := h.baselineModuleDigests()
+	replay, restoring := regapi.DependencyReplayStateFromContext(ctx)
+	replayedPacks := make(map[string]struct{})
 	touched := make(map[string]struct{}, len(desiredModules))
 	mutable := make(map[string]struct{}, len(desiredModules))
+	nonStrictRequirements := make(map[string]struct{})
 	parameterModules, err := changedDependencyParameterModules(ctx, current, target, transcoder)
 	if err != nil {
 		return regapi.DirectiveResult{}, err
@@ -891,15 +894,28 @@ func (h *DependencyHandler) ReconcileResolution(
 	}
 	for _, mod := range resolved {
 		module := mod.Org + "/" + mod.Name
+		baselineDigest := baselineDigests[module+"@"+mod.Version]
 		installedDigest := installedDigests[module]
 		if installedDigest == "" {
-			installedDigest = baselineDigests[module+"@"+mod.Version]
+			installedDigest = baselineDigest
 		}
 		if !artifactDigestsEqual(installedDigest, mod.Digest) {
 			mutable[module] = struct{}{}
 			touched[module] = struct{}{}
 		} else if _, replacement := h.replacementPath(module); !replacement && !h.hasCurrentUnpackedModule(mod) {
 			touched[module] = struct{}{}
+		}
+		if restoring && mod.Source != moduleSourceReplacementTreeV1 {
+			replayedPacks[module] = struct{}{}
+			// The replay starts from deployment declarations. The live digest
+			// does not identify the declarations in that baseline.
+			if !artifactDigestsEqual(baselineDigest, mod.Digest) {
+				if _, loaded := touched[module]; !loaded {
+					nonStrictRequirements[module] = struct{}{}
+				}
+				touched[module] = struct{}{}
+				mutable[module] = struct{}{}
+			}
 		}
 	}
 	if refreshReason != "" {
@@ -916,6 +932,7 @@ func (h *DependencyHandler) ReconcileResolution(
 			}
 			owner := entryModule(dep.entry)
 			if _, selected := desiredModules[owner]; selected {
+				delete(nonStrictRequirements, owner)
 				touched[owner] = struct{}{}
 				mutable[owner] = struct{}{}
 			}
@@ -931,8 +948,7 @@ func (h *DependencyHandler) ReconcileResolution(
 	unpackPlan := &unpackPlan{}
 	defer func() { _ = unpackPlan.cleanup() }()
 	// Modules reloaded only to relink requirement targets keep their resident
-	// entries and do not make their own requirements strict.
-	targetModules := make(map[string]struct{})
+	// entries.
 	requirementTargets := make(map[string]struct{})
 	toLoad := touched
 	for {
@@ -949,15 +965,20 @@ func (h *DependencyHandler) ReconcileResolution(
 					if _, desired := desiredModules[module]; !desired {
 						continue
 					}
-					if _, changed := touched[module]; changed {
+					if _, changed := touched[module]; changed && !hasAuthoredPackOperation(replay, replayedPacks, entry) {
 						continue
 					}
 				}
 			}
 			combined = append(combined, entry)
 		}
-		combined = append(combined, residentUnchangedModuleEntries(current, combined, controlled, desiredModules, touched)...)
-		combined = append(combined, moduleEntries...)
+		resident := residentUnchangedModuleEntries(current, combined, controlled, desiredModules, touched)
+		for _, entry := range append(resident, moduleEntries...) {
+			if hasAuthoredPackOperation(replay, replayedPacks, entry) {
+				continue
+			}
+			combined = append(combined, entry)
+		}
 		combined, err = h.replayOwnedDependencyChanges(ctx, combined, effectiveResolution, transcoder)
 		if err != nil {
 			return regapi.DirectiveResult{}, err
@@ -977,8 +998,8 @@ func (h *DependencyHandler) ReconcileResolution(
 				continue
 			}
 			if _, loaded := touched[module]; loaded {
-				if _, targetOnly := targetModules[module]; targetOnly {
-					delete(targetModules, module)
+				if _, nonStrict := nonStrictRequirements[module]; nonStrict {
+					delete(nonStrictRequirements, module)
 					mutable[module] = struct{}{}
 				}
 				continue
@@ -996,7 +1017,7 @@ func (h *DependencyHandler) ReconcileResolution(
 			}
 			toLoad[module] = struct{}{}
 			touched[module] = struct{}{}
-			targetModules[module] = struct{}{}
+			nonStrictRequirements[module] = struct{}{}
 		}
 		if len(toLoad) == 0 {
 			break
@@ -1068,7 +1089,7 @@ func (h *DependencyHandler) ReconcileResolution(
 	}
 	strictTouched := make(map[string]struct{}, len(touched))
 	for module := range touched {
-		if _, targetOnly := targetModules[module]; !targetOnly {
+		if _, nonStrict := nonStrictRequirements[module]; !nonStrict {
 			strictTouched[module] = struct{}{}
 		}
 	}
@@ -1082,12 +1103,11 @@ func (h *DependencyHandler) ReconcileResolution(
 		return regapi.DirectiveResult{}, NewDependencyPipelineError(err)
 	}
 
-	// Reconciliation owns the whole graph for deletes, but only artifacts whose
-	// content identity or authored root parameters changed are mutable. A module
-	// can be reloaded solely to repair its unpacked filesystem cache; relinking
-	// that artifact must not turn harmless normalization into registry updates
-	// and restart unrelated services during undo/redo (including the governance
-	// worker itself).
+	// Reconciliation owns the whole graph for deletes. Artifacts that replace
+	// the deployment baseline or whose live identity or parameters changed are
+	// mutable. A module can be reloaded solely to repair its unpacked filesystem
+	// cache; relinking that artifact must not turn normalization into registry
+	// updates and restart unrelated services during undo/redo.
 	additional, err := (operationPlanner{resolver: h.resolver}).plan(target, combined, operationPlanOptions{
 		controlledModules:  controlled,
 		mutableModules:     mutable,
