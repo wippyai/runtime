@@ -4,6 +4,8 @@ package http
 
 import (
 	"context"
+	"errors"
+	iofs "io/fs"
 	"net/http"
 	"path"
 	"strings"
@@ -247,6 +249,9 @@ func (f *StaticFactory) CreateHandler(_ context.Context, cfg *config.StaticConfi
 // generation. Callers should resolve that generation from the registry at the
 // boundary where a request is served.
 func newStaticContentHandler(fsys fs.FS, cfg *config.StaticConfig) http.Handler {
+	if superseded, ok := fsys.(fs.SupersededFS); ok {
+		fsys = supersededFallbackFS{FS: fsys, superseded: superseded}
+	}
 	if cfg.StaticOptions.SPA {
 		return NewSPAHandler(fsys, cfg.StaticOptions.IndexFile)
 	}
@@ -257,6 +262,26 @@ func newStaticContentHandler(fsys fs.FS, cfg *config.StaticConfig) http.Handler 
 	}
 
 	return handler
+}
+
+// supersededFallbackFS serves a file that the current filesystem generation
+// no longer carries from the generations it replaced. A document that loaded
+// its entry module before an update keeps its deferred imports; a path the
+// current generation carries is always served from that generation.
+type supersededFallbackFS struct {
+	fs.FS
+	superseded fs.SupersededFS
+}
+
+func (f supersededFallbackFS) Open(name string) (iofs.File, error) {
+	file, err := f.FS.Open(name)
+	if err == nil || !errors.Is(err, iofs.ErrNotExist) {
+		return file, err
+	}
+	if previous, previousErr := f.superseded.OpenSuperseded(name); previousErr == nil {
+		return previous, nil
+	}
+	return nil, err
 }
 
 // ServerFactory creates HTTP server instances
