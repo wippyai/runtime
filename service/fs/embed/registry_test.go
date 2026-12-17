@@ -529,6 +529,7 @@ func TestRegistry_SupersededPacks(t *testing.T) {
 
 	t.Run("an update keeps the replaced files readable", func(t *testing.T) {
 		r := NewRegistry()
+		defer func() { _ = r.Close() }()
 		update(t, r, "", "1", map[string]string{"index.js": "entry 1", "chunk-1.js": "chunk 1", "assets/a.css": "a"})
 		update(t, r, "1", "2", map[string]string{"index.js": "entry 2", "chunk-2.js": "chunk 2"})
 
@@ -550,6 +551,7 @@ func TestRegistry_SupersededPacks(t *testing.T) {
 
 	t.Run("the newest superseded pack wins and the oldest leaves at the bound", func(t *testing.T) {
 		r := NewRegistry()
+		defer func() { _ = r.Close() }()
 		files := make([]*os.File, 0, maxSupersededPacks+2)
 		previous := ""
 		for i := 1; i <= maxSupersededPacks+2; i++ {
@@ -582,6 +584,7 @@ func TestRegistry_SupersededPacks(t *testing.T) {
 
 	t.Run("an open superseded file outlives its pack", func(t *testing.T) {
 		r := NewRegistry()
+		defer func() { _ = r.Close() }()
 		first := update(t, r, "", "1", map[string]string{"chunk-1.js": "chunk 1"})
 		update(t, r, "1", "2", map[string]string{"chunk-2.js": "chunk 2"})
 
@@ -605,6 +608,7 @@ func TestRegistry_SupersededPacks(t *testing.T) {
 
 	t.Run("close releases superseded packs", func(t *testing.T) {
 		r := NewRegistry()
+		defer func() { _ = r.Close() }()
 		first := update(t, r, "", "1", map[string]string{"chunk-1.js": "chunk 1"})
 		second := update(t, r, "1", "2", map[string]string{"chunk-2.js": "chunk 2"})
 

@@ -148,7 +148,8 @@ func (h *SPAHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	urlPath := path.Clean(r.URL.Path)
 
 	// Try serving the exact file first
-	if _, err := h.fs.Open(strings.TrimPrefix(urlPath, "/")); err == nil {
+	if file, err := h.fs.Open(strings.TrimPrefix(urlPath, "/")); err == nil {
+		_ = file.Close()
 		// File exists, serve it directly
 		http.FileServer(h.fs).ServeHTTP(w, r)
 		return
