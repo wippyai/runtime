@@ -24,8 +24,8 @@ import (
 // this test exercises the shutdown path that used to straddle the
 // lock boundary.
 func TestAMQPDriver_Watcher_ShutdownDuringReconnectBackoff(t *testing.T) {
-	if testAMQPURL == "" {
-		t.Skip("AMQP URL not available (docker or AMQP_URL required)")
+	if testContainer == "" {
+		t.Skip("connection disruption requires the test-owned RabbitMQ container")
 	}
 
 	logger := zaptest.NewLogger(t)

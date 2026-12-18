@@ -26,8 +26,8 @@ import (
 // re-declared on the new connection. The driver must re-open a channel
 // and re-call Consume for every active attachment after reconnect.
 func TestAMQPDriver_Attach_ReattachesAfterReconnect(t *testing.T) {
-	if testAMQPURL == "" {
-		t.Skip("AMQP URL not available (docker or AMQP_URL required)")
+	if testContainer == "" {
+		t.Skip("connection disruption requires the test-owned RabbitMQ container")
 	}
 
 	logger := zaptest.NewLogger(t)
