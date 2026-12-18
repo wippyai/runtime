@@ -25,6 +25,7 @@ import (
 	appinit "github.com/wippyai/runtime/cmd/internal/app"
 	"github.com/wippyai/runtime/cmd/internal/entries"
 	"github.com/wippyai/runtime/cmd/internal/style"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/wapp"
 	"go.uber.org/zap"
 )
@@ -640,41 +641,13 @@ func writePackAtomically(outputFile string, inputPaths []string, write func(io.W
 		mode = outputInfo.Mode().Perm()
 	}
 
-	dir := filepath.Dir(outputFile)
-	temp, err := os.CreateTemp(dir, "."+filepath.Base(outputFile)+".tmp-*")
-	if err != nil {
-		return 0, NewCreatePackFileError(fmt.Errorf("pack file %s: %w", outputFile, err))
-	}
-	if err := temp.Chmod(mode); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(temp.Name())
-		return 0, NewCreatePackFileError(fmt.Errorf("set pack file mode %s: %w", outputFile, err))
-	}
-	tempPath := temp.Name()
-	published := false
-	defer func() {
-		_ = temp.Close()
-		if !published {
-			_ = os.Remove(tempPath)
-		}
-	}()
-
-	if err := write(temp); err != nil {
-		return 0, err
-	}
-	if err := temp.Sync(); err != nil {
-		return 0, NewClosePackFileError(fmt.Errorf("sync pack file %s: %w", outputFile, err))
-	}
-	if err := temp.Close(); err != nil {
-		return 0, NewClosePackFileError(fmt.Errorf("pack file %s: %w", outputFile, err))
-	}
-	if err := verify(tempPath); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tempPath, outputFile); err != nil {
+	err = atomicfile.Write(outputFile, mode, write, atomicfile.WithVerify(verify))
+	if fileErr := (*atomicfile.Error)(nil); errors.As(err, &fileErr) {
 		return 0, NewCreatePackFileError(fmt.Errorf("publish pack file %s: %w", outputFile, err))
 	}
-	published = true
+	if err != nil {
+		return 0, err
+	}
 	info, err := os.Stat(outputFile)
 	if err != nil {
 		return 0, NewStatOutputFileError(fmt.Errorf("pack file %s: %w", outputFile, err))

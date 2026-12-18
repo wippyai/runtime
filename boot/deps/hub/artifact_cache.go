@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/wippyai/runtime/boot/deps/graph"
+	"github.com/wippyai/runtime/internal/atomicfile"
 )
 
 // The immutable artifact layout. A cache entry is addressed by the module it
@@ -118,8 +119,8 @@ func repairImmutableArtifact(staged, destination, digest string, size uint64) er
 	if err := os.Rename(staged, destination); err != nil {
 		return NewArtifactIOError("repair immutable artifact cache entry", destination, err)
 	}
-	if err := syncDirectory(filepath.Dir(destination)); err != nil {
-		return err
+	if err := atomicfile.SyncDir(filepath.Dir(destination)); err != nil {
+		return NewArtifactIOError("sync artifact cache directory", filepath.Dir(destination), err)
 	}
 	return verifyExistingImmutableArtifact(destination, digest, size)
 }
@@ -168,7 +169,10 @@ func publishVerifiedArtifactLocked(candidate, destination, digest string, size u
 	}
 
 	if err := linkArtifact(candidate, destination); err == nil {
-		return syncDirectory(filepath.Dir(destination))
+		if err := atomicfile.SyncDir(filepath.Dir(destination)); err != nil {
+			return NewArtifactIOError("sync artifact cache directory", filepath.Dir(destination), err)
+		}
+		return nil
 	}
 	// A concurrent publisher may have won between the existence check and Link.
 	if err := verifyExistingImmutableArtifact(destination, digest, size); err == nil {
@@ -206,7 +210,10 @@ func publishVerifiedArtifactLocked(candidate, destination, digest string, size u
 		}
 		return NewArtifactIOError("publish immutable artifact without replacement", destination, err)
 	}
-	return syncDirectory(filepath.Dir(destination))
+	if err := atomicfile.SyncDir(filepath.Dir(destination)); err != nil {
+		return NewArtifactIOError("sync artifact cache directory", filepath.Dir(destination), err)
+	}
+	return nil
 }
 
 // linkArtifact is os.Link. Tests replace it to simulate a file system without hard links.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -341,4 +342,76 @@ func TestNewClientError(t *testing.T) {
 func TestNewClientError_EmptyRegistry(t *testing.T) {
 	err := NewClientError("", assert.AnError)
 	assert.Contains(t, err.Error(), "failed to create auth client")
+}
+
+func TestStore_SaveFileConcurrentAndFailureCleanup(t *testing.T) {
+	t.Run("concurrent saves from separate stores do not collide on fixed tmp name", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &Config{GlobalDir: dir}
+		s1 := NewStore(cfg)
+		s2 := NewStore(cfg)
+
+		credA := &authapi.Credential{
+			Token:    "wpy_aaaaaaaaaaaaaaaaaaaa",
+			Registry: "https://hub.example.com",
+		}
+		credB := &authapi.Credential{
+			Token:    "wpy_bbbbbbbbbbbbbbbbbbbb",
+			Registry: "https://hub.example.com",
+		}
+
+		for i := 0; i < 40; i++ {
+			start := make(chan struct{})
+			errs := make(chan error, 2)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs <- s1.Set(credA, true)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				errs <- s2.Set(credB, true)
+			}()
+			close(start)
+			wg.Wait()
+			close(errs)
+
+			for err := range errs {
+				require.NoError(t, err)
+			}
+		}
+
+		got, err := s1.Get("https://hub.example.com")
+		require.NoError(t, err)
+		require.True(t, got.Token == credA.Token || got.Token == credB.Token)
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.Equal(t, GlobalCredentialsFile, entries[0].Name())
+	})
+
+	t.Run("failed save leaves no temp file", func(t *testing.T) {
+		dir := t.TempDir()
+		credPath := filepath.Join(dir, GlobalCredentialsFile)
+		require.NoError(t, os.MkdirAll(credPath, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(credPath, "blocker"), []byte("x"), 0o600))
+
+		store := NewStore(&Config{GlobalDir: dir})
+		err := store.saveFile(credPath, &CredentialsFile{
+			Version: "1.0",
+			Credentials: map[string]*StoredCredential{
+				"https://hub.example.com": {Token: "wpy_12345678901234567890", Registry: "https://hub.example.com"},
+			},
+		})
+		require.Error(t, err)
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.Equal(t, GlobalCredentialsFile, entries[0].Name())
+	})
 }
