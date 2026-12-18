@@ -4,6 +4,8 @@
 
 Data compression and decompression supporting gzip, deflate, zlib, brotli, and zstd. Encoding, deterministic.
 
+Temporal histories with unmarked invalid options keep the former defaults and truncation during replay. New calls validate explicit limits. Upgrade callers that request more than 1 GiB before deploying this change. Omitting `max_size` selects the 128 MiB default.
+
 ## Loading
 
 ```lua
@@ -19,6 +21,8 @@ The module provides five compression algorithms, each with identical `encode` an
 - `compress.zlib` - zlib compression (RFC 1950)
 - `compress.brotli` - Brotli compression (RFC 7932)
 - `compress.zstd` - Zstandard compression (RFC 8878)
+
+Omitting the options table or an individual field selects its default. Supply whole numbers for compression levels, dictionary sizes and IDs, and decompression limits. An explicit value of the wrong type, a fraction, or a value outside the documented range returns `nil` and a nonretryable `errors.INVALID` error.
 
 ### gzip.encode(data: string, options?: table) → string, error
 
@@ -59,7 +63,7 @@ Decompresses GZIP data.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| max_size | integer | 134217728 | Maximum decompressed size in bytes (128MB), max 1GB |
+| max_size | integer | 134217728 | Maximum output in bytes, from 1 through 1073741824 (1 GiB) inclusive |
 
 **Returns:** `string` - Decompressed data, or `nil, error` on failure
 
@@ -111,7 +115,7 @@ Decompresses DEFLATE data.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| max_size | integer | 134217728 | Maximum decompressed size in bytes (128MB), max 1GB |
+| max_size | integer | 134217728 | Maximum output in bytes, from 1 through 1073741824 (1 GiB) inclusive |
 
 **Returns:** `string` - Decompressed data, or `nil, error` on failure
 
@@ -163,7 +167,7 @@ Decompresses zlib data.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| max_size | integer | 134217728 | Maximum decompressed size in bytes (128MB), max 1GB |
+| max_size | integer | 134217728 | Maximum output in bytes, from 1 through 1073741824 (1 GiB) inclusive |
 
 **Returns:** `string` - Decompressed data, or `nil, error` on failure
 
@@ -215,7 +219,7 @@ Decompresses Brotli data.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| max_size | integer | 134217728 | Maximum decompressed size in bytes (128MB), max 1GB |
+| max_size | integer | 134217728 | Maximum output in bytes, from 1 through 1073741824 (1 GiB) inclusive |
 
 **Returns:** `string` - Decompressed data, or `nil, error` on failure
 
@@ -276,7 +280,7 @@ Decompresses Zstandard data.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| max_size | integer | 134217728 | Maximum decompressed size in bytes (128MB), max 1GB |
+| max_size | integer | 134217728 | Maximum output in bytes, from 1 through 1073741824 (1 GiB) inclusive |
 | dict | string | nil | Dictionary bytes (must match the dict used to encode) |
 
 **Returns:** `string` - Decompressed data, or `nil, error` on failure
