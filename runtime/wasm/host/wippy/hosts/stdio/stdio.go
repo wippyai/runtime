@@ -100,7 +100,7 @@ func (h *Host) GetStdin(ctx context.Context) uint32 {
 	var src any
 	if tc := terminalapi.GetTerminalContext(ctx); tc != nil && tc.Stdin != nil {
 		// Wrap to avoid closing process-wide stdin on resource drop.
-		src = nonClosingReader{r: tc.Stdin}
+		src = nonClosingReader{r: tc.Reader()}
 	}
 	return h.resources.Add(preview2.NewInputStreamResource(src))
 }

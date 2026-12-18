@@ -101,6 +101,18 @@ func TestAutoPublicationReconcilesTableMembership(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, first.Stop(context.Background()))
 
+	// Exercise the supervisor restarting the same instance, not just a
+	// registry replacement that constructs a fresh source.
+	_, err = db.Exec("ALTER PUBLICATION " + pq.QuoteIdentifier(pubName) + " ADD TABLE " + pq.QuoteIdentifier(extraTable))
+	require.NoError(t, err)
+	_, err = first.Start(context.Background())
+	require.NoError(t, err)
+	var leaked bool
+	err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_publication_tables WHERE pubname=$1 AND tablename=$2)", pubName, extraTable).Scan(&leaked)
+	require.NoError(t, first.Stop(context.Background()))
+	require.NoError(t, err)
+	require.False(t, leaked, "restart must restore configured membership")
+
 	second := NewSource(SourceOptions{
 		ReplDSN: repl, AdminDSN: admin, Slot: autoPublicationSlot,
 		Tables: []string{extraTable}, StandbyInterval: 200 * time.Millisecond,

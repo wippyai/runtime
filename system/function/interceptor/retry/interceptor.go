@@ -45,15 +45,6 @@ func (i *Interceptor) Handle(ctx context.Context, task runtime.Task, next func(c
 		return result, nil
 	}
 
-	if errors.Is(checkErr, context.Canceled) || errors.Is(checkErr, context.DeadlineExceeded) {
-		return result, err
-	}
-
-	var apiErr apierror.Error
-	if errors.As(checkErr, &apiErr) && apiErr.Retryable() == apierror.False {
-		return result, err
-	}
-
 	if task.Options == nil {
 		return result, err
 	}
@@ -87,10 +78,9 @@ func (i *Interceptor) Handle(ctx context.Context, task runtime.Task, next func(c
 	}
 
 	calc := backoff.NewCalculator(policy)
-	_ = calc.NextInterval() // consume first interval (attempt 0 already done)
 
 	for attempt := 1; attempt < policy.MaxAttempts; attempt++ {
-		interval := calc.NextInterval()
+		interval := min(calc.NextInterval(), policy.MaxDelay)
 		if interval == 0 {
 			break
 		}
@@ -204,6 +194,11 @@ func toDuration(v any) time.Duration {
 }
 
 func isRetryable(err error, retryKinds, skipKinds []string) bool {
+	// A downstream context may end while the caller's context remains active.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+
 	var apiErr apierror.Error
 	if !errors.As(err, &apiErr) {
 		return isKindAllowed(apierror.Unknown, retryKinds, skipKinds)

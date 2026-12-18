@@ -199,13 +199,14 @@ fails the monitoring process, whatever its `trap_links` setting.
 
 **Returns:** `true` on success, or `nil, error` on failure
 
-**Errors (strings):**
+**Errors:**
 - `"monitor requires a destination argument"`
 - `"not allowed to monitor: <pid>"` - permission denied
+- A host without process topology returns a nonretryable `errors.INTERNAL`.
 
 ### unmonitor(destination: string) -> boolean, error
 
-Stops monitoring a process.
+Stops monitoring a process. Local removal succeeds if the monitor is already absent.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -227,9 +228,10 @@ Creates bidirectional link with another process. LINK_DOWN events are sent when 
 
 **Returns:** `true` on success, or `nil, error` on failure
 
-**Errors (strings):**
+**Errors:**
 - `"link requires a destination argument"`
 - `"not allowed to link: <pid>"` - permission denied
+- A host without process topology returns a nonretryable `errors.INTERNAL`.
 
 **Notes:**
 - LINK_DOWN is only received if `trap_links = true` in process options
@@ -237,7 +239,7 @@ Creates bidirectional link with another process. LINK_DOWN events are sent when 
 
 ### unlink(destination: string) -> boolean, error
 
-Removes bidirectional link with another process.
+Removes a bidirectional link with another process. Local removal succeeds if the link is already absent.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -258,10 +260,11 @@ Returns current process options.
 | Field | Type | Notes |
 |-------|------|-------|
 | trap_links | boolean | Whether LINK_DOWN events are delivered |
+| upgradable | boolean | Whether OUTDATED delivery is enabled |
 
 ### set_options(options: table) -> boolean, error
 
-Sets process options.
+Updates only the supplied flags. Invalid updates leave both flags unchanged. An empty table is a successful no-op.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -272,6 +275,7 @@ Sets process options.
 | Field | Type | Notes |
 |-------|------|-------|
 | trap_links | boolean | Enable/disable LINK_DOWN event delivery |
+| upgradable | boolean | Enable/disable OUTDATED delivery |
 
 **Returns:** `true, nil` on success, or `false, error` on failure
 
@@ -279,6 +283,8 @@ Sets process options.
 - `"options parameter must be a table"`
 - `"no process context"`
 - `"trap_links must be a boolean"`
+- `"upgradable must be a boolean"`
+- `"option keys must be strings"`
 - `"option <name> is not supported"`
 
 ### inbox() -> channel
@@ -306,48 +312,45 @@ Returns channel for receiving lifecycle events (CANCEL, EXIT, LINK_DOWN, MONITOR
 | result | table? | For EXIT: `{value: any}` or `{error: string}` |
 | deadline | string? | For CANCEL: deadline timestamp |
 
-### listen(topic: string, options?: table) -> channel
+### listen(topic: string, options?: table) -> channel?, error?
 
-Subscribes to a custom topic.
+Subscribe to a nonempty application topic. The `@` prefix is reserved.
+Invalid topics and options return `nil, error`. Check the error before receiving when the topic or options come from input.
+The checker preserves the channel type for direct receives and does not prove that a topic is valid.
 
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| topic | string | yes | - | Topic name (cannot start with `@`) |
-| options | table | no | nil | Subscription options |
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| message | boolean | false | Wrap the decoded value in a Message when true |
+| type | Lua type value | absent | Filter out inputs that fail decoding or receiver validation |
 
-**options fields:**
+Repeated calls in one process with the same topic and delivery mode reuse one channel when their
+validation contracts match. Independently declared records can match. The
+runtime also checks validation constraints and module-local type bindings. Readers compete for deliveries. A conflicting registration raises a nonretryable
+`AlreadyExists` error that Lua can catch with `pcall`. The first listener retains its channel and queued messages. To change modes,
+coordinate the readers and unsubscribe first.
 
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| message | boolean | false | If true, receive Message objects; if false, receive raw payloads |
+### unlisten(channel: channel) -> boolean, error?
 
-**Returns:** `channel` - yields until subscribed
+Pass the channel returned by `listen()`. Successful teardown returns true
+and closes the channel. Already buffered values can still be drained through
+that handle. A second teardown returns false and an error. Passing a topic
+string raises an argument error.
 
-**Yields:** until subscription established
+### exec(id: string, host: string, ...) -> any, error
 
-**Errors (strings):**
-- `"topic cannot be empty"`
-- `"cannot listen to @ topics"` - reserved prefix
-
-**Notes:**
-- Default: receives raw Lua values (tables, strings, etc.)
-- With `{message = true}`: receives Message objects with `:topic()`, `:payload()`, `:from()` methods
-
-### unlisten(channel: channel) -> nil
-
-Unsubscribes from a topic.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| channel | channel | yes | - | Channel returned by `listen()` |
-
-**Yields:** until unsubscription complete
+Start a child and wait for its result. Check the error first. A successful
+result may be false or absent. Use a registered namespace:name entry and
+a nonempty host. The caller needs `process.exec` on the source and
+`process.host` on the host. Caller cancellation requests child cancellation.
 
 ### upgrade(id?: string, ...)
 
 Replaces the running code while keeping the process PID. An omitted, empty or
 `nil` ID reloads the current definition. Remaining arguments initialize the
 replacement's entry method. A successful upgrade does not return to the old code.
+
+Links follow the PID. The Lua replacement inherits `trap_links` before
+processing pending failures. Configure `upgradable` in each new execution.
 
 Unread ordinary process messages survive the upgrade in admission order,
 including messages buffered by `listen()` and messages awaiting `inbox()`.
@@ -384,9 +387,9 @@ Creates a Spawner with custom spawn options for child processes.
 **Returns:** `Spawner` object
 
 **Notes:**
-- Options are opaque in this module and are forwarded unchanged to the host/runtime.
-- Host implementations may interpret specific option keys (for example lifecycle, routing, or transport options).
-- Validation of host-specific keys happens at the target host layer, not in `process` Lua module.
+- Use string keys. The `network` and `terminal` selectors require string values.
+- A nonempty network selector requires `network.select` on the chosen network ID.
+- The host and frame resolvers interpret additional options during launch.
 
 ## process.registry
 
@@ -444,7 +447,7 @@ process.registry.register("svc", foreign_pid, process.registry.STRONG) -- STRONG
 ```
 
 **Authorization (two axes):**
-- **Per-scope name capability** — `process.registry.register.{local|eventual|consistent|strong}` on the *name* being registered.
+- **Per-scope name capability** — `process.registry.register` for LOCAL and `process.registry.register.{eventual|consistent|strong}` on the *name* being registered.
 - **Foreign-PID capability** — when `pid != self`, also requires `process.registry.foreign` on the *target PID*. Owner registering own PID does not need this. Default policy should deny foreign; operators grant it for supervisors, hot-upgrade flows, etc.
 
 `STRONG` registration blocks the calling process until every registry observer
@@ -457,10 +460,11 @@ so a removed observer does not block Strong names forever.
 
 **Errors (kinds):**
 - `PermissionDenied` — capability gate failed (scope or foreign-pid axis).
-- `AlreadyExists` — name taken by another process.
-- `Invalid` — `scope` was not a number, or `pid` was not a parseable PID string.
+- `AlreadyExists` — another owner holds the name, or a pending reservation conflicts. An unclassified error from a custom EVENTUAL registrar also uses this kind.
+- `Unavailable` — the EVENTUAL registry has stopped.
+- `Invalid` — `scope` was supplied but did not equal a numeric scope constant, or `pid` was not a parseable PID string.
 - `Internal` — registry not available, raft not ready, or transport error.
-- `StrongRegistrationTimeoutError` / `StrongConflictError` — `STRONG` specifically (observer timeout or an existing global owner).
+- Lua callers should inspect the returned error rather than relying on Go-specific error fields.
 
 ### process.registry.lookup(name: string, scope?: number, options?: table) -> string, error
 
@@ -518,67 +522,24 @@ The PID identifies the resolved process, not a name lease. Sending to it does
 not re-resolve the name or attach its ownership fence; ownership may change
 after lookup. Unqualified `process.send(name, ...)` remains unchanged.
 
-### process.registry.unregister(name: string) -> boolean
+### process.registry.unregister(name: string, scope?: number) -> boolean, error
 
-Removes a name registration.
+Omitting the scope or passing nil selects LOCAL. Use the registration scope
+for release. As with register and lookup, an explicit selector must equal one
+of the four numeric constants. Invalid selectors return `nil, error` of kind
+`Invalid` before changing any binding.
 
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| name | string | yes | - | Name to unregister |
+LOCAL checks `process.registry.unregister` on the name. Cluster scopes append
+`.eventual`, `.consistent` or `.strong` to that action. For CONSISTENT and
+STRONG the caller must also own the name.
 
-**Returns:** `true` if name was registered and removed, `false` if not registered
+Returns true on removal, false when nothing was removed (including a global
+owner mismatch), or `nil, error` on failure. Check the error before interpreting
+the boolean. Removing a higher-priority binding can reveal another binding
+to unscoped lookup.
 
-**Errors (strings):**
-- `"not allowed to unregister name: <name>"` - permission denied
-
-## process.registry.debug
-
-> Diagnostic / low-level only. **Prefer `process.send(name, ...)` for normal
-> sends** — fences are attached and validated automatically by the runtime.
-> These functions exist so operators can inspect the strongly consistent
-> global registry directly; calling them from app code is a smell and emits a
-> one-shot deprecation banner on stderr.
-
-### process.registry.debug.lookup_with_fence(name: string) -> table, error
-
-Looks up a globally registered name and returns both the PID and the
-current fence (Raft log index of the registration). Used by chaos
-probes and admin tools; **not** required for normal sends.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| name | string | yes | - | Globally registered name |
-
-**Returns:** table `{ pid = "<pid-string>", fence_token = <number> }`, or `nil, error` if not found.
-
-**Errors (strings):**
-- `"name not registered"`
-- `"global registry not available"`
-
-### process.registry.debug.validate_fence(name: string, token: integer) -> boolean, error
-
-Verifies that the supplied fence token still matches the current
-registration of `name`. Used by chaos probes and admin tools.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| name | string | yes | - | Globally registered name |
-| token | integer | yes | - | Fence token previously obtained from `debug.lookup_with_fence` |
-
-**Returns:** `true` if the token is still current; `false, error` if the
-registration changed or the name is no longer registered.
-
-**Errors (strings):**
-- `"stale fence"` - registration superseded since the token was issued
-- `"global registry not available"`
-
-### Deprecated top-level aliases
-
-`process.registry.lookup_with_fence` and `process.registry.validate_fence`
-are still callable for compatibility but emit a one-shot deprecation
-warning on stderr. They will be removed in a future cycle — point
-callers at `process.send(name, ...)` for normal use and
-`process.registry.debug.*` for diagnostics.
+The Lua registry exposes register, lookup, unregister and the four scope
+constants. It does not expose fence inspection or validation methods.
 
 ## Types
 
@@ -589,8 +550,9 @@ Returned by `process.inbox()` receive or `process.listen()` with `{message = tru
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | topic | () | string | Topic the message was sent to |
-| payload | () | any | Message payload(s) - single value or table of values |
-| from | () | string? | Sender PID, or nil if unknown |
+| payload | () | any | nil, one payload wrapper, or an ordered table of wrappers |
+| data | () | any | Decoded value, nil for no body, or an indexed table for multiple arguments |
+| from | () | string | Sender PID, or an empty string if unknown |
 
 ### Spawner
 
@@ -608,6 +570,13 @@ Returned by `process.with_context()` or `process.with_options()`. Used to spawn 
 | spawn_monitored | (id: string, host: string, ...) | string, error | Spawn monitored with context |
 | spawn_linked | (id: string, host: string, ...) | string, error | Spawn linked with context |
 | spawn_linked_monitored | (id: string, host: string, ...) | string, error | Spawn linked+monitored with context |
+| exec | (id: string, host: string, ...) | any, error | Wait for the child result with the configured context, actor and scope |
+
+Builder exec raises on an empty host or a builder carrying a name, queued
+messages or nonempty launch options. Derive a separate branch from the
+context builder for synchronous calls.
+
+Each spawn sends the builder’s startup messages in the order added. Reusing the builder or deriving another builder keeps the original messages available for later launches.
 
 A spawn with `with_name` whose name is already registered returns the PID of the process holding it and delivers the `with_message` messages there (spawn-or-signal).
 

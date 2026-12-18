@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/internal/version"
@@ -207,6 +208,13 @@ func TestHistoryGetVersionIgnoresUnrelatedBranchCycle(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 
+	missing, err := hist.GetVersion(5001)
+	require.Nil(t, missing)
+	var lookupErr apierror.Error
+	require.ErrorAs(t, err, &lookupErr)
+	require.Equal(t, apierror.NotFound, lookupErr.Kind())
+	require.Equal(t, apierror.False, lookupErr.Retryable())
+
 	stored, err := hist.GetVersion(2001)
 	require.NoError(t, err)
 	require.Equal(t, uint(2001), stored.ID())
@@ -215,6 +223,8 @@ func TestHistoryGetVersionIgnoresUnrelatedBranchCycle(t *testing.T) {
 	require.Equal(t, registry.RootVersion, stored.Previous().Previous().ID())
 	_, err = hist.GetVersion(2000)
 	require.Error(t, err)
+	require.ErrorAs(t, err, &lookupErr)
+	require.Equal(t, apierror.Internal, lookupErr.Kind(), "a cycle is a storage error")
 }
 
 func TestHistoryRejectsMalformedResolutionBeforeWrite(t *testing.T) {

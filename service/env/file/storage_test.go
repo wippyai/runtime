@@ -270,3 +270,87 @@ func BenchmarkStorage_List(b *testing.B) {
 		_, _ = storage.List(ctx)
 	}
 }
+
+func TestStorage_ListMatchesGetForDuplicateKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.env")
+	require.NoError(t, os.WriteFile(path, []byte("MODE=compact # initial\nSIZE=\n MODE = wide\nSIZE=25\nOTHER=ok\n"), 0600))
+	store := NewStorage(path, false, 0, 0)
+	ctx := context.Background()
+	listed, err := store.List(ctx)
+	require.NoError(t, err)
+	for key, want := range map[string]string{"MODE": "compact", "SIZE": "", "OTHER": "ok"} {
+		got, err := store.Get(ctx, key)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Contains(t, listed, key)
+		assert.Equal(t, got, listed[key], key)
+	}
+}
+
+func TestStorage_ConcurrentInstancesDoNotCollideOrCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shared.env")
+	require.NoError(t, os.WriteFile(path, []byte("KEY=init\n"), 0o644))
+
+	s1 := NewStorage(path, false, 0o644, 0o755)
+	s2 := NewStorage(path, false, 0o644, 0o755)
+	ctx := context.Background()
+
+	valA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	valB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	const iterations = 40
+	var wg sync.WaitGroup
+	errs := make(chan error, iterations*2)
+
+	for i := 0; i < iterations; i++ {
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := s1.Set(ctx, "KEY", valA); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := s2.Set(ctx, "KEY", valB); err != nil {
+				errs <- err
+			}
+		}()
+		close(start)
+		wg.Wait()
+	}
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	got, err := s1.Get(ctx, "KEY")
+	require.NoError(t, err)
+	require.True(t, got == valA || got == valB, "unexpected value %q", got)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "shared.env", entries[0].Name())
+}
+
+func TestStorage_FailedWriteLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	targetDir := filepath.Join(dir, "blocked.env")
+	require.NoError(t, os.MkdirAll(targetDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "keep"), []byte("intact"), 0o644))
+
+	s := NewStorage(targetDir, false, 0o644, 0o755)
+	err := s.writeAllLines([]string{"KEY=val"})
+	require.Error(t, err)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "failed writeAllLines leaked temp file")
+	require.Equal(t, "blocked.env", entries[0].Name())
+}

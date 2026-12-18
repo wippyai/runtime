@@ -237,9 +237,14 @@ modules:
 	v0 := version.FromParent(nil, regapi.RootVersion)
 	require.NoError(t, reg.LoadState(ctx, baseline, v0))
 	for _, test := range []struct {
-		version string
-		invalid bool
-	}{{"2.0.0", false}, {"3.0.0", true}, {"4.0.0", true}} {
+		version   string
+		component string
+		entryID   regapi.ID
+	}{
+		{version: "2.0.0"},
+		{version: "3.0.0", component: "acme/worker", entryID: workerID},
+		{version: "4.0.0", component: "acme/helper", entryID: helperID},
+	} {
 		t.Run("deployment_reconciliation_"+test.version, func(t *testing.T) {
 			before := reg.Snapshot()
 			changed := root
@@ -247,8 +252,14 @@ modules:
 			changed.Data = payload.New(rootClosureDependency{"acme/app", test.version})
 			target := applyOperationToState(before.Entries, regapi.Operation{Kind: regapi.EntryUpdate, Entry: changed})
 			result, err := handler.ReconcileResolution(regapi.WithRegistry(ctx, reg), before.Entries, target, before.Registry.Resolution)
-			if test.invalid {
+			if test.component != "" {
 				require.ErrorContains(t, err, "selected module does not satisfy materialized declaration")
+				var diagnostic apierror.Error
+				require.ErrorAs(t, err, &diagnostic)
+				require.Equal(t, apierror.Invalid, diagnostic.Kind())
+				require.Equal(t, "materialized_declaration_mismatch", diagnostic.Details().GetString("reason", ""))
+				require.Equal(t, test.component, diagnostic.Details().GetString("component", ""))
+				require.Equal(t, test.entryID.String(), diagnostic.Details().GetString("entry_id", ""))
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, "2.0.0", resolutionModuleVersion(result.Resolution, "acme/helper"))

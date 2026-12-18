@@ -23,8 +23,8 @@ import (
 	"github.com/wippyai/runtime/runtime/lua/engine"
 	luaconv "github.com/wippyai/runtime/runtime/lua/engine/payload"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
+	"github.com/wippyai/runtime/runtime/lua/internal/jsondecode"
 	"github.com/wippyai/runtime/runtime/lua/modules/future"
-	jsonmod "github.com/wippyai/runtime/runtime/lua/modules/json"
 	"github.com/wippyai/runtime/runtime/security"
 )
 
@@ -60,7 +60,8 @@ func init() {
 		nil,
 	)
 
-	// Set cancel function for Future type
+	// Keep cancellation available to Go callers using future.New.
+	// Futures created by this module bind their own handler in newFuture.
 	future.CancelFunc = futureCancelImpl
 
 	moduleTable = lua.CreateTable(0, 4)
@@ -473,10 +474,8 @@ func contractOpen(l *lua.LState) int {
 	var scope attrs.Bag
 	hasScope := queryArgs != nil || wrapper.values != nil
 
-	scopeIndex := 3
-	if l.GetTop() >= 2 && l.Get(2).Type() == lua.LTNil {
-		scopeIndex = 2
-	}
+	// The receiver occupies slot 1 even when slot 2 is a nil binding ID.
+	const scopeIndex = 3
 	if l.GetTop() >= scopeIndex && l.Get(scopeIndex).Type() == lua.LTTable {
 		hasScope = true
 	}
@@ -777,7 +776,7 @@ func callMethodAsync(l *lua.LState, wrapper *InstanceWrapper, method string, arg
 		return 2
 	}
 
-	f := future.New(topic, ch)
+	f := newFuture(topic, ch)
 	proc.SetTopicHandler(topic, f.CreateHandler())
 
 	yield := AcquireAsyncCallYield()
@@ -792,6 +791,10 @@ func callMethodAsync(l *lua.LState, wrapper *InstanceWrapper, method string, arg
 
 	l.Push(yield)
 	return -1
+}
+
+func newFuture(topic string, ch *engine.Channel) *future.Future {
+	return future.NewWithCancel(topic, ch, futureCancelImpl)
 }
 
 func futureCancelImpl(l *lua.LState) int {
@@ -824,7 +827,7 @@ func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition, deco
 		var definition lua.LValue
 		var err error
 		if decodeSchemas {
-			definition, err = schemaDefinitionValue(schema)
+			definition, err = schemaDefinitionValue(l, schema)
 		} else {
 			definition, err = luaconv.GoToLua(schema.Definition)
 		}
@@ -836,26 +839,26 @@ func createSchemasTable(l *lua.LState, schemas []contract.SchemaDefinition, deco
 	return result
 }
 
-func schemaDefinitionValue(schema contract.SchemaDefinition) (lua.LValue, error) {
+func schemaDefinitionValue(l *lua.LState, schema contract.SchemaDefinition) (lua.LValue, error) {
 	mediaType, _, err := mime.ParseMediaType(schema.Format)
 	isJSON := err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
 	switch d := schema.Definition.(type) {
 	case json.RawMessage:
 		if !isJSON {
-			return jsonmod.Decode(d)
+			return jsondecode.Decode(l, d, lua.LNil)
 		}
-		v, err := jsonmod.DecodeWithNulls(d)
+		v, err := jsondecode.Decode(l, d, value.JSONNull)
 		if err != nil || v == value.JSONNull {
 			return lua.LNil, err
 		}
 		// Registry file references store the document text as a JSON string.
 		if text, ok := v.(lua.LString); ok {
-			return jsonmod.DecodeWithNulls([]byte(text))
+			return jsondecode.Decode(l, []byte(text), value.JSONNull)
 		}
 		return v, nil
 	case string:
 		if isJSON {
-			return jsonmod.DecodeWithNulls([]byte(d))
+			return jsondecode.Decode(l, []byte(d), value.JSONNull)
 		}
 	case map[string]any, []any:
 		if isJSON {
@@ -863,7 +866,7 @@ func schemaDefinitionValue(schema contract.SchemaDefinition) (lua.LValue, error)
 			if err != nil {
 				return lua.LNil, err
 			}
-			return jsonmod.DecodeWithNulls(data)
+			return jsondecode.Decode(l, data, value.JSONNull)
 		}
 	}
 	return luaconv.GoToLua(schema.Definition)

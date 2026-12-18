@@ -6,15 +6,14 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/wippyai/runtime/api/env"
-	sysenv "github.com/wippyai/runtime/system/env"
+	"github.com/wippyai/runtime/internal/atomicfile"
 )
 
 // Storage provides file-based environment variable storage.
@@ -114,7 +113,10 @@ func (s *Storage) List(_ context.Context) (map[string]string, error) {
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		if k, v := parseLine(scanner.Text()); k != "" {
-			result[k] = v
+			// Match Get's first occurrence, including an empty value.
+			if _, seen := result[k]; !seen {
+				result[k] = v
+			}
 		}
 	}
 
@@ -200,66 +202,15 @@ func (s *Storage) processLines(lines []string, key, value string, isDelete bool)
 }
 
 func (s *Storage) writeAllLines(lines []string) error {
-	tempPath := s.filepath + ".tmp"
-
-	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, s.fileMode)
-	if err != nil {
-		return err
-	}
-
-	success := false
-	defer func() {
-		if !success {
-			_ = os.Remove(tempPath)
-		}
-	}()
-
-	writer := bufio.NewWriter(file)
-	for _, line := range lines {
-		if _, err := fmt.Fprintln(writer, line); err != nil {
-			return err
-		}
-	}
-
-	if err := writer.Flush(); err != nil {
-		return err
-	}
-
-	if err := file.Sync(); err != nil {
-		return err
-	}
-
-	if err := file.Close(); err != nil {
-		return err
-	}
-
-	success = true
-
-	maxRetries := 1
-	if runtime.GOOS == "windows" {
-		maxRetries = 3
-	}
-
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if err := os.Rename(tempPath, s.filepath); err != nil {
-			if attempt < maxRetries && (os.IsExist(err) || strings.Contains(err.Error(), "being used by another process")) {
-				time.Sleep(10 * time.Millisecond)
-				continue
+	return atomicfile.Write(s.filepath, s.fileMode, func(w io.Writer) error {
+		writer := bufio.NewWriter(w)
+		for _, line := range lines {
+			if _, err := fmt.Fprintln(writer, line); err != nil {
+				return err
 			}
-
-			if os.IsExist(err) || strings.Contains(err.Error(), "being used by another process") {
-				_ = os.Remove(s.filepath)
-				if renameErr := os.Rename(tempPath, s.filepath); renameErr != nil {
-					return sysenv.NewRenameTempFileAfterRemoveError(renameErr)
-				}
-				return nil
-			}
-			return sysenv.NewRenameTempFileError(attempt+1, err)
 		}
-		return nil
-	}
-
-	return sysenv.NewRenameTempFileError(maxRetries+1, nil)
+		return writer.Flush()
+	})
 }
 
 func (s *Storage) ensureFile() error {

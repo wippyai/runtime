@@ -3,12 +3,12 @@
 package process
 
 import (
+	"slices"
 	"strings"
 
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/attrs"
 	ctxapi "github.com/wippyai/runtime/api/context"
-	netapi "github.com/wippyai/runtime/api/net"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/registry"
@@ -27,8 +27,8 @@ type Spawner struct {
 	scope    secapi.Scope
 	values   ctxapi.Values
 	options  attrs.Bag
+	messages *startupMessage
 	name     string
-	messages []*relay.Message
 	hasActor bool
 	hasScope bool
 	hasOpts  bool
@@ -71,29 +71,6 @@ func cloneSpawner(spawner *Spawner) *Spawner {
 		name:        spawner.name,
 		messages:    spawner.messages,
 	}
-}
-
-func parseSpawnerOptions(l *lua.LState, idx int) attrs.Bag {
-	optionsTable := l.CheckTable(idx)
-	options := attrs.NewBag()
-
-	optionsTable.ForEach(func(k, v lua.LValue) {
-		key, ok := k.(lua.LString)
-		if !ok {
-			l.ArgError(idx, "options keys must be strings")
-			return
-		}
-		options.Set(string(key), value.ToGoAny(v))
-	})
-
-	if net := options.GetString(netapi.OptionKeyNetwork, ""); net != "" {
-		if !security.IsAllowed(l.Context(), "network.select", net, nil) {
-			l.RaiseError("not allowed: network %s", net)
-			return nil
-		}
-	}
-
-	return options
 }
 
 // spawnerNew creates a new process spawner (process.with_context)
@@ -230,6 +207,30 @@ func spawnerWithName(l *lua.LState) int {
 	return 1
 }
 
+// Builders share an immutable prefix. Appending one template takes constant
+// space. Each launch owns the relay messages and payload slices that the
+// scheduler may clear after delivery. Lua values keep their existing identity.
+type startupMessage struct {
+	previous *startupMessage
+	topic    string
+	payloads payload.Payloads
+	index    int
+}
+
+func (s *Spawner) launchMessages() []*relay.Message {
+	if s.messages == nil {
+		return nil
+	}
+	out := make([]*relay.Message, s.messages.index+1)
+	for template := s.messages; template != nil; template = template.previous {
+		msg := relay.AcquireMessage()
+		msg.Topic = template.topic
+		msg.Payloads = slices.Clone(template.payloads)
+		out[template.index] = msg
+	}
+	return out
+}
+
 // spawnerWithMessage adds a message to be sent after spawn (or to existing process if name taken)
 func spawnerWithMessage(l *lua.LState) int {
 	ud := l.CheckUserData(1)
@@ -245,21 +246,19 @@ func spawnerWithMessage(l *lua.LState) int {
 		return 0
 	}
 
-	var payloads payload.Payloads
-	for i := 3; i <= l.GetTop(); i++ {
-		payloads = append(payloads, payload.NewPayload(l.Get(i), payload.Lua))
+	msg := &startupMessage{topic: topic, previous: spawner.messages}
+	if msg.previous != nil {
+		msg.index = msg.previous.index + 1
+	}
+	if n := l.GetTop() - 2; n > 0 {
+		msg.payloads = make(payload.Payloads, n)
+		for i := range msg.payloads {
+			msg.payloads[i] = payload.NewPayload(l.Get(i+3), payload.Lua)
+		}
 	}
 
-	msg := relay.AcquireMessage()
-	msg.Topic = topic
-	msg.Payloads = payloads
-
-	newMessages := make([]*relay.Message, len(spawner.messages)+1)
-	copy(newMessages, spawner.messages)
-	newMessages[len(spawner.messages)] = msg
-
 	newSpawner := cloneSpawner(spawner)
-	newSpawner.messages = newMessages
+	newSpawner.messages = msg
 
 	value.PushTypedUserData(l, newSpawner, spawnerTypeName)
 	return 1
@@ -542,7 +541,7 @@ func doSpawnerSpawn(l *lua.LState, monitored, linked bool) int {
 		Input:    payloads,
 		Context:  buildSpawnerContext(spawner),
 		Options:  options,
-		Messages: spawner.messages,
+		Messages: spawner.launchMessages(),
 	}
 
 	l.Push(yield)
@@ -576,6 +575,24 @@ func spawnerExec(l *lua.LState) int {
 	regID := registry.ParseID(id)
 	if regID.NS == "" || regID.Name == "" {
 		l.RaiseError("invalid process ID format (namespace:name required)")
+		return 0
+	}
+
+	if hostID == "" {
+		l.RaiseError("host ID required")
+		return 0
+	}
+	// ExecCmd carries positional input and context only. Reject launch settings
+	// that would otherwise disappear when switching from spawn to exec.
+	switch {
+	case spawner.name != "":
+		l.RaiseError("exec does not support with_name")
+		return 0
+	case spawner.messages != nil:
+		l.RaiseError("exec does not support with_message")
+		return 0
+	case len(spawner.options) > 0:
+		l.RaiseError("exec does not support nonempty with_options")
 		return 0
 	}
 

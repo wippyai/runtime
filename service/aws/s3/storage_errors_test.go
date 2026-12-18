@@ -132,7 +132,8 @@ func TestStorageErrors_ResponseStatusClassifiesEveryOperation(t *testing.T) {
 	}{
 		{name: "invalid access key", status: http.StatusForbidden, code: "InvalidAccessKeyId", headCode: "Forbidden", kind: apierror.PermissionDenied, retryable: apierror.False},
 		{name: "access denied", status: http.StatusForbidden, code: "AccessDenied", headCode: "Forbidden", kind: apierror.PermissionDenied, retryable: apierror.False},
-		{name: "expired token", status: http.StatusBadRequest, code: "ExpiredToken", headCode: "BadRequest", kind: apierror.PermissionDenied, retryable: apierror.False},
+		{name: "expired token", status: http.StatusBadRequest, code: "ExpiredToken", headCode: "BadRequest", kind: apierror.PermissionDenied, retryable: apierror.True},
+		{name: "invalid token", status: http.StatusBadRequest, code: "InvalidToken", headCode: "BadRequest", kind: apierror.PermissionDenied, retryable: apierror.True},
 		{name: "missing bucket", status: http.StatusNotFound, code: "NoSuchBucket", headCode: "NotFound", kind: apierror.NotFound, retryable: apierror.False, notFound: true},
 		{name: "server error", status: http.StatusInternalServerError, code: "InternalError", headCode: "InternalServerError", kind: apierror.Unavailable, retryable: apierror.True},
 		{name: "throttled", status: http.StatusServiceUnavailable, code: "SlowDown", headCode: "ServiceUnavailable", kind: apierror.RateLimited, retryable: apierror.True},

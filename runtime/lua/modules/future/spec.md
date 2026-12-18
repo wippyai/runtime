@@ -4,6 +4,8 @@
 
 Asynchronous operation result container. Process, workflow.
 
+Unmarked Temporal histories retain the previous non-retryable Internal classification for `future:error()`. The result and response methods are unchanged.
+
 ## Overview
 
 Future is not a loadable module. Futures are returned by `funcs.async()` and executor `async()` methods. They represent an async operation that may complete later.
@@ -93,7 +95,7 @@ end
 
 #### future:error() -> error, boolean
 
-Returns error if the future completed with error.
+Returns the cached failure, including its kind, retryability and details. A classified failure with unspecified retryability keeps that value unspecified. An unclassified error defaults to Internal, with retryability false when unspecified.
 
 **Returns:**
 - Has error: `error, true`

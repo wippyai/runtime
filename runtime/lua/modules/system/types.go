@@ -49,20 +49,21 @@ var sourceType = typ.NewInterface("system.source", []typ.Method{
 	{Name: "load", Type: typ.Func().Returns(loadedSourcesType, typ.NewOptional(typ.LuaError)).Build()},
 })
 
-// memory submodule type
+// Keep the numeric success type for direct reads, as for other memory methods.
+// The current checker makes every read optional with an ErrorReturn effect.
 var memoryType = typ.NewInterface("system.memory", []typ.Method{
 	{Name: "stats", Type: typ.Func().Returns(memStatsType, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "allocated", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "heap_objects", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "set_limit", Type: typ.Func().Param("limit", typ.Number).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "get_limit", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "set_limit", Type: typ.Func().Param("limit", typ.Number).Returns(typ.Integer, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "get_limit", Type: typ.Func().Returns(typ.Integer, typ.NewOptional(typ.LuaError)).Build()},
 })
 
 // gc submodule type
 var gcType = typ.NewInterface("system.gc", []typ.Method{
 	{Name: "collect", Type: typ.Func().Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "set_percent", Type: typ.Func().Param("percent", typ.Number).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
-	{Name: "get_percent", Type: typ.Func().Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "set_percent", Type: typ.Func().Param("percent", typ.Number).OptParam("exact", typ.Boolean).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
+	{Name: "get_percent", Type: typ.Func().OptParam("exact", typ.Boolean).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
 })
 
 // runtime submodule type
@@ -98,7 +99,7 @@ var processStatsType = typ.NewRecord().
 	Field("source", typ.String).
 	Field("state", typ.String).
 	Field("steps", typ.Number).
-	Field("started_at", typ.Number).
+	Field("started_at", typ.Integer).
 	Field("parent", typ.NewOptional(typ.String)).
 	Field("actor_id", typ.NewOptional(typ.String)).
 	Field("stats", typ.NewOptional(typ.NewMap(typ.String, typ.Any))).
@@ -117,8 +118,8 @@ var serviceStateType = typ.NewRecord().
 	Field("status", typ.String).
 	Field("desired", typ.String).
 	Field("retry_count", typ.Number).
-	Field("last_update", typ.Number).
-	Field("started_at", typ.Number).
+	Field("last_update", typ.Integer).
+	Field("started_at", typ.Integer).
 	Field("details", typ.NewOptional(typ.String)).
 	Build()
 

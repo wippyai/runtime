@@ -6,6 +6,7 @@ import (
 	lua "github.com/wippyai/go-lua"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
 	luavalue "github.com/wippyai/runtime/runtime/lua/engine/value"
+	"github.com/wippyai/runtime/runtime/lua/internal/jsondecode"
 )
 
 // Module is the json module definition.
@@ -56,7 +57,7 @@ func encodeFunc(l *lua.LState) int {
 		return 2
 	}
 
-	data, err := Encode(value)
+	data, err := encode(l, value, &DefaultEncodeOptions)
 	if err != nil {
 		return internalError(l, err, "encode failed")
 	}
@@ -79,8 +80,8 @@ func jsonTextArg(l *lua.LState) (lua.LString, int) {
 	return str, 0
 }
 
-func pushDecoded(l *lua.LState, decode func([]byte) (lua.LValue, error), str lua.LString) int {
-	value, err := decode([]byte(str))
+func pushDecoded(l *lua.LState, null lua.LValue, str lua.LString) int {
+	value, err := jsondecode.Decode(l, []byte(str), null)
 	if err != nil {
 		return internalError(l, err, "decode failed")
 	}
@@ -107,7 +108,7 @@ func decodeFunc(l *lua.LState) int {
 		l.Push(lua.LNil)
 		return 2
 	}
-	return pushDecoded(l, Decode, str)
+	return pushDecoded(l, lua.LNil, str)
 }
 
 func decodeWithNullsFunc(l *lua.LState) int {
@@ -115,7 +116,7 @@ func decodeWithNullsFunc(l *lua.LState) int {
 	if n > 0 {
 		return n
 	}
-	return pushDecoded(l, DecodeWithNulls, str)
+	return pushDecoded(l, luavalue.JSONNull, str)
 }
 
 func rawFunc(l *lua.LState) int {

@@ -6,6 +6,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -192,7 +193,8 @@ func (p *Process) Subscribe(topic string, bufSize int) (*Channel, error) {
 // websocket, etc.). A full bounded buffer with no waiting receiver retains the
 // message in messageQueue and redelivers it in order on a later flush, so a
 // slow consumer receives every message losslessly.
-// Returns error if topic already has a different channel subscribed.
+// Returns an error if the topic already uses another channel or the channel
+// belongs to a Lua listener on a different topic.
 func (p *Process) SubscribeExisting(topic string, ch *Channel) error {
 	if p.subs == nil {
 		return runtimelua.ErrProcessContextNotAvailable
@@ -628,6 +630,20 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 		fc.Seal()
 	}
 
+	// Decode all arguments before running a module initializer or scheduling
+	// a task. A failed conversion must not invoke the handler with nil.
+	var args []lua.LValue
+	if len(input) != 0 {
+		args = make([]lua.LValue, len(input))
+		for i, pl := range input {
+			v, err := decodeLuaValue(ctx, pl)
+			if err != nil {
+				return fmt.Errorf("decode Lua argument %d: %w", i+1, err)
+			}
+			args[i] = v
+		}
+	}
+
 	// Determine which function to execute
 	var fn *lua.LFunction
 
@@ -664,15 +680,7 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 
 	// Create main task
 	p.mainTask = p.createTask(fn)
-
-	// Convert input payloads to Lua values as arguments
-	if len(input) > 0 {
-		args := make([]lua.LValue, 0, len(input))
-		for _, pl := range input {
-			args = append(args, transcodeToLua(ctx, pl))
-		}
-		p.mainTask.Resumed = args
-	}
+	p.mainTask.Resumed = args
 
 	return nil
 }
@@ -1129,19 +1137,23 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 		// Handle subscribe request
 		if req, ok := lastYield.(*SubscribeRequest); ok {
 			hadSubscriptions = true
-			var sub *subscription
-			var err error
-			if req.ExistingChannel != nil {
-				sub, err = subs.addExisting(req.Topic, req.ExistingChannel)
-			} else {
-				sub, err = subs.add(req.Topic, req.BufSize)
+			handler, binding := req.delivery(task.Yielded)
+			var contract *listenerContract
+			if binding.declared || handler != nil {
+				contract = &binding
 			}
+			sub, created, err := subs.register(req.Topic, req.BufSize, req.ExistingChannel, contract)
 			if err != nil {
-				task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
+				var conflict apierror.Error
+				if binding.declared && errors.As(err, &conflict) && conflict.Kind() == apierror.AlreadyExists {
+					task.resumeError = lua.WrapErrorWithMetadata(conflict, "subscribe", runtimelua.ErrorMetadata)
+				} else {
+					task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
+				}
 			} else {
 				sub.retainOnUpgrade = sub.retainOnUpgrade || req.RetainOnUpgrade
-				if req.Handler != nil {
-					p.setTopicHandler(req.Topic, req.Handler, req.HandlerOnDelivery)
+				if handler != nil && (created || !binding.declared) {
+					p.setTopicHandler(req.Topic, handler, req.HandlerOnDelivery && !binding.declared)
 				}
 
 				// Flush queued messages for this topic BEFORE returning channel
@@ -1903,7 +1915,7 @@ func (p *Process) vmStep(tasks ...*Task) ([]*Task, error) {
 		// The receive is observed when its arguments enter the VM, not when
 		// another coroutine merely wakes this task during a message flush.
 		task.releaseDelivery()
-		state, values, err := p.state.ResumeInto(thread, task.Function(), task.retBuf, task.Resumed...)
+		state, values, err := task.resume(p.state)
 		// ResumeInto copied the arguments into the VM. The task must not keep
 		// the consumed payload alive while its next operation is blocked.
 		clear(task.resumeBuf)
@@ -2262,31 +2274,38 @@ func (p *Process) clearExecution() {
 	// Note: p.ctx is cleared by Reset(), not here
 }
 
-// transcodeToLua converts a payload to Lua value using context transcoder.
+// transcodeToLua retains the nil fallback of the message and event APIs.
 func transcodeToLua(ctx context.Context, pl payload.Payload) lua.LValue {
-	if pl == nil {
+	v, err := decodeLuaValue(ctx, pl)
+	if err != nil {
 		return lua.LNil
 	}
+	return v
+}
 
-	// Already a Lua value
-	if pl.Format() == payload.Lua {
-		if lv, ok := pl.Data().(lua.LValue); ok {
-			return lv
-		}
+func decodeLuaValue(ctx context.Context, pl payload.Payload) (lua.LValue, error) {
+	if pl == nil {
+		return lua.LNil, nil
 	}
-
-	// Try transcoding via context transcoder
-	dtt := payload.GetTranscoder(ctx)
-	if dtt != nil {
-		transcoded, err := dtt.Transcode(pl, payload.Lua)
-		if err == nil {
-			if lv, ok := transcoded.Data().(lua.LValue); ok {
-				return lv
-			}
+	if pl.Format() != payload.Lua {
+		tc := payload.GetTranscoder(ctx)
+		if tc == nil {
+			return nil, runtimelua.NewRuntimeError("payload transcoder unavailable")
 		}
+		converted, err := tc.Transcode(pl, payload.Lua)
+		if err != nil {
+			return nil, err
+		}
+		if converted == nil || converted.Format() != payload.Lua {
+			return nil, runtimelua.NewInvalidFormatError("expected a Lua payload")
+		}
+		pl = converted
 	}
-
-	return lua.LNil
+	v, ok := pl.Data().(lua.LValue)
+	if !ok {
+		return nil, runtimelua.NewInvalidTypeError("expected a Lua value")
+	}
+	return v, nil
 }
 
 // extractReturnError checks if a Lua value represents an error in the

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/internal/version"
@@ -185,6 +186,13 @@ func TestPostgresHistory_SaveAndGet(t *testing.T) {
 		return nil
 	}))
 	require.Equal(t, 5000, replayed)
+	missing, err := hist.GetVersion(5001)
+	require.Nil(t, missing)
+	var lookupErr apierror.Error
+	require.ErrorAs(t, err, &lookupErr)
+	require.Equal(t, apierror.NotFound, lookupErr.Kind())
+	require.Equal(t, apierror.False, lookupErr.Retryable())
+
 	stored, err := hist.GetVersion(5000)
 	require.NoError(t, err)
 	require.Equal(t, uint(5000), stored.ID())
@@ -202,6 +210,8 @@ func TestPostgresHistory_SaveAndGet(t *testing.T) {
 	require.Error(t, err, "head reconstruction must terminate and reject cyclic lineage")
 	_, err = hist.GetVersion(2)
 	require.Error(t, err, "target lookup must terminate and reject cyclic lineage")
+	require.ErrorAs(t, err, &lookupErr)
+	require.Equal(t, apierror.Internal, lookupErr.Kind(), "a cycle is a storage error")
 
 	var schemaVersion string
 	err = db.QueryRowContext(

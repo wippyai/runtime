@@ -5,6 +5,8 @@ package kv
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -225,4 +227,63 @@ func TestCRDTEngine_LeaseExpiry(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("leased key not expired by reaper")
+}
+
+func TestCRDTEngine_SnapshotLeavesNoTempFiles(t *testing.T) {
+	t.Run("successful snapshot leaves only snap file", func(t *testing.T) {
+		dir := t.TempDir()
+		e := NewCRDTEngine("n1", zap.NewNop())
+		e.SetDurability(dir, time.Hour)
+		e.MarkDurable("dur")
+		if _, err := e.Set("dur:k", []byte("val")); err != nil {
+			t.Fatalf("set: %v", err)
+		}
+		if err := e.snapshotDurable(); err != nil {
+			t.Fatalf("snapshotDurable: %v", err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "kvcrdt.snap" {
+			names := make([]string, 0, len(entries))
+			for _, ent := range entries {
+				names = append(names, ent.Name())
+			}
+			t.Fatalf("unexpected entries in data dir: %v", names)
+		}
+	})
+
+	t.Run("failed snapshot removes staged temp file", func(t *testing.T) {
+		dir := t.TempDir()
+		snapDir := filepath.Join(dir, "kvcrdt.snap")
+		if err := os.MkdirAll(snapDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(snapDir, "blocker"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		e := NewCRDTEngine("n1", zap.NewNop())
+		e.SetDurability(dir, time.Hour)
+		e.MarkDurable("dur")
+		if _, err := e.Set("dur:k", []byte("val")); err != nil {
+			t.Fatalf("set: %v", err)
+		}
+		if err := e.snapshotDurable(); err == nil {
+			t.Fatal("expected snapshotDurable to fail when snap path is a non-empty directory")
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "kvcrdt.snap" {
+			names := make([]string, 0, len(entries))
+			for _, ent := range entries {
+				names = append(names, ent.Name())
+			}
+			t.Fatalf("failed snapshot leaked temp files in data dir: %v", names)
+		}
+	})
 }

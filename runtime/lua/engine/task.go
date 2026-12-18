@@ -115,14 +115,15 @@ func (q *TaskQueue) Len() int {
 
 // Task represents a coroutine execution unit in the Lua VM.
 type Task struct {
-	thread    *lua.LState
-	fn        *lua.LFunction
-	delivery  *bufferedDelivery
-	Yielded   []lua.LValue
-	Resumed   []lua.LValue
-	retBuf    []lua.LValue
-	resumeBuf []lua.LValue
-	State     lua.ResumeState
+	thread      *lua.LState
+	fn          *lua.LFunction
+	delivery    *bufferedDelivery
+	resumeError *lua.Error
+	Yielded     []lua.LValue
+	Resumed     []lua.LValue
+	retBuf      []lua.LValue
+	resumeBuf   []lua.LValue
+	State       lua.ResumeState
 }
 
 // NewTask creates a task from an existing thread and function.
@@ -157,6 +158,17 @@ func (t *Task) String() string {
 	return fmt.Sprintf("<coroutine %p>", t.thread)
 }
 
+// resume delivers a failed native yield inside the suspended call's Lua
+// protection boundary, including when a nested coroutine issued the request.
+func (t *Task) resume(state *lua.LState) (lua.ResumeState, []lua.LValue, error) {
+	if t.resumeError != nil {
+		err := t.resumeError
+		t.resumeError = nil
+		return state.ResumeErrorInto(t.thread, t.retBuf, err)
+	}
+	return state.ResumeInto(t.thread, t.fn, t.retBuf, t.Resumed...)
+}
+
 // ResumeWith sets the Resumed slice using the internal buffer.
 func (t *Task) ResumeWith(values ...lua.LValue) {
 	previous := t.resumeBuf
@@ -176,6 +188,7 @@ func (t *Task) Close() {
 		t.thread = nil
 	}
 	t.fn = nil
+	t.resumeError = nil
 	t.Yielded = nil
 	t.Resumed = nil
 	t.freeDelivery()

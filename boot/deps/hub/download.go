@@ -18,6 +18,7 @@ import (
 	modulev1 "github.com/wippyai/runtime/api/hub/wippy/api/hub/module/v1"
 	versionv1 "github.com/wippyai/runtime/api/hub/wippy/api/hub/version/v1"
 	"github.com/wippyai/runtime/api/supervisor"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/runtime/internal/backoff"
 )
 
@@ -100,7 +101,30 @@ func (c *Client) GetDownloadURL(ctx context.Context, params *DownloadParams) (*D
 	return info, nil
 }
 
+// DownloadToWriter streams url into w, retrying transient request and status
+// errors before any response bytes are written.
+func (c *Client) DownloadToWriter(ctx context.Context, url string, w io.Writer) error {
+	return c.retryDownload(ctx, func() error {
+		resp, err := c.openDownload(ctx, url)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+
+		if _, err := io.Copy(w, resp.Body); err != nil {
+			return NewArtifactIOError("write file", "", err)
+		}
+		return nil
+	})
+}
+
 func (c *Client) DownloadToFile(ctx context.Context, url, destPath string) error {
+	return c.retryDownload(ctx, func() error {
+		return c.downloadToFileOnce(ctx, url, destPath)
+	})
+}
+
+func (c *Client) retryDownload(ctx context.Context, attemptFn func() error) error {
 	// Retry transient download failures with bounded exponential backoff.
 	retry := backoff.NewCalculator(supervisor.RetryPolicy{
 		MaxAttempts:   downloadMaxAttempts - 1, // intervals between attempts
@@ -111,7 +135,7 @@ func (c *Client) DownloadToFile(ctx context.Context, url, destPath string) error
 	})
 
 	for attempt := 1; attempt <= downloadMaxAttempts; attempt++ {
-		err := c.downloadToFileOnce(ctx, url, destPath)
+		err := attemptFn()
 		if err == nil {
 			return nil
 		}
@@ -137,59 +161,50 @@ func (c *Client) DownloadToFile(ctx context.Context, url, destPath string) error
 	return NewHubRequestError("download file after retries", nil)
 }
 
-func (c *Client) downloadToFileOnce(ctx context.Context, url, destPath string) error {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
-		return NewArtifactIOError("create directory", filepath.Dir(destPath), err)
-	}
-
+func (c *Client) openDownload(ctx context.Context, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return NewHubRequestError("create download request", err)
+		return nil, NewHubRequestError("create download request", err)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return &downloadRequestError{err: err}
+		return nil, &downloadRequestError{err: err}
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
-		return &downloadStatusError{
+		_ = resp.Body.Close()
+		return nil, &downloadStatusError{
 			statusCode: resp.StatusCode,
 			body:       string(body),
 		}
 	}
 
-	f, err := os.CreateTemp(filepath.Dir(destPath), filepath.Base(destPath)+".part-*")
+	return resp, nil
+}
+
+func (c *Client) downloadToFileOnce(ctx context.Context, url, destPath string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
+		return NewArtifactIOError("create directory", filepath.Dir(destPath), err)
+	}
+
+	resp, err := c.openDownload(ctx, url)
 	if err != nil {
-		return NewArtifactIOError("create temp file", filepath.Dir(destPath), err)
+		return err
 	}
-	tmpPath := f.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpPath)
+	defer resp.Body.Close()
+
+	err = atomicfile.Write(destPath, 0o600, func(w io.Writer) error {
+		if _, copyErr := io.Copy(w, resp.Body); copyErr != nil {
+			return NewArtifactIOError("write file", "", copyErr)
 		}
-	}()
-
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		return NewArtifactIOError("write file", "", err)
-	}
-
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return NewArtifactIOError("sync file", tmpPath, err)
-	}
-	if err := f.Close(); err != nil {
-		return NewArtifactIOError("close file", tmpPath, err)
-	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
+		return nil
+	})
+	if fileErr := (*atomicfile.Error)(nil); errors.As(err, &fileErr) {
 		return NewArtifactIOError("activate downloaded file", destPath, err)
 	}
-	committed = true
-	return syncDirectory(filepath.Dir(destPath))
+	return err
 }
 
 type downloadRequestError struct {

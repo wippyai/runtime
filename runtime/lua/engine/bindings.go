@@ -3,6 +3,8 @@
 package engine
 
 import (
+	"math"
+
 	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/go-lua/inspect"
 	"github.com/wippyai/runtime/runtime/lua/engine/loadlib"
@@ -34,7 +36,31 @@ func checkChannel(l *lua.LState, idx int) *Channel {
 
 // channelNewFunc creates a new channel with optional buffer size.
 func channelNewFunc(l *lua.LState) int {
-	bufSize := l.OptInt(1, 0)
+	var bufSize int
+	var valid bool
+	switch n := l.Get(1).(type) {
+	case lua.LInteger:
+		if n >= 0 && n <= math.MaxInt {
+			bufSize = int(n)
+			valid = true
+		}
+	case lua.LNumber:
+		// Check the exclusive upper bound before converting. MaxInt
+		// rounds to 2^63 as a float on a 64-bit platform.
+		if n >= 0 && n < math.MaxInt+1 {
+			bufSize = int(n)
+			valid = lua.LNumber(bufSize) == n
+		}
+	case *lua.LNilType:
+		valid = true
+	default:
+		l.TypeError(1, lua.LTNumber)
+		return 0
+	}
+	if !valid {
+		l.ArgError(1, "nonnegative integer capacity expected")
+		return 0
+	}
 	ch := NewChannel(bufSize)
 	PushChannel(l, ch)
 	return 1
@@ -59,14 +85,45 @@ func PushChannel(l *lua.LState, ch *Channel) *lua.LUserData {
 	return ud
 }
 
+// Channel waiters resume a scheduler task. A nested Lua coroutine forwards
+// host operations through its resumers until they reach that task.
+func channelTaskThread(l *lua.LState) *lua.LState {
+	if l.Parent == nil || l.Parent.Parent == nil {
+		return l
+	}
+	if p := GetProcess(l); p != nil {
+		for thread := l; thread.Parent != nil; thread = thread.Parent {
+			if thread.Parent == p.state {
+				return thread
+			}
+		}
+	}
+	return l
+}
+
+// A handoff must yield even if the caller is ready, because the scheduler
+// must wake the peer. Check before moving a value or removing a waiter.
+func (c *Channel) checkSend(l *lua.LState) {
+	if !c.closed && (c.recvq.Len() != 0 || c.buffer.Len() >= c.capacity) {
+		l.CheckSystemYield()
+	}
+}
+
+func (c *Channel) checkReceive(l *lua.LState) {
+	if c.sendq.Len() != 0 || (!c.closed && c.buffer.Len() == 0) {
+		l.CheckSystemYield()
+	}
+}
+
 // channelSelectFunc implements channel.select{cases...}.
 func channelSelectFunc(l *lua.LState) int {
 	casesTable := l.CheckTable(1)
 	hasDefault := l.OptBool(2, false)
 	caseCount := casesTable.Len()
 
+	task := channelTaskThread(l)
 	selectOp := &SelectOp{
-		Task:       l,
+		Task:       task,
 		Cases:      make([]*ChannelOp, 0, caseCount),
 		HasDefault: hasDefault,
 	}
@@ -96,7 +153,7 @@ func channelSelectFunc(l *lua.LState) int {
 				Kind:     sc.Kind,
 				Channel:  sc.Channel,
 				Value:    sc.Value,
-				Task:     l,
+				Task:     task,
 				SelectOp: selectOp,
 			}
 			selectOp.Cases = append(selectOp.Cases, op)
@@ -137,11 +194,14 @@ func channelSelectFunc(l *lua.LState) int {
 		}
 
 		if canExecute {
+			// The readiness pass runs before this select has any queued cases.
 			var result *ChannelResult
 			if caseOp.Kind == SendOp {
-				result = caseOp.Channel.Send(l, caseOp.Value, selectOp)
+				caseOp.Channel.checkSend(l)
+				result = caseOp.Channel.send(task, caseOp.Value, selectOp)
 			} else {
-				result = caseOp.Channel.Receive(l, selectOp)
+				caseOp.Channel.checkReceive(l)
+				result = caseOp.Channel.receive(task, selectOp)
 			}
 
 			updates := result.GetUpdates()
@@ -171,18 +231,25 @@ func channelSelectFunc(l *lua.LState) int {
 		return 1
 	}
 
+	l.CheckSystemYield()
 	nNext := acquireResult()
 	nNext.Yields = true
 
+	// Readiness was checked before registering any waiter. Enqueue
+	// directly so two directions on one channel cannot pair with each
+	// other inside this select.
 	for _, caseOp := range selectOp.Cases {
 		var m *ChannelResult
 		if caseOp.Kind == SendOp {
-			m = caseOp.Channel.Send(l, caseOp.Value, selectOp)
+			// A closed send cannot wake this select. Leave it unregistered.
+			if caseOp.Channel.IsClosed() {
+				continue
+			}
+			m = caseOp.Channel.blockSender(task, caseOp.Value, selectOp)
 		} else {
-			m = caseOp.Channel.Receive(l, selectOp)
+			m = caseOp.Channel.blockReceiver(task, selectOp)
 		}
 		nNext.Block = append(nNext.Block, m.Block...)
-		nNext.Release = append(nNext.Release, m.Release...)
 		ReleaseResult(m)
 	}
 
@@ -218,7 +285,8 @@ func channelSend(l *lua.LState) int {
 	}
 	val := l.Get(2)
 
-	result := ch.Send(l, val, nil)
+	ch.checkSend(l)
+	result := ch.Send(channelTaskThread(l), val, nil)
 	if result.Yields {
 		l.Push(result)
 		return -1
@@ -246,7 +314,8 @@ func channelReceive(l *lua.LState) int {
 		return 0
 	}
 
-	result := ch.Receive(l, nil)
+	ch.checkReceive(l)
+	result := ch.Receive(channelTaskThread(l), nil)
 	if result.Yields {
 		rememberUpgradeDelivery(l, result)
 		l.Push(result)
@@ -274,7 +343,10 @@ func channelClose(l *lua.LState) int {
 		return 0
 	}
 
-	result := ch.Close(l)
+	if ch.recvq.Len() != 0 || ch.sendq.Len() != 0 {
+		l.CheckSystemYield()
+	}
+	result := ch.Close(channelTaskThread(l))
 	if result != nil && result.Yields {
 		l.Push(result)
 		return -1

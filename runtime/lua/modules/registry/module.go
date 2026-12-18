@@ -511,8 +511,8 @@ func makeSnapshotAt(log *zap.Logger) lua.LGoFunc {
 			return 2
 		}
 
-		versionID := l.CheckNumber(1)
-		if versionID <= 0 {
+		versionID, valid := lookupVersionID(l, 1)
+		if !valid || versionID == 0 {
 			err := lua.NewLuaError(l, "invalid version ID").
 				WithKind(lua.Invalid).
 				WithRetryable(false)
@@ -531,7 +531,7 @@ func makeSnapshotAt(log *zap.Logger) lua.LGoFunc {
 			return 2
 		}
 
-		foundVersion, lookupErr := findHistoryVersion(hist, uint(versionID))
+		foundVersion, lookupErr := findHistoryVersion(hist, versionID)
 		if lookupErr != nil {
 			err := lua.WrapErrorWithLua(l, lookupErr, "get version").
 				WithKind(lua.Internal).

@@ -265,34 +265,42 @@ func createMemberlist(ctx context.Context, cfg *memberlist.Config, link GossipLi
 		}
 		return createWithTransport(ctx, cfg, link, transport)
 	}
+	transport, err := openAutomaticTransport(ctx, &transportConfig, open)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.BindPort = transport.GetAutoBindPort()
+	cfg.AdvertisePort = cfg.BindPort
+	return createWithTransport(ctx, cfg, link, transport)
+}
+
+func openAutomaticTransport(ctx context.Context, transportConfig *memberlist.NetTransportConfig, open func(*memberlist.NetTransportConfig) (*memberlist.NetTransport, error)) (*memberlist.NetTransport, error) {
 	var lastErr error
 	for attempt := 0; attempt < 32; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if attempt != 0 {
 			// TCP's ephemeral allocator can walk a range unavailable to UDP
 			// on Windows. Bind both protocols on a fresh candidate instead.
 			candidate, err := rand.Int(rand.Reader, big.NewInt(16384))
 			if err != nil {
-				return nil, nil, fmt.Errorf("choose membership port: %w", err)
+				return nil, fmt.Errorf("choose membership port: %w", err)
 			}
 			transportConfig.BindPort = 49152 + int(candidate.Int64())
 		}
-		transport, err := open(&transportConfig)
+		transport, err := open(transportConfig)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			_ = transport.Shutdown()
-			return nil, nil, err
+			return nil, err
 		}
-		cfg.BindPort = transport.GetAutoBindPort()
-		cfg.AdvertisePort = cfg.BindPort
-		return createWithTransport(ctx, cfg, link, transport)
+		return transport, nil
 	}
-	return nil, nil, fmt.Errorf("could not allocate membership TCP/UDP listeners after 32 attempts: %w", lastErr)
+	return nil, fmt.Errorf("could not allocate membership TCP/UDP listeners after 32 attempts: %w", lastErr)
 }
 
 func createWithTransport(ctx context.Context, cfg *memberlist.Config, link GossipLink, transport *memberlist.NetTransport) (*memberlist.Memberlist, *linkTransport, error) {

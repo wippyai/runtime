@@ -27,20 +27,6 @@ func NewCreateStorageError(err error) apierror.Error {
 		WithCause(err)
 }
 
-func NewRenameTempFileError(attempts int, err error) apierror.Error {
-	return apierror.New(apierror.Internal, "failed to rename temp file").
-		WithRetryable(apierror.False).
-		WithDetails(attrs.NewBagFrom(map[string]any{"attempts": attempts, "cause": err.Error()})).
-		WithCause(err)
-}
-
-func NewRenameTempFileAfterRemoveError(err error) apierror.Error {
-	return apierror.New(apierror.Internal, "failed to rename temp file after removing target").
-		WithRetryable(apierror.False).
-		WithDetails(attrs.NewBagFrom(map[string]any{"cause": err.Error()})).
-		WithCause(err)
-}
-
 func NewUnsupportedKindError(kind string) apierror.Error {
 	return apierror.New(apierror.Invalid, "unsupported entry kind: "+kind).
 		WithRetryable(apierror.False).

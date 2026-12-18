@@ -438,12 +438,12 @@ func TestFutureCancelImplMarksFutureCanceled(t *testing.T) {
 	l := lua.NewState()
 	defer l.Close()
 
-	f := future.New("@future:test", engine.NewChannel(1))
+	f := newFuture("@future:test", engine.NewChannel(1))
 	ud := l.NewUserData()
 	ud.Value = f
 	l.Push(ud)
 
-	require.Equal(t, -1, futureCancelImpl(l))
+	require.Equal(t, -1, future.Methods["cancel"](l))
 	require.True(t, f.IsCanceled())
 	yield, ok := l.Get(-1).(*AsyncCancelYield)
 	require.True(t, ok)
@@ -492,12 +492,54 @@ func TestSchemaDefinitionPreservesNull(t *testing.T) {
 	require.NoError(t, err)
 	for _, input := range []any{json.RawMessage(document), json.RawMessage(quoted), document,
 		map[string]any{"const": nil, "enum": []any{nil, "next"}}} {
-		v, err := schemaDefinitionValue(contract.SchemaDefinition{Format: "application/schema+json", Definition: input})
+		v, err := schemaDefinitionValue(nil, contract.SchemaDefinition{Format: "application/schema+json", Definition: input})
 		require.NoError(t, err)
 		def := v.(*lua.LTable)
 		require.Same(t, value.JSONNull, def.RawGetString("const"))
 		enum := def.RawGetString("enum").(*lua.LTable)
 		require.Same(t, value.JSONNull, enum.RawGetInt(1))
 		require.Equal(t, lua.LString("next"), enum.RawGetInt(2))
+	}
+}
+
+type defaultBindingRegistry struct{ contract.Registry }
+
+func (defaultBindingRegistry) GetDefaultBinding(context.Context, registry.ID) (registry.ID, error) {
+	return registry.ParseID("app:primary"), nil
+}
+
+type scopeDefinition struct{ contract.Contract }
+
+func (scopeDefinition) ID() registry.ID { return registry.ParseID("app:service") }
+
+func TestContractOpenExplicitScope(t *testing.T) {
+	for _, binding := range []lua.LValue{lua.LNil, lua.LString("app:primary?region=query&source=query")} {
+		t.Run(binding.String(), func(t *testing.T) {
+			l := lua.NewState()
+			defer l.Close()
+			ctx, fc := ctxapi.OpenFrameContext(ctxapi.NewRootContext())
+			defer ctxapi.ReleaseFrameContext(fc)
+			require.NoError(t, secapi.SetActor(ctx, secapi.Actor{ID: "caller"}))
+			require.NoError(t, secapi.SetScope(ctx, &mockSecurityScopeForContractTest{}))
+			l.SetContext(ctx)
+			values := ctxapi.NewValues()
+			values.Set("region", "context")
+			values.Set("source", "context")
+			ud := l.NewUserData()
+			ud.Value = &Wrapper{definition: scopeDefinition{}, registry: defaultBindingRegistry{}, values: values}
+			l.Push(ud)
+			l.Push(binding)
+			scope := l.NewTable()
+			scope.RawSetString("region", lua.LString("explicit"))
+			scope.RawSetString("extra", lua.LString("new"))
+			l.Push(scope)
+			require.Equal(t, -1, contractOpen(l))
+			y := l.Get(-1).(*OpenYield)
+			defer y.Release()
+			require.Equal(t, "app:primary", y.BindingID.String())
+			assert.Equal(t, "explicit", y.Scope["region"])
+			assert.Equal(t, "new", y.Scope["extra"])
+			assert.Equal(t, "context", y.Scope["source"])
+		})
 	}
 }

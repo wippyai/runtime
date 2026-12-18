@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/wippyai/runtime/boot/deps/graph"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -159,7 +160,7 @@ func (l *Lock) Write() error {
 		return NewMarshalYAMLError(err)
 	}
 
-	if err := os.WriteFile(l.path, data, 0600); err != nil {
+	if err := atomicfile.WriteFile(l.path, data, 0600); err != nil {
 		return NewWriteFileError(err)
 	}
 

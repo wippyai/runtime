@@ -71,14 +71,13 @@ func (h *Host) Poll(ctx context.Context, pollables []uint32) []uint32 {
 	for i, handle := range pollables {
 		sources[i] = h.pollable(handle)
 	}
-	op := &waitSources{sources: sources}
-	if ready := op.ready(); len(ready) > 0 {
+	if ready := readyIndexes(sources); len(ready) > 0 {
 		return ready
 	}
 	if async == nil {
 		panic("poll requires asyncify scheduler context")
 	}
-	if err := wasmengine.Suspend(ctx, op); err != nil {
+	if err := wasmengine.Suspend(ctx, newWaitSources(ctx, sources)); err != nil {
 		panic(fmt.Errorf("poll suspend: %w", err))
 	}
 	return nil
@@ -105,10 +104,18 @@ func (h *Host) MethodPollableReady(_ context.Context, self uint32) bool {
 }
 
 // MethodPollableBlock blocks until a pollable becomes ready.
-// Single timers retain their clock dispatcher path; other sources use Poll.
+// Single timers can use the clock dispatcher when the sleep fits the execution budget.
 func (h *Host) MethodPollableBlock(ctx context.Context, self uint32) {
 	p := h.pollable(self)
-	// Preserve the existing single-timer dispatcher path.
+	// SleepCmd only carries a duration. Use the cancellable poll path when
+	// execution expires first. Compare absolute times so rewind uses the
+	// same protocol even after the timer has fired.
+	if timer, ok := p.(interface{ Deadline() time.Time }); ok {
+		if deadline, bounded := ctx.Deadline(); bounded && deadline.Before(timer.Deadline()) {
+			h.Poll(ctx, []uint32{self})
+			return
+		}
+	}
 	if _, ok := p.(interface{ Remaining() time.Duration }); ok {
 		p.Block(ctx)
 		return
@@ -166,7 +173,7 @@ func AwaitReady(ctx context.Context, source preview2.Pollable) bool {
 	if async == nil {
 		panic("blocking stream requires asyncify scheduler context")
 	}
-	if err := wasmengine.Suspend(ctx, &waitSources{sources: []preview2.Pollable{source}}); err != nil {
+	if err := wasmengine.Suspend(ctx, newWaitSources(ctx, []preview2.Pollable{source})); err != nil {
 		panic(fmt.Errorf("stream wait suspend: %w", err))
 	}
 	return false

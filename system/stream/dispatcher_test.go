@@ -349,12 +349,12 @@ func TestStreamCleanupOnStoreClose(t *testing.T) {
 	var closed1, closed2, closed3 bool
 
 	table := resource.GetTable(ctx)
-	Insert(table, &trackingCloser{strings.NewReader("a"), &closed1})
+	first := Insert(table, &trackingCloser{strings.NewReader("a"), &closed1})
 	Insert(table, &trackingCloser{strings.NewReader("b"), &closed2})
 	Insert(table, &trackingCloser{strings.NewReader("c"), &closed3})
 
-	if _, err := Read(table, 1, 1); err != nil {
-		t.Errorf("stream 1 should be readable: %v", err)
+	if _, err := Read(table, first, 1); err != nil {
+		t.Errorf("first stream should be readable: %v", err)
 	}
 
 	_ = store.Close()
@@ -851,5 +851,31 @@ func BenchmarkStreamWrite(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		buf.Reset()
 		_, _ = Write(table, id, data)
+	}
+}
+
+type finalizationFailure struct {
+	err   error
+	calls int
+}
+
+func (c *finalizationFailure) Close() error {
+	c.calls++
+	return c.err
+}
+
+func TestClosePreservesFinalizationFailure(t *testing.T) {
+	table := resource.NewTable()
+	c := &finalizationFailure{err: errors.New("final write failed")}
+	id := Insert(table, c)
+	if err := Close(table, id); !errors.Is(err, c.err) {
+		t.Fatalf("expected original close error, got %v", err)
+	}
+	if err := Close(table, id); !errors.Is(err, streamapi.ErrNotFound) {
+		t.Fatalf("expected removed handle, got %v", err)
+	}
+	table.Close()
+	if c.calls != 1 {
+		t.Fatalf("underlying closes = %d, want 1", c.calls)
 	}
 }

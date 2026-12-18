@@ -616,3 +616,64 @@ func TestServerFactory(t *testing.T) {
 	assert.Equal(t, cfg, serverSvc.config)
 	assert.Equal(t, serverID, serverSvc.id)
 }
+
+type supersededMockFS struct {
+	*MockFS
+	previous *MockFS
+}
+
+func (s supersededMockFS) OpenSuperseded(name string) (fs.File, error) {
+	return s.previous.Open(name)
+}
+
+func TestStaticFactory_ServesSupersededFilesMissingFromCurrentGeneration(t *testing.T) {
+	oldDir, cleanupOld := createFactoryTempDir(t, map[string]string{
+		"index.js":        "old entry",
+		"lazy-mount-A.js": "old chunk",
+	})
+	defer cleanupOld()
+	newDir, cleanupNew := createFactoryTempDir(t, map[string]string{
+		"index.js":        "new entry",
+		"lazy-mount-B.js": "new chunk",
+	})
+	defer cleanupNew()
+
+	registry := NewSimpleFSRegistry()
+	registry.Register("test:bundle", supersededMockFS{MockFS: NewMockFS(newDir), previous: NewMockFS(oldDir)})
+	registry.Register("test:plain", NewMockFS(newDir))
+
+	factory, err := NewStaticFactory(registry, NewMiddlewareRegistry(nil))
+	require.NoError(t, err)
+
+	get := func(fsID, target string, spa bool) *httptest.ResponseRecorder {
+		handler, err := factory.CreateHandler(context.Background(), &config.StaticConfig{
+			Meta:          map[string]any{config.ServerID: "test:gateway"},
+			Path:          "/ui",
+			FS:            apiregistry.ParseID(fsID),
+			StaticOptions: config.StaticOptions{SPA: spa, IndexFile: "index.js"},
+		})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.com"+target, nil))
+		return w
+	}
+
+	entry := get("test:bundle", "/ui/index.js", false)
+	require.Equal(t, http.StatusOK, entry.Code)
+	assert.Equal(t, "new entry", entry.Body.String())
+
+	current := get("test:bundle", "/ui/lazy-mount-B.js", false)
+	require.Equal(t, http.StatusOK, current.Code)
+	assert.Equal(t, "new chunk", current.Body.String())
+
+	superseded := get("test:bundle", "/ui/lazy-mount-A.js", false)
+	require.Equal(t, http.StatusOK, superseded.Code)
+	assert.Equal(t, "old chunk", superseded.Body.String())
+
+	assert.Equal(t, http.StatusNotFound, get("test:bundle", "/ui/lazy-mount-C.js", false).Code)
+	assert.Equal(t, http.StatusNotFound, get("test:plain", "/ui/lazy-mount-A.js", false).Code)
+
+	spa := get("test:bundle", "/lazy-mount-A.js", true)
+	require.Equal(t, http.StatusOK, spa.Code)
+	assert.Equal(t, "old chunk", spa.Body.String())
+}

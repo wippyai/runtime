@@ -19,12 +19,14 @@ import (
 	workflowapi "github.com/wippyai/runtime/api/runtime/workflow"
 	securityapi "github.com/wippyai/runtime/api/security"
 	temporalapi "github.com/wippyai/runtime/api/service/temporal"
+	"github.com/wippyai/runtime/internal/workflowversion"
 	temporalerrors "github.com/wippyai/runtime/service/temporal/errors"
 	"github.com/wippyai/runtime/service/temporal/internal/securitykeys"
 	"github.com/wippyai/runtime/service/temporal/propagator"
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/sdk/converter"
 	bindings "go.temporal.io/sdk/internalbindings"
+	"go.temporal.io/sdk/workflow"
 	"go.uber.org/zap"
 )
 
@@ -34,7 +36,7 @@ type workflowTimeRef struct {
 }
 
 func (r *workflowTimeRef) Now() time.Time       { return r.env.Now() }
-func (r *workflowTimeRef) StartTime() time.Time { return r.env.Now() }
+func (r *workflowTimeRef) StartTime() time.Time { return r.env.WorkflowInfo().WorkflowStartTime }
 
 // DefinitionFactory creates workflow definition instances.
 type DefinitionFactory struct {
@@ -173,6 +175,9 @@ func (d *Definition) Execute(env bindings.WorkflowEnvironment, header *commonpb.
 	pairs := []ctxapi.Pair{
 		{Key: runtime.FrameIDKey, Value: d.id},
 		{Key: runtime.FramePIDKey, Value: processPID},
+		workflowversion.Bind(func(change string) bool {
+			return env.GetVersion("wippy/lua/"+change, workflow.DefaultVersion, 1, nil) == workflow.DefaultVersion
+		}),
 	}
 
 	if err := fc.SetMultiple(pairs...); err != nil {

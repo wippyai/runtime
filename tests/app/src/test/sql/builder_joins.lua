@@ -29,7 +29,7 @@ local function main()
 	-- Test basic JOIN
 	local query1 = sql.builder.select("users_join.name", "orders_join.product")
 	:from("users_join")
-	:join("orders_join", "users_join.id = orders_join.user_id")
+	:join("orders_join ON users_join.id = orders_join.user_id")
 	:order_by("users_join.name", "orders_join.product")
 
 	local rows1, err1 = query1:run_with(db):query()
@@ -40,7 +40,7 @@ local function main()
 	-- Test LEFT JOIN (users without orders included)
 	local query2 = sql.builder.select("users_join.name", "orders_join.product")
 	:from("users_join")
-	:left_join("orders_join", "users_join.id = orders_join.user_id")
+	:left_join("orders_join ON users_join.id = orders_join.user_id")
 	:order_by("users_join.name")
 
 	local rows2, err2 = query2:run_with(db):query()
@@ -50,7 +50,7 @@ local function main()
 	-- Test RIGHT JOIN
 	local query3 = sql.builder.select("users_join.name", "profiles_join.bio")
 	:from("users_join")
-	:right_join("profiles_join", "users_join.id = profiles_join.user_id")
+	:right_join("profiles_join ON users_join.id = profiles_join.user_id")
 	:order_by("users_join.name")
 
 	local q3_sql, _ = query3:to_sql()
@@ -59,16 +59,20 @@ local function main()
 	-- Test INNER JOIN
 	local query4 = sql.builder.select("users_join.name", "orders_join.product")
 	:from("users_join")
-	:inner_join("orders_join", "users_join.id = orders_join.user_id")
+	:inner_join("orders_join ON users_join.id = orders_join.user_id AND orders_join.product = ?", "tablet")
 
 	local q4_sql, _ = query4:to_sql()
 	assert.contains(q4_sql, "INNER JOIN", "should have INNER JOIN")
+	local rows4, err4 = query4:run_with(db):query()
+	assert.is_nil(err4, "parameterized join should execute")
+	assert.eq(#rows4, 1, "only one order matches the product")
+	assert.eq(rows4[1].name, "bob", "tablet should belong to bob")
 
 	-- Test multiple JOINs
 	local query5 = sql.builder.select("users_join.name", "orders_join.product", "profiles_join.bio")
 	:from("users_join")
-	:left_join("orders_join", "users_join.id = orders_join.user_id")
-	:left_join("profiles_join", "users_join.id = profiles_join.user_id")
+	:left_join("orders_join ON users_join.id = orders_join.user_id")
+	:left_join("profiles_join ON users_join.id = profiles_join.user_id")
 	:where({["users_join.id"] = 1})
 
 	local rows5, err5 = query5:run_with(db):query()

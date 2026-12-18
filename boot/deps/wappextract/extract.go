@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/wapp"
 	"gopkg.in/yaml.v3"
 )
@@ -162,7 +163,7 @@ func extractWappToDirContents(wappPath, targetDir string) error {
 	return nil
 }
 
-var renameDir = RenameDir
+var renameDir = atomicfile.Rename
 
 func replaceDirectory(targetDir, replacementDir string) error {
 	parent := filepath.Dir(targetDir)

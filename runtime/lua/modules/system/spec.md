@@ -152,15 +152,15 @@ Returns number of allocated heap objects.
 
 **Permissions:** Requires `system.read` on `memory`.
 
-### set_limit(limit: integer) → number, error
+### set_limit(limit: integer) → integer, error
 
-Sets memory limit and returns previous limit.
+Sets the Go runtime soft memory limit in bytes and returns the previous limit as an exact Lua integer. Passing -1 sets the limit to the maximum signed 64-bit value.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | limit | integer | yes | - | Memory limit in bytes, -1 for unlimited |
 
-**Returns:** `number, error` - previous limit in bytes or nil + structured error
+**Returns:** `integer, error` - previous limit in bytes or nil + structured error
 
 **Errors (structured):**
 
@@ -168,15 +168,15 @@ Sets memory limit and returns previous limit.
 |-----------|------|-----------|
 | permission denied | errors.PERMISSION_DENIED | no |
 | missing limit argument | errors.INVALID | no |
-| limit < -1 | errors.INVALID | no |
+| fractional, non-finite or out-of-range numeric limit (valid range is -1 through 2^63 - 1) | errors.INVALID | no |
 
 **Permissions:** Requires `system.control` on `memory_limit`.
 
-### get_limit() → number, error
+### get_limit() → integer, error
 
-Returns current memory limit.
+Returns the current Go runtime soft memory limit in bytes as an exact Lua integer.
 
-**Returns:** `number, error` - limit in bytes or nil + structured error
+**Returns:** `integer, error` - limit in bytes or nil + structured error
 
 **Errors (structured):**
 
@@ -204,13 +204,14 @@ Forces garbage collection.
 
 **Permissions:** Requires `system.gc` on `gc`.
 
-### set_percent(percent: integer) → number, error
+### set_percent(percent: integer, exact?: boolean) → number, error
 
-Sets GC target percentage and returns previous value.
+Sets the GC target percentage and returns the previous value. Invalid numeric settings leave the current target unchanged.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
 | percent | integer | yes | - | GC target percentage (100 = GC when heap doubles) |
+| exact | boolean | no | false | Return -1 for a previously disabled target |
 
 **Returns:** `number, error` - previous percentage or nil + structured error
 
@@ -220,14 +221,15 @@ Sets GC target percentage and returns previous value.
 |-----------|------|-----------|
 | permission denied | errors.PERMISSION_DENIED | no |
 | missing percent argument | errors.INVALID | no |
+| fractional, non-finite or out-of-range numeric percentage (valid range is -2^63 through 2^31 - 1) | errors.INVALID | no |
 
 **Permissions:** Requires `system.gc` on `gc_percent`.
 
-**Notes:** If previous value was negative, returns 100 (default).
+**Notes:** A negative target disables percentage-based collection. By default a previously disabled target is reported as 100 for compatibility. Pass true as the second argument to capture the actual setting when saving it for restoration. The soft memory limit still applies.
 
-### get_percent() → number, error
+### get_percent(exact?: boolean) → number, error
 
-Returns current GC target percentage.
+Returns the configured GC target percentage. When percentage-based collection is disabled, the default result is 100. Use `get_percent(true)` to distinguish a disabled target (-1) from an explicit target of 100.
 
 **Returns:** `number, error` - percentage or nil + structured error
 
@@ -238,8 +240,6 @@ Returns current GC target percentage.
 | permission denied | errors.PERMISSION_DENIED | no |
 
 **Permissions:** Requires `system.read` on `gc_percent`.
-
-**Notes:** If value is negative, returns 100 (default).
 
 ## system.runtime
 
@@ -278,7 +278,7 @@ Gets or sets GOMAXPROCS value.
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
 | permission denied | errors.PERMISSION_DENIED | no |
-| n <= 0 | errors.INVALID | no |
+| fractional, non-finite or out-of-range numeric count (valid range is 1 through 2^31 - 1) | errors.INVALID | no |
 
 ### cpu_count() → number, error
 
@@ -606,6 +606,12 @@ PID; `nil` + structured error on internal failure.
 
 **Permissions:** Requires `system.lock` on the lock name.
 
+## system.hosts.processes(host_id: string) → table, error
+
+Returns the inspected processes on a host. Each process has an integer
+`started_at` in Unix nanoseconds. Keep timestamps as integers when comparing
+start times or subtracting them to measure elapsed nanoseconds.
+
 ## system.supervisor
 
 Service supervisor state queries.
@@ -628,8 +634,8 @@ Returns state for specific service.
 | status | string | Current status |
 | desired | string | Desired status |
 | retry_count | number | Number of retries |
-| last_update | number | Last update timestamp (nanoseconds) |
-| started_at | number | Start timestamp (nanoseconds) |
+| last_update | integer | Last update in Unix nanoseconds |
+| started_at | integer | Start time in Unix nanoseconds |
 | details | string | Optional details (formatted) |
 
 **Errors (structured):**
@@ -700,7 +706,7 @@ print("Current allocation:", alloc)
 local ok, err = system.gc.collect()
 if err then error(err) end
 
-local old_pct, err = system.gc.set_percent(200)
+local old_pct, err = system.gc.set_percent(200, true)
 if err then error(err) end
 print("Previous GC percent:", old_pct)
 

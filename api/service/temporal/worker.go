@@ -110,7 +110,8 @@ func (c *WorkerConfig) Validate() error {
 	if c.WorkerOptions.MaxConcurrentActivityExecutionSize <= 0 {
 		return ErrMaxConcurrentActivityInvalid
 	}
-	if c.WorkerOptions.MaxConcurrentWorkflowTaskExecutionSize <= 0 {
+	// The SDK needs capacity for both sticky and regular queue polls.
+	if c.WorkerOptions.MaxConcurrentWorkflowTaskExecutionSize < 2 {
 		return ErrMaxConcurrentWorkflowInvalid
 	}
 	if c.WorkerOptions.MaxConcurrentWorkflowTaskPollers == 1 {

@@ -115,7 +115,7 @@ Returned by `text.regexp.compile()`.
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | match_string | (s: string) | boolean | True if string matches pattern |
-| find_string | (s: string) | string \| nil | First match or nil |
+| find_string | (s: string) | string \| nil | First match (including "") or nil if absent |
 | find_all_string | (s: string) | string[] | All matches as array |
 | find_string_submatch | (s: string) | string[] \| nil | Full match + capture groups or nil |
 | find_all_string_submatch | (s: string) | string[][] | Array of matches, each with full match + groups |
@@ -129,7 +129,7 @@ Returned by `text.regexp.compile()`.
 
 #### regexp:find_string_index(s: string) → integer[] | nil
 
-Returns 1-based indices where match starts and ends. Use with `string.sub`:
+Returns 1-based inclusive byte indices. An empty match ends one byte before its start. Use with `string.sub`:
 
 ```lua
 local re, _ = text.regexp.compile("page\\d+")
@@ -183,7 +183,9 @@ Returns array of patch objects with `text` field.
 
 #### differ:patch_apply(patches: table, text: string) → string, boolean
 
-Returns patched text and success boolean. Success is true only if all patches applied successfully.
+Returns patched text and success boolean. A malformed sequence or undecodable row returns the original text and false. An empty sequence succeeds unchanged. If only some decoded patches apply, the result can contain partial edits and success is false.
+
+For replay, unmarked Temporal histories retain the previous empty-match and partial-patch behavior. The two operations are versioned independently.
 
 ### Splitter
 
@@ -200,7 +202,9 @@ Pages array must contain objects with:
 - `content: string` - text to split
 - `metadata: table` - optional metadata (preserved in output)
 
-Returns array of chunk objects with `content` and `metadata` fields.
+Pass a dense array. Empty content produces no chunks. Successful output follows page order and preserves supplied metadata tables. Invalid rows return nil and an Invalid error. Splitter failures return nil and an Internal error. Both identify the one-based page position and discard partial output.
+
+Earlier versions could silently skip malformed pages. If you intentionally process only valid pages, validate and filter them before calling the splitter. During replay, unmarked Temporal histories retain the previous partial-batch behavior. New calls record the corrected behavior.
 
 ## Errors
 
@@ -262,5 +266,8 @@ local pages = {
     {content = "Page 1", metadata = {page = 1}},
     {content = "Page 2", metadata = {page = 2}}
 }
-local batch_chunks, _ = splitter:split_batch(pages)
+local batch_chunks, batch_err = splitter:split_batch(pages)
+if batch_err then
+    return nil, batch_err
+end
 ```

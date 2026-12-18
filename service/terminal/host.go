@@ -6,6 +6,7 @@ package terminal
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"reflect"
@@ -31,6 +32,7 @@ import (
 
 // Host implements process.Host for terminal processes using actor scheduler.
 type Host struct {
+	stdin        io.Reader
 	factory      process.Factory
 	ctx          context.Context
 	cfg          *terminalapi.HostConfig
@@ -75,6 +77,7 @@ func NewHost(
 		statusCh:  make(chan any, 1),
 		doneCh:    make(chan struct{}),
 		raw:       NewRawManager(os.Stdin),
+		stdin:     hostStreamInput(os.Stdin),
 	}
 }
 
@@ -253,7 +256,10 @@ func (h *Host) Run(ctx context.Context, start *process.Start) (pid.PID, error) {
 // Terminate implements process.Host.
 func (h *Host) Terminate(_ context.Context, processID pid.PID) error {
 	h.log.Debug("process terminate requested", zap.String("pid", processID.String()))
-	return nil
+	if h.scheduler == nil {
+		return ErrHostNotRunning
+	}
+	return h.scheduler.Terminate(processID)
 }
 
 func (h *Host) AcceptsFrameAttachments() bool { return true }
@@ -368,12 +374,18 @@ func (h *Host) prepareContext(ctx context.Context, processID pid.PID, start *pro
 	pairs[0] = ctxapi.Pair{Key: runtime.FrameIDKey, Value: start.Source}
 	pairs[1] = ctxapi.Pair{Key: runtime.FramePIDKey, Value: processID}
 	pairs[2] = ctxapi.Pair{Key: runtime.FrameLifecycleOptionsKey, Value: start.Options}
-	tc := terminalapi.NewTerminalContextWithArgs(os.Stdin, os.Stdout, os.Stderr, args)
+	var stdin io.Reader
+	if h.raw.file != nil {
+		stdin = h.raw.file
+	}
+	tc := terminalapi.NewTerminalContextWithArgs(stdin, os.Stdout, os.Stderr, args)
 	tc.Raw = h.raw
-	tc.Input = NewInputReader(os.Stdin, tc.Stdout, h.raw, h.scheduler, processID)
+	input := NewInputReader(h.raw.file, tc.Stdout, h.raw, h.scheduler, processID)
+	input.stream, _ = h.stdin.(*streamInput)
+	tc.Input = input
 	tc.Surface = func(options ttyapi.SurfaceOptions) (ttyapi.Surface, error) {
 		s := NewSurface(os.Stdout, options)
-		s.probe = tc.Input.(*InputReader).ProbeGraphics
+		s.probe = input.ProbeGraphics
 		s.size = tc.Input.ScreenSize
 		return s, nil
 	}

@@ -14,7 +14,9 @@ Creates a new channel.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| bufSize | integer | no | 0 | Buffer capacity. 0 = unbuffered (synchronous) |
+| bufSize | integer | no | 0 | Nonnegative whole number within the native integer range. Zero creates an unbuffered channel. |
+
+Passing a negative, fractional, non-finite or out-of-range capacity raises an argument error.
 
 **Returns:** channel userdata
 
@@ -72,19 +74,17 @@ Methods available on channel userdata.
 
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
-| send | (value: any) | true | Blocks until receiver ready (unbuffered) or buffer available |
+| send | (value: any) | `true` or `nil, error` | A blocked send resumes with an error if the channel closes |
 | receive | () | value, ok: boolean | Blocks until value available. ok=false when closed |
 | close | () | - | Wakes blocked receivers with (nil, false). Error to send after close |
 | case_send | (value: any) | case | Creates send case for select |
 | case_receive | () | case | Creates receive case for select |
 
-### ch:send(value: any) -> true
+### ch:send(value: any)
 
-Sends a value to the channel. Blocks if channel is full (unbuffered or buffer at capacity).
+Sends a value to the channel. The call waits for a receiver or available buffer space.
 
-**Returns:** true on success
-
-**Errors:** raises error if channel is closed
+A successful send returns `true`. If the channel closes while the sender is waiting, the call returns `nil, error`. A call made after the channel has closed raises a Lua error.
 
 ```lua
 local ch = channel.new(1)

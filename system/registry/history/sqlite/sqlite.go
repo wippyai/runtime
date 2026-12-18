@@ -16,6 +16,7 @@ import (
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
 	"github.com/wippyai/runtime/api/attrs"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	sqlapi "github.com/wippyai/runtime/api/service/sql"
@@ -222,6 +223,12 @@ func (h *History) GetVersion(id uint) (registry.Version, error) {
 	}
 	if err := rows.Close(); err != nil {
 		return nil, NewIterateVersionsError(err)
+	}
+	// The recursive query starts at id. An empty result means the target
+	// is absent. Missing ancestors and cycles remain storage errors.
+	if id != registry.RootVersion && len(parents) == 0 {
+		return nil, newError(apierror.NotFound, "version not found", apierror.False,
+			attrs.NewBagFrom(map[string]any{"version_id": id}), nil)
 	}
 	stored, err := versionFromLineage(id, parents)
 	if err != nil {

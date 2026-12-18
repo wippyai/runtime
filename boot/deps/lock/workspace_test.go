@@ -160,3 +160,23 @@ func TestWithWorkspaceConfigCanonicalUnpackDoesNotPersist(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 }
+
+func TestWriteReplacesLockWithoutLeavingStagedFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, DefaultFilename)
+
+	lockObj, err := New(path)
+	require.NoError(t, err)
+	lockObj.SetModule(Module{Name: "acme/dep", Version: "1.0.0"})
+	require.NoError(t, lockObj.Write())
+	lockObj.SetModule(Module{Name: "acme/app", Version: "1.0.0"})
+	require.NoError(t, lockObj.Write())
+
+	reloaded, err := New(path)
+	require.NoError(t, err)
+	_, ok := reloaded.GetModule("acme/app")
+	require.True(t, ok)
+	names, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, names, 1)
+}

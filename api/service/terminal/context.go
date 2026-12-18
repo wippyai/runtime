@@ -38,9 +38,18 @@ type PipeContext struct {
 
 func (pc *PipeContext) InputController() ttyapi.InputController { return pc.Input }
 func (pc *PipeContext) RawController() ttyapi.RawController     { return pc.Raw }
-func (pc *PipeContext) Reader() io.Reader                       { return pc.Stdin }
-func (pc *PipeContext) Output() io.Writer                       { return pc.Stdout }
-func (pc *PipeContext) ErrorOutput() io.Writer                  { return pc.Stderr }
+
+// Reader shares buffered input with the managed terminal. Stdin remains the
+// original stream for hosts that need its file descriptor.
+func (pc *PipeContext) Reader() io.Reader {
+	if input, ok := pc.Input.(interface{ StreamFor(io.Reader) io.Reader }); ok {
+		return input.StreamFor(pc.Stdin)
+	}
+	return pc.Stdin
+}
+
+func (pc *PipeContext) Output() io.Writer      { return pc.Stdout }
+func (pc *PipeContext) ErrorOutput() io.Writer { return pc.Stderr }
 func (pc *PipeContext) OpenSurface(options ttyapi.SurfaceOptions) (ttyapi.Surface, error) {
 	if pc == nil || pc.Surface == nil {
 		return nil, ttyapi.ErrInvalidPort

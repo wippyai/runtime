@@ -61,40 +61,39 @@ func (lw *luaWriter) isTar() bool { return strings.HasPrefix(lw.format, "tar") }
 
 // writeDest resolves the create() destination into an io.Writer plus a closer
 // that owns the underlying sink (nil when the caller owns it, e.g. a stream).
-func writeDest(l *lua.LState) (w io.Writer, closer io.Closer, name string, optsIdx int, errCode int) {
+func writeDest(l *lua.LState, path string) (w io.Writer, closer io.Closer, errCode int) {
 	ud, ok := l.Get(1).(*lua.LUserData)
 	if !ok {
-		return nil, nil, "", 0, invalidError(l, "destination must be an fs handle, an fs file, or a writable stream")
+		return nil, nil, invalidError(l, "destination must be an fs handle, an fs file, or a writable stream")
 	}
 	switch h := ud.Value.(type) {
 	case *fsmod.FS:
-		path := l.CheckString(2)
 		resolved, err := h.Resolve(path)
 		if err != nil {
-			return nil, nil, "", 0, internalError(l, err, "resolve path")
+			return nil, nil, internalError(l, err, "resolve path")
 		}
 		f, err := h.Backend().OpenFile(resolved, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
-			return nil, nil, "", 0, internalError(l, err, "open destination")
+			return nil, nil, internalError(l, err, "open destination")
 		}
-		return f, f, path, 3, 0
+		return f, f, 0
 	case *fsmod.File:
-		return h.Backend(), nil, "", 2, 0
+		return h.Backend(), nil, 0
 	case *streammod.Stream:
 		table := resource.GetTable(l.Context())
 		if table == nil {
-			return nil, nil, "", 0, internalError(l, errors.New("no resource table"), "create")
+			return nil, nil, internalError(l, errors.New("no resource table"), "create")
 		}
 		entry, err := streamsys.Get(table, h.ID)
 		if err != nil {
-			return nil, nil, "", 0, internalError(l, err, "resolve stream")
+			return nil, nil, internalError(l, err, "resolve stream")
 		}
 		if !entry.Caps().Writable {
-			return nil, nil, "", 0, invalidError(l, "destination stream is not writable")
+			return nil, nil, invalidError(l, "destination stream is not writable")
 		}
-		return entry.Writer(), nil, "", 2, 0
+		return entry.Writer(), nil, 0
 	}
-	return nil, nil, "", 0, invalidError(l, "destination must be an fs handle, an fs file, or a writable stream")
+	return nil, nil, invalidError(l, "destination must be an fs handle, an fs file, or a writable stream")
 }
 
 func archiveCreate(l *lua.LState) int {
@@ -102,24 +101,27 @@ func archiveCreate(l *lua.LState) int {
 	if !security.IsAllowed(ctx, "archive.write", "", nil) {
 		return permissionError(l, "not allowed to write archives")
 	}
-	dst, closer, name, optsIdx, code := writeDest(l)
-	if code != 0 {
-		return code
+	var name string
+	optionsIndex := 2
+	if ud, ok := l.Get(1).(*lua.LUserData); ok {
+		if _, ok := ud.Value.(*fsmod.FS); ok {
+			name = l.CheckString(2)
+			optionsIndex = 3
+		}
 	}
-	o := parseOptions(l, optsIdx)
+	o := parseOptions(l, optionsIndex)
+
 	c, found := archiveapi.Resolve(o.Format, name, nil)
 	if !found {
-		if closer != nil {
-			_ = closer.Close()
-		}
 		return invalidError(l, "unknown archive format (set opts.format)")
 	}
 	wc, ok := c.(archiveapi.Writable)
 	if !ok {
-		if closer != nil {
-			_ = closer.Close()
-		}
 		return unavailableError(l, "format "+c.Name()+" is not writable")
+	}
+	dst, closer, code := writeDest(l, name)
+	if code != 0 {
+		return code
 	}
 	w, err := wc.OpenWriter(dst, o)
 	if err != nil {

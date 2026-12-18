@@ -43,9 +43,6 @@ func (h *DeclarationHandler) Add(ctx context.Context, entry registry.Entry) erro
 }
 
 func (h *DeclarationHandler) Update(ctx context.Context, entry registry.Entry) error {
-	if err := h.deleteQueue(ctx, entry.ID); err != nil {
-		return err
-	}
 	return h.addOrUpdateQueue(ctx, entry, "updated")
 }
 

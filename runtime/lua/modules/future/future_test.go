@@ -279,8 +279,8 @@ func TestFutureError_Lua(t *testing.T) {
 		if not ok then
 			error("expected ok=true")
 		end
-		if err == nil then
-			error("expected error")
+		if err:kind() ~= "Internal" or err:retryable() ~= false then
+			error("expected an unclassified failure to default to non-retryable Internal")
 		end
 	`)
 	if err != nil {
@@ -463,5 +463,22 @@ func TestWorkflowFutureCancellationResultUnchanged(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestEmptyCompletionLuaResult(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	f := New("test", engine.NewChannel(1))
+	handler := f.CreateHandler()
+	if got := handler(context.Background(), l, pid.PID{}, f.Topic, nil); got != lua.LNil {
+		t.Fatalf("expected Lua nil delivery, got %v", got)
+	}
+	if got := handler(context.Background(), l, pid.PID{}, f.Topic, nil); got != nil {
+		t.Fatal("duplicate completion delivered")
+	}
+	l.SetGlobal("f", value.PushTypedUserData(l, f, TypeName))
+	if err := l.DoString(`local v, err = f:result(); assert(f:is_complete() and v == nil and err == nil)`); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -3,6 +3,7 @@
 package text
 
 import (
+	"fmt"
 	"regexp"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/tmc/langchaingo/textsplitter"
 	lua "github.com/wippyai/go-lua"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
+	"github.com/wippyai/runtime/internal/workflowversion"
 	"github.com/wippyai/runtime/runtime/lua/engine/value"
 )
 
@@ -273,12 +275,12 @@ func regexpFindString(l *lua.LState) int {
 		return 0
 	}
 	content := l.CheckString(2)
-	match := wrapper.re.FindString(content)
+	span := wrapper.re.FindStringIndex(content)
 
-	if match == "" {
+	if span == nil || (span[0] == span[1] && workflowversion.Legacy(l.Context(), "regexp-empty")) {
 		l.Push(lua.LNil)
 	} else {
-		l.Push(lua.LString(match))
+		l.Push(lua.LString(content[span[0]:span[1]]))
 	}
 	return 1
 }
@@ -535,16 +537,44 @@ func differPatchApply(l *lua.LState) int {
 	text := l.CheckString(3)
 
 	var patches []diffmatchpatch.Patch
-	patchesTable.ForEach(func(_, value lua.LValue) {
-		if patchTable, ok := value.(*lua.LTable); ok {
-			patchText := patchTable.RawGetString("text").String()
-			patchObjects, err := wrapper.dmp.PatchFromText(patchText)
-			if err == nil {
-				patches = append(patches, patchObjects...)
+	if workflowversion.Legacy(l.Context(), "patch-input") {
+		// Unmarked histories skipped invalid rows and applied the rest.
+		patchesTable.ForEach(func(_, value lua.LValue) {
+			if patchTable, ok := value.(*lua.LTable); ok {
+				patchText := patchTable.RawGetString("text").String()
+				patchObjects, err := wrapper.dmp.PatchFromText(patchText)
+				if err == nil {
+					patches = append(patches, patchObjects...)
+				}
 			}
+		})
+	} else {
+		// Decode the entire sequence before applying any edits. Skipping a bad
+		// record would let a partial transformation report success.
+		reject := func() int {
+			l.Push(lua.LString(text))
+			l.Push(lua.LFalse)
+			return 2
 		}
-	})
+		count := 0
+		patchesTable.ForEach(func(_, _ lua.LValue) { count++ })
 
+		for i := 1; i <= count; i++ {
+			row, ok := patchesTable.RawGetInt(i).(*lua.LTable)
+			if !ok {
+				return reject()
+			}
+			encoded, ok := row.RawGetString("text").(lua.LString)
+			if !ok {
+				return reject()
+			}
+			decoded, err := wrapper.dmp.PatchFromText(string(encoded))
+			if err != nil || len(decoded) == 0 {
+				return reject()
+			}
+			patches = append(patches, decoded...)
+		}
+	}
 	results, success := wrapper.dmp.PatchApply(patches, text)
 
 	allSuccess := true
@@ -778,7 +808,63 @@ func splitterSplitBatch(l *lua.LState) int {
 	}
 	pagesTable := l.CheckTable(2)
 
-	var allChunks []lua.LValue
+	if workflowversion.Legacy(l.Context(), "split-batch") {
+		return splitBatchLegacy(l, wrapper, pagesTable)
+	}
+
+	var result *lua.LTable
+	count := pagesTable.Len()
+	if len(pagesTable.Dict) != 0 || len(pagesTable.Strdict) != 0 {
+		// Hash-backed pages can still form a sequence. Count all live keys
+		// so the indexed walk also detects extra fields and missing pages.
+		count = 0
+		pagesTable.ForEach(func(_, _ lua.LValue) { count++ })
+	}
+	for i := 1; i <= count; i++ {
+		invalid := func(reason string) int {
+			l.Push(lua.LNil)
+			l.Push(lua.NewLuaError(l, fmt.Sprintf("split_batch page %d: %s", i, reason)).WithKind(lua.Invalid).WithRetryable(false))
+			return 2
+		}
+		page, ok := pagesTable.RawGetInt(i).(*lua.LTable)
+		if !ok {
+			return invalid("expected a page table in a dense array")
+		}
+		content, ok := page.RawGetString("content").(lua.LString)
+		if !ok {
+			return invalid("expected string content")
+		}
+		metadata := page.RawGetString("metadata")
+		metaTable, ok := metadata.(*lua.LTable)
+		if metadata != lua.LNil && !ok {
+			return invalid("expected a metadata table")
+		}
+		if content == "" {
+			continue
+		}
+		chunks, err := wrapper.splitter.SplitText(string(content))
+		if err != nil {
+			l.Push(lua.LNil)
+			l.Push(lua.WrapErrorWithLua(l, fmt.Errorf("split_batch page %d: %w", i, err), "split_batch").WithKind(lua.Internal).WithRetryable(false))
+			return 2
+		}
+
+		result = appendChunks(l, result, chunks, metaTable)
+	}
+
+	if result == nil {
+		result = l.CreateTable(0, 0)
+	}
+
+	l.Push(result)
+	l.Push(lua.LNil)
+	return 2
+}
+
+// splitBatchLegacy preserves iteration order and partial output for histories
+// recorded before page failures were returned to Lua.
+func splitBatchLegacy(l *lua.LState, wrapper *Splitter, pagesTable *lua.LTable) int {
+	result := l.CreateTable(0, 0)
 
 	pagesTable.ForEach(func(_, val lua.LValue) {
 		pageTable, ok := val.(*lua.LTable)
@@ -811,26 +897,29 @@ func splitterSplitBatch(l *lua.LState) int {
 			return
 		}
 
-		for _, chunkText := range chunks {
-			chunkTable := l.CreateTable(0, 2)
-			chunkTable.RawSetString("content", lua.LString(chunkText))
-
-			if metaTable != nil {
-				chunkTable.RawSetString("metadata", metaTable)
-			} else {
-				chunkTable.RawSetString("metadata", l.CreateTable(0, 0))
-			}
-
-			allChunks = append(allChunks, chunkTable)
-		}
+		result = appendChunks(l, result, chunks, metaTable)
 	})
-
-	result := l.CreateTable(len(allChunks), 0)
-	for i, chunk := range allChunks {
-		result.RawSetInt(i+1, chunk)
-	}
 
 	l.Push(result)
 	l.Push(lua.LNil)
 	return 2
+}
+
+func appendChunks(l *lua.LState, result *lua.LTable, chunks []string, metaTable *lua.LTable) *lua.LTable {
+	if result == nil && len(chunks) > 0 {
+		result = l.CreateTable(len(chunks), 0)
+	}
+	for _, chunkText := range chunks {
+		chunkTable := l.CreateTable(0, 2)
+		chunkTable.RawSetString("content", lua.LString(chunkText))
+
+		if metaTable != nil {
+			chunkTable.RawSetString("metadata", metaTable)
+		} else {
+			chunkTable.RawSetString("metadata", l.CreateTable(0, 0))
+		}
+
+		result.Append(chunkTable)
+	}
+	return result
 }

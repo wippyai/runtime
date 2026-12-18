@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wippyai/runtime/api/auth"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -242,14 +243,7 @@ func (s *Store) saveFile(path string, file *CredentialsFile) error {
 		return fmt.Errorf("serialize credentials: %w", err)
 	}
 
-	// Atomic write: write to temp file then rename
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0600); err != nil {
-		return fmt.Errorf("write credentials: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
+	if err := atomicfile.WriteFile(path, data, 0600); err != nil {
 		return fmt.Errorf("save credentials: %w", err)
 	}
 
