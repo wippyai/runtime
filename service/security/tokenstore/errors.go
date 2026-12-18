@@ -107,3 +107,17 @@ func NewGenerateRandomTokenError(cause error) apierror.Error {
 		WithDetails(attrs.NewBagFrom(map[string]any{"cause": cause.Error()})).
 		WithCause(cause)
 }
+
+// ErrTokenKeyUnavailable matches the error returned while the signing key a store takes from an environment variable has no value yet.
+var ErrTokenKeyUnavailable = apierror.New(apierror.Unavailable, "token signing key is not available yet").WithRetryable(apierror.True)
+
+// NewTokenKeyUnavailableError reports the environment variable that has to hold the signing key.
+func NewTokenKeyUnavailableError(variable string, cause error) apierror.Error {
+	e := apierror.New(apierror.Unavailable, "token signing key is not available yet").
+		WithRetryable(apierror.True).
+		WithDetails(attrs.NewBagFrom(map[string]any{"variable": variable}))
+	if cause != nil {
+		e = e.WithCause(cause)
+	}
+	return e
+}

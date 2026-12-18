@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 
+	envapi "github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
@@ -25,6 +26,7 @@ type Manager struct {
 	secRegistry security.Registry
 	log         *zap.Logger
 	configs     map[registry.ID]*tokenstoreapi.Config
+	envs        map[registry.ID]envapi.Registry
 	stores      map[registry.ID]*TokenStore
 	mu          sync.RWMutex
 }
@@ -47,6 +49,7 @@ func NewManager(
 		resources:   resources,
 		secRegistry: secRegistry,
 		configs:     make(map[registry.ID]*tokenstoreapi.Config),
+		envs:        make(map[registry.ID]envapi.Registry),
 		stores:      make(map[registry.ID]*TokenStore),
 	}
 }
@@ -77,6 +80,7 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 
 	// Store the configuration (actual token store will be created during acquisition)
 	m.configs[entry.ID] = cfg
+	m.envs[entry.ID] = envapi.GetRegistry(ctx)
 
 	// Register as resource provider (this manager is the provider)
 	m.bus.Send(ctx, event.Event{
@@ -123,6 +127,7 @@ func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
 
 	// Update configuration
 	m.configs[entry.ID] = cfg
+	m.envs[entry.ID] = envapi.GetRegistry(ctx)
 
 	// If we've already created a store for this ID, remove it so it gets recreated
 	// with the new configuration on next acquisition
@@ -162,6 +167,7 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 
 	// Remove configuration and any cached store
 	delete(m.configs, entry.ID)
+	delete(m.envs, entry.ID)
 	delete(m.stores, entry.ID)
 
 	// Unregister resource provider
@@ -179,9 +185,10 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 }
 
 // Acquire implements resource.Provider - creates and returns a token store
-func (m *Manager) Acquire(_ context.Context, id registry.ID, mode resource.AccessMode) (resource.Resource[any], error) {
+func (m *Manager) Acquire(ctx context.Context, id registry.ID, mode resource.AccessMode) (resource.Resource[any], error) {
 	m.mu.RLock()
 	cfg, exists := m.configs[id]
+	envs := m.envs[id]
 
 	// Check if we already have a cached store
 	store, storeExists := m.stores[id]
@@ -202,8 +209,12 @@ func (m *Manager) Acquire(_ context.Context, id registry.ID, mode resource.Acces
 		// Check again in case another goroutine created it while we were waiting
 		store, storeExists = m.stores[id]
 		if !storeExists {
-			var err error
-			store, err = NewStoreTokenStore(cfg, m.dtt, m.resources, m.secRegistry)
+			storeCfg, err := signingConfig(ctx, cfg, envs)
+			if err != nil {
+				m.mu.Unlock()
+				return nil, err
+			}
+			store, err = NewStoreTokenStore(storeCfg, m.dtt, m.resources, m.secRegistry)
 			if err != nil {
 				m.mu.Unlock()
 				return nil, NewCreateTokenStoreError(err)
@@ -248,4 +259,24 @@ func (r *tokenStoreResource) Release() {
 	}
 
 	r.closed = true
+}
+
+// signingConfig returns cfg with the signing key an environment variable supplies. The variable can gain its
+// value after the entry was added, a bootloader generating the key on a first boot, so it is read when
+// the store is built. A store whose key variable has no value is not built: it would sign nothing and
+// accept unsigned tokens that stop validating once the key exists.
+func signingConfig(ctx context.Context, cfg *tokenstoreapi.Config, envs envapi.Registry) (*tokenstoreapi.Config, error) {
+	if cfg.TokenKey != "" || cfg.TokenKeyEnv == "" || envs == nil {
+		return cfg, nil
+	}
+	value, found, err := envs.Lookup(ctx, cfg.TokenKeyEnv)
+	if err != nil {
+		return nil, NewTokenKeyUnavailableError(cfg.TokenKeyEnv, err)
+	}
+	if !found || value == "" {
+		return nil, NewTokenKeyUnavailableError(cfg.TokenKeyEnv, nil)
+	}
+	keyed := *cfg
+	keyed.TokenKey = value
+	return &keyed, nil
 }
