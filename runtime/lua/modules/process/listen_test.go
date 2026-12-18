@@ -12,6 +12,7 @@ import (
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
+
 	luapayload "github.com/wippyai/runtime/runtime/lua/engine/payload"
 	systempayload "github.com/wippyai/runtime/system/payload"
 )
@@ -28,7 +29,7 @@ func TestTypedListenFiltersDecodedMapsAndRetainsSender(t *testing.T) {
 			options := l.NewTable()
 			options.RawSetString("message", lua.LBool(message))
 			options.RawSetString("type", lua.NewLType(typ.NewRecord().Field("count", typ.Integer).Build()))
-			handler, err := listenHandler(options)
+			req, err := listenRequest("request", options)
 			require.NoError(t, err)
 			source := pid.PID{Node: "remote-node", Host: "supervisor", UniqID: "actor-17"}
 			for _, bad := range []payload.Payload{
@@ -36,10 +37,10 @@ func TestTypedListenFiltersDecodedMapsAndRetainsSender(t *testing.T) {
 				payload.NewPayload(map[string]any{"other": 17}, payload.Golang),
 				payload.NewPayload([]byte("{broken"), payload.JSON),
 			} {
-				require.Nil(t, handler(ctx, l, source, "request", []payload.Payload{bad}))
+				require.Nil(t, req.Handler(ctx, l, source, "request", []payload.Payload{bad}))
 			}
 			good := payload.NewPayload(map[string]any{"count": 17, "from": "forged-node:owner:actor"}, payload.Golang)
-			result := handler(ctx, l, source, "request", []payload.Payload{good})
+			result := req.Handler(ctx, l, source, "request", []payload.Payload{good})
 			require.NotNil(t, result)
 			if message {
 				msg := result.(*lua.LUserData).Value.(*Message)
@@ -57,11 +58,11 @@ func TestTypedListenDecodeFailureDoesNotBecomeOptionalNil(t *testing.T) {
 	defer l.Close()
 	options := l.NewTable()
 	options.RawSetString("type", lua.NewLType(typ.NewOptional(typ.String)))
-	handler, err := listenHandler(options)
+	req, err := listenRequest("request", options)
 	require.NoError(t, err)
-	require.Nil(t, handler(context.Background(), l, pid.PID{}, "request",
+	require.Nil(t, req.Handler(context.Background(), l, pid.PID{}, "request",
 		[]payload.Payload{payload.NewPayload([]byte("{broken"), payload.JSON)}))
-	require.Equal(t, lua.LNil, handler(context.Background(), l, pid.PID{}, "request",
+	require.Equal(t, lua.LNil, req.Handler(context.Background(), l, pid.PID{}, "request",
 		[]payload.Payload{payload.NewPayload(lua.LNil, payload.Lua)}))
 }
 
@@ -78,9 +79,9 @@ func TestListenRejectsInvalidOptions(t *testing.T) {
 	} {
 		options := l.NewTable()
 		options.RawSetString(test.key, test.value)
-		_, err := listenHandler(options)
+		_, err := listenRequest("request", options)
 		require.Error(t, err)
 	}
-	_, err := listenHandler(lua.LTrue)
+	_, err := listenRequest("request", lua.LTrue)
 	require.Error(t, err)
 }

@@ -44,9 +44,12 @@ func TestSelectOppositeCasesAwaitPeer(t *testing.T) {
 			ud.Value = &SelectCase{Channel: ch, Kind: kind, Value: lua.LString("local")}
 			cases.RawSetInt(i+1, ud)
 		}
-		l.Push(cases)
-		require.Equal(t, -1, channelSelectFunc(l))
-		blocked := l.Get(-1).(*ChannelResult)
+		th, _ := l.NewThread()
+		state, values, err := l.Resume(th, l.NewFunction(channelSelectFunc), cases)
+		require.NoError(t, err)
+		require.Equal(t, lua.ResumeYield, state)
+		require.NotEmpty(t, values)
+		blocked := values[len(values)-1].(*ChannelResult)
 		require.Len(t, blocked.Block, 2)
 		require.Empty(t, blocked.Release)
 		require.Equal(t, 1, ch.recvq.Len())
@@ -60,6 +63,7 @@ func TestSelectOppositeCasesAwaitPeer(t *testing.T) {
 		require.Zero(t, ch.sendq.Len())
 		require.Zero(t, ch.recvq.Len())
 		ReleaseResult(wake)
+		th.Close()
 		l.Close()
 	}
 }

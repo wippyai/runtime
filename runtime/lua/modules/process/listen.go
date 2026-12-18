@@ -10,13 +10,22 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/runtime/lua/engine"
+	subscriptionreq "github.com/wippyai/runtime/runtime/lua/internal/subscription"
 )
 
-// listenHandler binds a receiver-local type. Neither the topic nor a type name
-// supplied by a sender is evidence that its payload satisfies this type.
-func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
+type listenerBinding = subscriptionreq.Listener[*engine.SubscribeRequest, engine.TopicHandler]
+
+func bindListener(topic string, expected *lua.LType, message bool) *listenerBinding {
+	handler := listenHandler(expected, message)
+	return &listenerBinding{
+		Request: &engine.SubscribeRequest{Topic: topic, BufSize: 1, RetainOnUpgrade: true, Handler: handler},
+		Handler: handler, Expected: expected, Message: message,
+	}
+}
+
+func listenRequest(topic string, options lua.LValue) (*listenerBinding, error) {
 	if options == lua.LNil {
-		return nil, nil
+		return bindListener(topic, nil, false), nil
 	}
 	table, ok := options.(*lua.LTable)
 	if !ok {
@@ -35,16 +44,25 @@ func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
 	if message != lua.LNil && message.Type() != lua.LTBool {
 		return nil, fmt.Errorf("process.listen message option must be a boolean")
 	}
+	wrapMessage := message == lua.LTrue
 	requested := table.RawGetString("type")
-	if requested == lua.LNil {
-		if message == lua.LTrue {
-			return MessageHandler, nil
+	var expected *lua.LType
+	if requested != lua.LNil {
+		expected, ok = requested.(*lua.LType)
+		if !ok {
+			return nil, fmt.Errorf("process.listen type option must be a type value")
 		}
-		return nil, nil
 	}
-	expected, ok := requested.(*lua.LType)
-	if !ok {
-		return nil, fmt.Errorf("process.listen type option must be a type value")
+	return bindListener(topic, expected, wrapMessage), nil
+}
+
+// listenHandler binds a receiver-local validator and envelope mode.
+func listenHandler(expected *lua.LType, wrapMessage bool) engine.TopicHandler {
+	if expected == nil {
+		if wrapMessage {
+			return MessageHandler
+		}
+		return nil
 	}
 	return func(ctx context.Context, state *lua.LState, source pid.PID, topic string, inputs []payload.Payload) lua.LValue {
 		// Decode explicitly: a decoding failure must not masquerade as nil and pass
@@ -74,11 +92,11 @@ func listenHandler(options lua.LValue) (engine.TopicHandler, error) {
 		if !expected.Validate(state, data) {
 			return nil
 		}
-		if message == lua.LTrue {
+		if wrapMessage {
 			msg := NewMessage(source, topic, inputs)
 			msg.data = data
 			return WrapMessage(state, msg)
 		}
 		return data
-	}, nil
+	}
 }

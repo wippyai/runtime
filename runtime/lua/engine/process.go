@@ -193,7 +193,8 @@ func (p *Process) Subscribe(topic string, bufSize int) (*Channel, error) {
 // websocket, etc.). A full bounded buffer with no waiting receiver retains the
 // message in messageQueue and redelivers it in order on a later flush, so a
 // slow consumer receives every message losslessly.
-// Returns error if topic already has a different channel subscribed.
+// Returns an error if the topic already uses another channel or the channel
+// belongs to a Lua listener on a different topic.
 func (p *Process) SubscribeExisting(topic string, ch *Channel) error {
 	if p.subs == nil {
 		return runtimelua.ErrProcessContextNotAvailable
@@ -1136,19 +1137,23 @@ func (p *Process) processSubscribeYields(tasks []*Task) ([]*Task, bool, error) {
 		// Handle subscribe request
 		if req, ok := lastYield.(*SubscribeRequest); ok {
 			hadSubscriptions = true
-			var sub *subscription
-			var err error
-			if req.ExistingChannel != nil {
-				sub, err = subs.addExisting(req.Topic, req.ExistingChannel)
-			} else {
-				sub, err = subs.add(req.Topic, req.BufSize)
+			handler, binding := req.delivery(task.Yielded)
+			var contract *listenerContract
+			if binding.declared || handler != nil {
+				contract = &binding
 			}
+			sub, created, err := subs.register(req.Topic, req.BufSize, req.ExistingChannel, contract)
 			if err != nil {
-				task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
+				var conflict apierror.Error
+				if binding.declared && errors.As(err, &conflict) && conflict.Kind() == apierror.AlreadyExists {
+					task.resumeError = lua.WrapErrorWithMetadata(conflict, "subscribe", runtimelua.ErrorMetadata)
+				} else {
+					task.ResumeWith(lua.LNil, lua.WrapError(err, "subscribe"))
+				}
 			} else {
 				sub.retainOnUpgrade = sub.retainOnUpgrade || req.RetainOnUpgrade
-				if req.Handler != nil {
-					p.setTopicHandler(req.Topic, req.Handler, req.HandlerOnDelivery)
+				if handler != nil && (created || !binding.declared) {
+					p.setTopicHandler(req.Topic, handler, req.HandlerOnDelivery && !binding.declared)
 				}
 
 				// Flush queued messages for this topic BEFORE returning channel
@@ -1910,7 +1915,7 @@ func (p *Process) vmStep(tasks ...*Task) ([]*Task, error) {
 		// The receive is observed when its arguments enter the VM, not when
 		// another coroutine merely wakes this task during a message flush.
 		task.releaseDelivery()
-		state, values, err := p.state.ResumeInto(thread, task.Function(), task.retBuf, task.Resumed...)
+		state, values, err := task.resume(p.state)
 		// ResumeInto copied the arguments into the VM. The task must not keep
 		// the consumed payload alive while its next operation is blocked.
 		clear(task.resumeBuf)

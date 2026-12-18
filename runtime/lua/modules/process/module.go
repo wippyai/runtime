@@ -1054,19 +1054,11 @@ func listen(l *lua.LState) int {
 		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, "cannot listen to @ topics"))
 	}
 
-	handler, err := listenHandler(l.Get(2))
+	req, err := listenRequest(topic, l.Get(2))
 	if err != nil {
 		return pushProcessError(l, lua.LNil, newProcessError(l, lua.Invalid, err.Error()))
 	}
-
-	req := &engine.SubscribeRequest{
-		Topic:           topic,
-		BufSize:         1,
-		Handler:         handler,
-		RetainOnUpgrade: true,
-	}
-	l.Push(req)
-	return -1
+	return req.Yield(l)
 }
 
 func unlisten(l *lua.LState) int {

@@ -6,7 +6,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
+	"github.com/wippyai/go-lua/types/query/core"
+	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/runtime/lua/code"
 )
 
@@ -60,6 +64,7 @@ func TestUntypedListenMessageCompatibility(t *testing.T) {
 	tc := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
 	_, diagnostics, err := tc.Check(`
 local process = require("process")
+process.listen("runner:stop"):receive()
 local messages = process.listen("request", {message = true})
 local msg: process.Message = messages:receive()
 local sender: string = msg:from()
@@ -72,4 +77,44 @@ end
 `, "listen_compatibility.lua", map[string]*io.Manifest{"process": ModuleTypes()})
 	require.NoError(t, err)
 	require.False(t, code.HasErrors(diagnostics), "diagnostics: %v", diagnostics)
+}
+
+func TestListenAcceptsDirectAndGuardedReceives(t *testing.T) {
+	checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true, Strict: true}, nil)
+	for _, options := range []string{"", ", {message = true}", ", {type = Item}", ", {message = true, type = Item}", ", {message = want}", ", {message = want, type = Item}"} {
+		t.Run(options, func(t *testing.T) {
+			source := `local process = require("process")
+type Item = {value: integer}
+local function setup(topic: string, want: boolean)
+    process.listen("jobs"` + options + `):case_receive()
+    local ch, err = process.listen(topic` + options + `)
+    if err then error(tostring(err)) end
+    return ch:case_receive()
+end`
+			_, diagnostics, err := checker.Check(source, "listen.lua", map[string]*io.Manifest{"process": ModuleTypes()})
+			require.NoError(t, err)
+			require.False(t, code.HasErrors(diagnostics), "%v", diagnostics)
+		})
+	}
+}
+
+// The checker caches module manifests. Structural signature comparison alone
+// does not check function effects.
+func TestCachedListenOverloadsPreserveErrorEffects(t *testing.T) {
+	data, err := ModuleTypes().Encode()
+	require.NoError(t, err)
+	manifest, err := io.DecodeManifest(data)
+	require.NoError(t, err)
+	listen, ok := core.Field(manifest.Export, "listen")
+	require.True(t, ok)
+	overloads, ok := listen.(*typ.Union)
+	require.True(t, ok)
+	require.Len(t, overloads.Members, 6)
+	for _, member := range overloads.Members {
+		spec := contract.ExtractSpec(member)
+		require.NotNil(t, spec, "%s", member)
+		row := spec.EffectRow()
+		require.True(t, row.HasThrow(), "%s", member)
+		require.Equal(t, &effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1}, row.GetErrorReturn(0), "%s", member)
+	}
 }

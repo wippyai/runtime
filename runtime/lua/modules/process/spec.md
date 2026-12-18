@@ -312,42 +312,29 @@ Returns channel for receiving lifecycle events (CANCEL, EXIT, LINK_DOWN, MONITOR
 | result | table? | For EXIT: `{value: any}` or `{error: string}` |
 | deadline | string? | For CANCEL: deadline timestamp |
 
-### listen(topic: string, options?: table) -> channel
+### listen(topic: string, options?: table) -> channel?, error?
 
-Subscribes to a custom topic.
+Subscribe to a nonempty application topic. The `@` prefix is reserved.
+Invalid topics and options return `nil, error`. Check the error before receiving when the topic or options come from input.
+The checker preserves the channel type for direct receives and does not prove that a topic is valid.
 
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| topic | string | yes | - | Topic name (cannot start with `@`) |
-| options | table | no | nil | Subscription options |
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| message | boolean | false | Wrap the decoded value in a Message when true |
+| type | Lua type value | absent | Filter out inputs that fail decoding or receiver validation |
 
-**options fields:**
+Repeated calls in one process with the same topic and delivery mode reuse one channel when their
+validation contracts match. Independently declared records can match. The
+runtime also checks validation constraints and module-local type bindings. Readers compete for deliveries. A conflicting registration raises a nonretryable
+`AlreadyExists` error that Lua can catch with `pcall`. The first listener retains its channel and queued messages. To change modes,
+coordinate the readers and unsubscribe first.
 
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| message | boolean | false | If true, receive Message objects; if false, receive raw payloads |
+### unlisten(channel: channel) -> boolean, error?
 
-**Returns:** `channel` - yields until subscribed
-
-**Yields:** until subscription established
-
-**Errors (strings):**
-- `"topic cannot be empty"`
-- `"cannot listen to @ topics"` - reserved prefix
-
-**Notes:**
-- Default: receives raw Lua values (tables, strings, etc.)
-- With `{message = true}`: receives Message objects with `:topic()`, `:payload()`, `:from()` methods
-
-### unlisten(channel: channel) -> nil
-
-Unsubscribes from a topic.
-
-| Param | Type | Required | Default | Notes |
-|-------|------|----------|---------|-------|
-| channel | channel | yes | - | Channel returned by `listen()` |
-
-**Yields:** until unsubscription complete
+Pass the channel returned by `listen()`. Successful teardown returns true
+and closes the channel. Already buffered values can still be drained through
+that handle. A second teardown returns false and an error. Passing a topic
+string raises an argument error.
 
 ### exec(id: string, host: string, ...) -> any, error
 
@@ -563,8 +550,9 @@ Returned by `process.inbox()` receive or `process.listen()` with `{message = tru
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | topic | () | string | Topic the message was sent to |
-| payload | () | any | Message payload(s) - single value or table of values |
-| from | () | string? | Sender PID, or nil if unknown |
+| payload | () | any | nil, one payload wrapper, or an ordered table of wrappers |
+| data | () | any | Decoded value, nil for no body, or an indexed table for multiple arguments |
+| from | () | string | Sender PID, or an empty string if unknown |
 
 ### Spawner
 

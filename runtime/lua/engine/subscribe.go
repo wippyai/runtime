@@ -12,6 +12,7 @@ import (
 	"github.com/wippyai/runtime/api/pid"
 	luaapi "github.com/wippyai/runtime/api/runtime/lua"
 	runtimelua "github.com/wippyai/runtime/runtime/lua"
+	subscriptionreq "github.com/wippyai/runtime/runtime/lua/internal/subscription"
 )
 
 // TopicHandler processes incoming messages for a topic before channel delivery.
@@ -33,43 +34,65 @@ type subscribeContext struct {
 	mu        sync.RWMutex
 }
 
+// A listener's validator includes its annotations and the local type bindings
+// of its compiled module. The same shape alone does not guarantee that two
+// validators accept the same payloads.
+type listenerContract struct {
+	expected *lua.LType
+	message  bool
+	declared bool
+}
+
+func (c listenerContract) matches(other listenerContract) bool {
+	return c.declared == other.declared && c.message == other.message && c.expected.SameValidation(other.expected)
+}
+
 // add creates or returns an existing subscription for a topic.
 // If the topic is already subscribed, returns the existing subscription.
 // The bufSize parameter is only used when creating a new subscription.
 // Subscription owns the channel - callers should not create channels.
 func (m *subscribeContext) add(topic string, bufSize int) (*subscription, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if existing, exists := m.byTopic[topic]; exists {
-		return existing, nil
-	}
-
-	ch := NewChannel(bufSize)
-	sub := m.newSubscriptionLocked(topic, ch)
-	m.byTopic[topic] = sub
-	m.byChannel[ch] = topic
-	return sub, nil
+	sub, _, err := m.register(topic, bufSize, nil, nil)
+	return sub, err
 }
 
-// addExisting registers an externally-owned channel for a topic.
-// Used by modules that manage their own channel lifecycle (websocket, timer, etc.).
-// Returns error if topic already has a different channel subscribed.
+// addExisting attaches an externally owned channel without changing its handler.
 func (m *subscribeContext) addExisting(topic string, ch *Channel) (*subscription, error) {
+	if ch == nil {
+		return nil, luaapi.ErrChannelNotFound
+	}
+	sub, _, err := m.register(topic, 0, ch, nil)
+	return sub, err
+}
+
+// register checks channel identity and delivery semantics under the same lock.
+// A nil contract retrieves a subscription without replacing its handler.
+func (m *subscribeContext) register(topic string, bufSize int, ch *Channel, contract *listenerContract) (*subscription, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if existing, exists := m.byTopic[topic]; exists {
-		if existing.channel != ch {
-			return nil, runtimelua.NewTopicAlreadySubscribedError(topic)
+		if (ch != nil && existing.channel != ch) || (contract != nil && !existing.contract.matches(*contract)) {
+			return nil, false, runtimelua.NewTopicAlreadySubscribedError(topic)
 		}
-		return existing, nil
+		return existing, false, nil
 	}
 
+	if ch == nil {
+		ch = NewChannel(bufSize)
+		ch.listenerOwned = contract != nil && contract.declared
+	} else if ch.listenerOwned || (contract != nil && contract.declared) {
+		// A declared listener needs fresh queues. Native producers may
+		// share their own channels, but cannot alias a listener's queues.
+		return nil, false, runtimelua.NewTopicAlreadySubscribedError(topic)
+	}
 	sub := m.newSubscriptionLocked(topic, ch)
+	if contract != nil {
+		sub.contract = *contract
+	}
 	m.byTopic[topic] = sub
 	m.byChannel[ch] = topic
-	return sub, nil
+	return sub, true, nil
 }
 
 func (m *subscribeContext) newSubscriptionLocked(topic string, ch *Channel) *subscription {
@@ -163,7 +186,8 @@ func (m *subscribeContext) snapshotSubscriptions() []*subscription {
 
 // subscription links a topic to a channel.
 type subscription struct {
-	channel *Channel
+	contract listenerContract
+	channel  *Channel
 	// Cleanup can be requested before the producer has finished registering
 	// its hook (for example when a bounded relay overflows during startup).
 	// Keep that request pending until the hook is installed instead of
@@ -248,6 +272,9 @@ func subscriptionFrameFromPayloads(payloads payload.Payloads) (*SubscriptionFram
 // SubscribeRequest is yielded to request a topic subscription.
 // If ExistingChannel is nil, subscription creates the channel.
 // If ExistingChannel is set, it is used instead (for externally-owned channels).
+// Native requests use Topic, BufSize, ExistingChannel and Handler. RetainOnUpgrade
+// preserves unread messages across upgrades. HandlerOnDelivery is only for
+// non-filtering formatters without side effects.
 type SubscribeRequest struct {
 	Handler         TopicHandler
 	ExistingChannel *Channel
@@ -261,6 +288,16 @@ type SubscribeRequest struct {
 	// ordinary messages while its open channel cannot accept a value.
 	// Filtering/consuming handlers must keep the default eager behavior.
 	HandlerOnDelivery bool
+}
+
+func (r *SubscribeRequest) delivery(values []lua.LValue) (TopicHandler, listenerContract) {
+	if len(values) >= 2 {
+		b, ok := values[len(values)-2].(*subscriptionreq.Listener[*SubscribeRequest, TopicHandler])
+		if ok && b.Request == r {
+			return b.Handler, listenerContract{expected: b.Expected, message: b.Message, declared: true}
+		}
+	}
+	return r.Handler, listenerContract{}
 }
 
 func (r *SubscribeRequest) String() string       { return "<subscribe_request>" }

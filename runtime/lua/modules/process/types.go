@@ -3,6 +3,8 @@
 package process
 
 import (
+	"github.com/wippyai/go-lua/types/contract"
+	"github.com/wippyai/go-lua/types/effect"
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 	"github.com/wippyai/runtime/runtime/lua/engine"
@@ -36,19 +38,25 @@ func listenType() typ.Type {
 	typedMessageOptions := typ.NewRecord().Field("message", typ.True).Field("type", typ.NewMeta(t)).Build()
 	dynamicOptions := typ.NewRecord().OptField("message", typ.Boolean).Build()
 	typedDynamicOptions := typ.NewRecord().OptField("message", typ.Boolean).Field("type", typ.NewMeta(t)).Build()
+	listener := func(fn *typ.FunctionBuilder, channel typ.Type) typ.Type {
+		// Keep the established success type for direct receives. The checker
+		// cannot yet distinguish valid topics from arbitrary strings.
+		return fn.Returns(channel, typ.NewOptional(typ.LuaError)).
+			Spec(contract.NewSpec().WithEffects(effect.Throw{}, effect.ErrorReturn{ValueIndex: 0, ErrorIndex: 1})).Build()
+	}
 	return typ.NewUnion(
-		typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedDynamicOptions).
-			Returns(typ.NewUnion(typ.Instantiate(channelGen, t), typ.Instantiate(channelGen, typ.Instantiate(messageGeneric, t))), typ.NewOptional(typ.LuaError)).Build(),
-		typ.Func().Param("topic", typ.String).Param("options", dynamicOptions).
-			Returns(typ.NewUnion(rawChannelType, messageChannelType), typ.NewOptional(typ.LuaError)).Build(),
-		typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedMessageOptions).
-			Returns(typ.Instantiate(channelGen, typ.Instantiate(messageGeneric, t)), typ.NewOptional(typ.LuaError)).Build(),
-		typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedRawOptions).
-			Returns(typ.Instantiate(channelGen, t), typ.NewOptional(typ.LuaError)).Build(),
-		typ.Func().Param("topic", typ.String).Param("options", messageOptions).
-			Returns(messageChannelType, typ.NewOptional(typ.LuaError)).Build(),
-		typ.Func().Param("topic", typ.String).OptParam("options", rawOptions).
-			Returns(rawChannelType, typ.NewOptional(typ.LuaError)).Build(),
+		listener(typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedDynamicOptions),
+			typ.NewUnion(typ.Instantiate(channelGen, t), typ.Instantiate(channelGen, typ.Instantiate(messageGeneric, t)))),
+		listener(typ.Func().Param("topic", typ.String).Param("options", dynamicOptions),
+			typ.NewUnion(rawChannelType, messageChannelType)),
+		listener(typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedMessageOptions),
+			typ.Instantiate(channelGen, typ.Instantiate(messageGeneric, t))),
+		listener(typ.Func().TypeParam("T", nil).Param("topic", typ.String).Param("options", typedRawOptions),
+			typ.Instantiate(channelGen, t)),
+		listener(typ.Func().Param("topic", typ.String).Param("options", messageOptions),
+			messageChannelType),
+		listener(typ.Func().Param("topic", typ.String).OptParam("options", rawOptions),
+			rawChannelType),
 	)
 }
 
