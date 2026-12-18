@@ -77,7 +77,21 @@ func DecodeEntryConfigFromContext[T any](ctx context.Context, entry registry.Ent
 // resolving ${env:...} placeholders and legacy *_env companion fields against
 // the environment registry.
 func DecodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry registry.Entry) (*T, error) {
-	return decodeEntryConfig[T](ctx, dtt, entry, true)
+	return decodeEntryConfig[T](ctx, dtt, entry, true, nil)
+}
+
+// DecodeEntryConfigReporting decodes like DecodeEntryConfig for a service that
+// builds its resource when the values are needed. A variable that is declared
+// but holds no value yet (a bootloader may still generate it) resolves to an
+// empty value instead of failing, and the report lists every such field so the
+// caller can decline to build until the values exist.
+func DecodeEntryConfigReporting[T any](ctx context.Context, dtt payload.Transcoder, entry registry.Entry) (*T, *EnvReport, error) {
+	report := &EnvReport{}
+	cfg, err := decodeEntryConfig[T](ctx, dtt, entry, true, report)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, report, nil
 }
 
 // DecodeEntryConfigRaw decodes a registry entry without resolving placeholders
@@ -85,10 +99,10 @@ func DecodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 // (ns.requirement, ns.dependency, ns.definition) whose values are moved between
 // entries verbatim; resolution happens later when a service decodes the target.
 func DecodeEntryConfigRaw[T any](ctx context.Context, dtt payload.Transcoder, entry registry.Entry) (*T, error) {
-	return decodeEntryConfig[T](ctx, dtt, entry, false)
+	return decodeEntryConfig[T](ctx, dtt, entry, false, nil)
 }
 
-func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry registry.Entry, resolve bool) (*T, error) {
+func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry registry.Entry, resolve bool, rep *EnvReport) (*T, error) {
 	if entry.Data == nil {
 		return nil, ErrConfigurationDataRequired
 	}
@@ -102,7 +116,7 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 		if err != nil {
 			return nil, err
 		}
-		resolved, changed, err := resolveDataMap(ctx, "", "", skipPathsForType(reflect.TypeFor[T]()), data)
+		resolved, changed, err := resolveDataMap(ctx, "", "", skipPathsForType(reflect.TypeFor[T]()), rep, data)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +161,7 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 	// Resolve legacy *_env directives from the entry data against the
 	// environment registry.
 	if resolve {
-		if err := resolveEnvFields(ctx, cfg, envData); err != nil {
+		if err := resolveEnvFields(ctx, cfg, envData, rep); err != nil {
 			return nil, err
 		}
 	}
@@ -166,7 +180,7 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 // tag is "foo" with the value of an environment variable named by a sibling
 // "foo_env" field. The walk recurses into nested structs, non-nil struct
 // pointers, and embedded fields.
-func resolveEnvFields(ctx context.Context, cfg any, data map[string]any) error {
+func resolveEnvFields(ctx context.Context, cfg any, data map[string]any, rep *EnvReport) error {
 	// Without an env registry in context there is nothing to resolve against.
 	// A service that supplies its registry another way (an injected dependency)
 	// resolves its own directives, so nothing is applied here.
@@ -185,8 +199,14 @@ func resolveEnvFields(ctx context.Context, cfg any, data map[string]any) error {
 		return nil
 	}
 
-	var logged bool
-	return walkEnvStruct(ctx, v, data, &logged)
+	pass := &envPass{report: rep}
+	return walkEnvStruct(ctx, v, data, "", pass)
+}
+
+// envPass carries the state of one *_env resolution walk.
+type envPass struct {
+	report *EnvReport
+	logged bool
 }
 
 // walkEnvStruct applies "<field>_env" directives read from the raw entry data
@@ -195,7 +215,7 @@ func resolveEnvFields(ctx context.Context, cfg any, data map[string]any) error {
 // directive is read from the data map rather than a companion struct field, the
 // config type needs no "*Env" field. Nested structs and the data recurse
 // together so a directive like tls.cert_env reaches the nested field.
-func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, logged *bool) error {
+func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, path string, pass *envPass) error {
 	t := v.Type()
 
 	for i := 0; i < t.NumField(); i++ {
@@ -211,12 +231,12 @@ func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, lo
 
 		switch fv.Kind() {
 		case reflect.Struct:
-			if err := walkEnvStruct(ctx, fv, childMap(data, name), logged); err != nil {
+			if err := walkEnvStruct(ctx, fv, childMap(data, name), joinPath(path, name), pass); err != nil {
 				return err
 			}
 		case reflect.Pointer:
 			if !fv.IsNil() && fv.Elem().Kind() == reflect.Struct {
-				if err := walkEnvStruct(ctx, fv.Elem(), childMap(data, name), logged); err != nil {
+				if err := walkEnvStruct(ctx, fv.Elem(), childMap(data, name), joinPath(path, name), pass); err != nil {
 					return err
 				}
 			}
@@ -224,7 +244,7 @@ func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, lo
 			// The attrs.Bag meta field uses the *_env convention for dependency
 			// references, not value resolution, so it is left untouched.
 			if field.Type != metaType {
-				if err := resolveEnvMap(ctx, fv, logged); err != nil {
+				if err := resolveEnvMap(ctx, fv, joinPath(path, name), pass); err != nil {
 					return err
 				}
 			}
@@ -237,13 +257,16 @@ func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, lo
 		if variable == "" {
 			continue
 		}
-		value, found, err := lookupEnvField(ctx, variable, logged)
+		value, found, err := lookupEnvField(ctx, variable, pass)
 		if err != nil {
 			return err
 		}
 		// An unregistered name is not a directive and a registered-but-empty
 		// variable keeps the inline value: in both cases leave the field.
 		if !found || value == "" {
+			if found && fv.IsZero() {
+				pass.report.add(joinPath(path, name))
+			}
 			continue
 		}
 		if err := assignEnvValue(fv, value, variable); err != nil {
@@ -280,7 +303,7 @@ func dataEnvDirective(data map[string]any, base string) string {
 // key populates its base "foo" key with the resolved variable and is removed so
 // it never leaks as a real option. Nested map[string]any values recurse, so a
 // meta options bag is covered.
-func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
+func resolveEnvMap(ctx context.Context, m reflect.Value, path string, pass *envPass) error {
 	if m.IsNil() || m.Type().Key().Kind() != reflect.String {
 		return nil
 	}
@@ -295,7 +318,7 @@ func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
 		// Recurse into nested bags carried as map[string]any values.
 		if elemKind == reflect.Interface {
 			if nested, ok := val.Interface().(map[string]any); ok {
-				if err := resolveEnvMap(ctx, reflect.ValueOf(nested), logged); err != nil {
+				if err := resolveEnvMap(ctx, reflect.ValueOf(nested), joinPath(path, key.String()), pass); err != nil {
 					return err
 				}
 				continue
@@ -314,7 +337,7 @@ func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
 			continue
 		}
 
-		value, found, err := lookupEnvField(ctx, variable, logged)
+		value, found, err := lookupEnvField(ctx, variable, pass)
 		if err != nil {
 			return err
 		}
@@ -329,6 +352,9 @@ func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
 		m.SetMapIndex(key, reflect.Value{})
 		if value == "" {
 			// A registered-but-empty variable keeps the inline base value.
+			if inline := m.MapIndex(reflect.ValueOf(base).Convert(m.Type().Key())); !inline.IsValid() || envMapString(inline) == "" {
+				pass.report.add(joinPath(path, base))
+			}
 			continue
 		}
 		m.SetMapIndex(reflect.ValueOf(base).Convert(m.Type().Key()), reflect.ValueOf(value).Convert(m.Type().Elem()))
@@ -355,11 +381,11 @@ func envMapString(v reflect.Value) string {
 // registered variable is a real directive; a registered-but-empty one resolves
 // to "" so the caller keeps the inline value. A registry-missing or otherwise
 // failing lookup surfaces as an error.
-func lookupEnvField(ctx context.Context, name string, logged *bool) (value string, found bool, err error) {
-	if !*logged {
+func lookupEnvField(ctx context.Context, name string, pass *envPass) (value string, found bool, err error) {
+	if !pass.logged {
 		logs.GetLogger(ctx).Debug("entry uses deprecated *_env field; migrate to ${env:NAME} placeholders",
 			zap.String("variable", name))
-		*logged = true
+		pass.logged = true
 	}
 
 	reg := env.GetRegistry(ctx)
@@ -371,10 +397,19 @@ func lookupEnvField(ctx context.Context, name string, logged *bool) (value strin
 	// matching the per-service resolvers this pass replaces.
 	value, err = reg.Get(ctx, name)
 	if err != nil {
-		if errors.Is(err, env.ErrVariableNotFound) {
+		if !errors.Is(err, env.ErrVariableNotFound) {
+			return "", false, NewEnvFieldLookupError(name, err)
+		}
+		if pass.report == nil {
 			return "", false, nil
 		}
-		return "", false, NewEnvFieldLookupError(name, err)
+		// A reporting decode treats a registered variable without a value as a
+		// directive resolving empty, so the caller learns the field is pending.
+		registered, regErr := isRegistered(ctx, reg, name)
+		if regErr != nil {
+			return "", false, NewEnvFieldLookupError(name, regErr)
+		}
+		return "", registered, nil
 	}
 	return value, true, nil
 }

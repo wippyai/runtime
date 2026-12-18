@@ -597,3 +597,94 @@ func TestDecodeEntryConfig_PlaceholderMissingStillErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "MISSING")
 }
+
+func decodeReporting(t *testing.T, reg env.Registry, data map[string]any) (*ServerEnvConfig, *EnvReport, error) {
+	t.Helper()
+	entry := registry.Entry{ID: registry.NewID("test", "server"), Kind: "test.server", Data: payload.New(data)}
+	return DecodeEntryConfigReporting[ServerEnvConfig](ctxWithEnv(reg), realTranscoder{}, entry)
+}
+
+func TestDecodeReporting_PlaceholderOnValuelessVariable(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_HOST", value: ""}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{"host": "${env:SRV_HOST}"})
+	require.NoError(t, err)
+	assert.Equal(t, "", cfg.Host)
+	assert.Equal(t, []string{"host"}, report.Empty)
+
+	// The strict decode keeps failing on the same entry.
+	_, err = decodeServerEnv(t, reg, map[string]any{"host": "${env:SRV_HOST}"})
+	require.Error(t, err)
+}
+
+func TestDecodeReporting_UnknownVariableStillFails(t *testing.T) {
+	_, _, err := decodeReporting(t, &fakeEnvRegistry{}, map[string]any{"host": "${env:SRV_HOST}"})
+	require.Error(t, err)
+}
+
+func TestDecodeReporting_ResolvedPlaceholderReportsNothing(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_HOST", value: "prod"}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{"host": "${env:SRV_HOST}"})
+	require.NoError(t, err)
+	assert.Equal(t, "prod", cfg.Host)
+	assert.Empty(t, report.Empty)
+}
+
+func TestDecodeReporting_InlineEmptyIsNotEnvDerived(t *testing.T) {
+	_, report, err := decodeReporting(t, &fakeEnvRegistry{}, map[string]any{"host": ""})
+	require.NoError(t, err)
+	assert.Empty(t, report.Empty)
+}
+
+func TestDecodeReporting_DirectiveOnValuelessVariable(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_HOST", value: ""}, {name: "SRV_PASS", value: ""}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{
+		"host_env": "SRV_HOST",
+		"tls":      map[string]any{"password_env": "SRV_PASS"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "", cfg.Host)
+	assert.ElementsMatch(t, []string{"host", "tls.password"}, report.Empty)
+}
+
+func TestDecodeReporting_DirectiveKeepingInlineValueIsNotPending(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_HOST", value: ""}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{"host": "keep-me", "host_env": "SRV_HOST"})
+	require.NoError(t, err)
+	assert.Equal(t, "keep-me", cfg.Host)
+	assert.Empty(t, report.Empty)
+}
+
+func TestDecodeReporting_UnregisteredDirectiveIsNotPending(t *testing.T) {
+	_, report, err := decodeReporting(t, &fakeEnvRegistry{}, map[string]any{"host": "", "host_env": "SRV_HOST"})
+	require.NoError(t, err)
+	assert.Empty(t, report.Empty)
+}
+
+func TestDecodeReporting_InterpolationWithValuelessVariable(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_HOST", value: ""}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{"host": "pre-${env:SRV_HOST}"})
+	require.NoError(t, err)
+	assert.Equal(t, "pre-", cfg.Host)
+	assert.Equal(t, []string{"host"}, report.Empty)
+}
+
+func TestDecodeReporting_MapDirectiveOnValuelessVariable(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_TOKEN", value: ""}}}
+	entry := registry.Entry{ID: registry.NewID("test", "m"), Kind: "test.m", Data: payload.New(map[string]any{
+		"options": map[string]any{"token_env": "SRV_TOKEN"},
+	})}
+
+	cfg, report, err := DecodeEntryConfigReporting[mapEnvConfig](ctxWithEnv(reg), realTranscoder{}, entry)
+	require.NoError(t, err)
+	assert.NotContains(t, cfg.Options, "token_env")
+	assert.Equal(t, []string{"options.token"}, report.Empty)
+}
+
+type mapEnvConfig struct {
+	Options map[string]string `json:"options"`
+}

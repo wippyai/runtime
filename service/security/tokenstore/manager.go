@@ -4,7 +4,6 @@ package tokenstore
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	envapi "github.com/wippyai/runtime/api/env"
@@ -26,7 +25,7 @@ type Manager struct {
 	resources   resource.Registry
 	secRegistry security.Registry
 	log         *zap.Logger
-	configs     map[registry.ID]*tokenstoreapi.Config
+	entries     map[registry.ID]registry.Entry
 	envs        map[registry.ID]envapi.Registry
 	stores      map[registry.ID]*TokenStore
 	mu          sync.RWMutex
@@ -49,7 +48,7 @@ func NewManager(
 		bus:         bus,
 		resources:   resources,
 		secRegistry: secRegistry,
-		configs:     make(map[registry.ID]*tokenstoreapi.Config),
+		entries:     make(map[registry.ID]registry.Entry),
 		envs:        make(map[registry.ID]envapi.Registry),
 		stores:      make(map[registry.ID]*TokenStore),
 	}
@@ -64,23 +63,17 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.configs[entry.ID]; exists {
+	if _, exists := m.entries[entry.ID]; exists {
 		return NewTokenStoreAlreadyExistsError(entry.ID.String())
 	}
 
-	// Decode and initialize configuration
-	cfg, err := entryutil.DecodeEntryConfig[tokenstoreapi.Config](ctx, m.dtt, entry)
+	// The entry is validated here and kept as loaded; its environment values resolve when the store is built.
+	cfg, err := entryutil.DecodeEntryConfigRaw[tokenstoreapi.Config](ctx, m.dtt, entry)
 	if err != nil {
 		return NewDecodeTokenStoreConfigError(err)
 	}
 
-	cfg.Store = cfg.Store.WithDefaultNS(entry.ID.NS)
-	if cfg.SubjectLookup.Name != "" {
-		cfg.SubjectLookup = cfg.SubjectLookup.WithDefaultNS(entry.ID.NS)
-	}
-
-	// Store the configuration (actual token store will be created during acquisition)
-	m.configs[entry.ID] = cfg
+	m.entries[entry.ID] = entry
 	m.envs[entry.ID] = envapi.GetRegistry(ctx)
 
 	// Register as resource provider (this manager is the provider)
@@ -97,7 +90,7 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 
 	m.log.Info("registered token store configuration",
 		zap.String("id", entry.ID.String()),
-		zap.String("store", cfg.Store.String()))
+		zap.String("store", cfg.Store.Name))
 
 	return nil
 }
@@ -111,23 +104,16 @@ func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.configs[entry.ID]; !exists {
+	if _, exists := m.entries[entry.ID]; !exists {
 		return NewTokenStoreNotFoundError(entry.ID.String())
 	}
 
-	// Decode and initialize updated configuration
-	cfg, err := entryutil.DecodeEntryConfig[tokenstoreapi.Config](ctx, m.dtt, entry)
+	cfg, err := entryutil.DecodeEntryConfigRaw[tokenstoreapi.Config](ctx, m.dtt, entry)
 	if err != nil {
 		return NewDecodeTokenStoreConfigError(err)
 	}
 
-	cfg.Store = cfg.Store.WithDefaultNS(entry.ID.NS)
-	if cfg.SubjectLookup.Name != "" {
-		cfg.SubjectLookup = cfg.SubjectLookup.WithDefaultNS(entry.ID.NS)
-	}
-
-	// Update configuration
-	m.configs[entry.ID] = cfg
+	m.entries[entry.ID] = entry
 	m.envs[entry.ID] = envapi.GetRegistry(ctx)
 
 	// If we've already created a store for this ID, remove it so it gets recreated
@@ -148,7 +134,7 @@ func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
 
 	m.log.Info("updated token store configuration",
 		zap.String("id", entry.ID.String()),
-		zap.String("store", cfg.Store.String()))
+		zap.String("store", cfg.Store.Name))
 
 	return nil
 }
@@ -162,12 +148,12 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.configs[entry.ID]; !exists {
+	if _, exists := m.entries[entry.ID]; !exists {
 		return NewTokenStoreNotFoundError(entry.ID.String())
 	}
 
-	// Remove configuration and any cached store
-	delete(m.configs, entry.ID)
+	// Remove the entry and any cached store
+	delete(m.entries, entry.ID)
 	delete(m.envs, entry.ID)
 	delete(m.stores, entry.ID)
 
@@ -188,7 +174,7 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 // Acquire implements resource.Provider - creates and returns a token store
 func (m *Manager) Acquire(ctx context.Context, id registry.ID, mode resource.AccessMode) (resource.Resource[any], error) {
 	m.mu.RLock()
-	cfg, exists := m.configs[id]
+	entry, exists := m.entries[id]
 	envs := m.envs[id]
 
 	// Check if we already have a cached store
@@ -210,7 +196,7 @@ func (m *Manager) Acquire(ctx context.Context, id registry.ID, mode resource.Acc
 		// Check again in case another goroutine created it while we were waiting
 		store, storeExists = m.stores[id]
 		if !storeExists {
-			storeCfg, err := signingConfig(ctx, cfg, envs)
+			storeCfg, err := m.buildConfig(ctx, entry, envs)
 			if err != nil {
 				m.mu.Unlock()
 				return nil, err
@@ -262,25 +248,24 @@ func (r *tokenStoreResource) Release() {
 	r.closed = true
 }
 
-// signingConfig returns cfg with the signing key an environment variable supplies. The variable can gain its
-// value after the entry was added, a bootloader generating the key on a first boot, so it is read when
-// the store is built. A store whose key variable has no value is not built: it would sign nothing and
-// accept unsigned tokens that stop validating once the key exists.
-func signingConfig(ctx context.Context, cfg *tokenstoreapi.Config, envs envapi.Registry) (*tokenstoreapi.Config, error) {
-	if cfg.TokenKey != "" || cfg.TokenKeyEnv == "" {
-		return cfg, nil
+// buildConfig decodes the entry with its environment values as they are now. A value declared from the
+// environment that has none yet, a bootloader may still be generating it, leaves the store unbuilt: it would
+// otherwise be built with that value empty and stay so.
+func (m *Manager) buildConfig(ctx context.Context, entry registry.Entry, envs envapi.Registry) (*tokenstoreapi.Config, error) {
+	if envs != nil {
+		ctx = envapi.WithRegistry(ctx, envs)
 	}
-	if envs == nil {
-		return nil, NewTokenKeyEnvNotWiredError(cfg.TokenKeyEnv)
-	}
-	value, found, err := envs.Lookup(ctx, cfg.TokenKeyEnv)
+	cfg, report, err := entryutil.DecodeEntryConfigReporting[tokenstoreapi.Config](ctx, m.dtt, entry)
 	if err != nil {
-		return nil, fmt.Errorf("read token signing key variable %s: %w", cfg.TokenKeyEnv, err)
+		return nil, NewDecodeTokenStoreConfigError(err)
 	}
-	if !found || value == "" {
-		return nil, NewTokenKeyUnavailableError(cfg.TokenKeyEnv)
+	if len(report.Empty) > 0 {
+		return nil, NewEnvValueUnavailableError(report.Empty)
 	}
-	keyed := *cfg
-	keyed.TokenKey = value
-	return &keyed, nil
+
+	cfg.Store = cfg.Store.WithDefaultNS(entry.ID.NS)
+	if cfg.SubjectLookup.Name != "" {
+		cfg.SubjectLookup = cfg.SubjectLookup.WithDefaultNS(entry.ID.NS)
+	}
+	return cfg, nil
 }

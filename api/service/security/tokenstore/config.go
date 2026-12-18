@@ -26,12 +26,9 @@ const (
 // Config defines configuration for a token store
 type Config struct {
 	// SubjectLookup resolves the stored actor through the host's current authority.
-	SubjectLookup registry.ID `json:"subject_lookup,omitzero"`
-	Store         registry.ID `json:"store"`
-	TokenKey      string      `json:"token_key,omitempty"`
-	// TokenKeyEnv names the environment variable that supplies the signing key when TokenKey is empty.
-	// The store is built once that variable has a value.
-	TokenKeyEnv       string        `json:"token_key_env,omitempty"`
+	SubjectLookup     registry.ID   `json:"subject_lookup,omitzero"`
+	Store             registry.ID   `json:"store"`
+	TokenKey          string        `json:"token_key,omitempty"`
 	TokenLength       int           `json:"token_length"`
 	DefaultExpiration time.Duration `json:"default_expiration,omitzero"`
 }
@@ -65,7 +62,6 @@ type configJSON struct {
 	SubjectLookup     registry.ID `json:"subject_lookup,omitzero"`
 	Store             registry.ID `json:"store"`
 	TokenKey          string      `json:"token_key,omitempty"`
-	TokenKeyEnv       string      `json:"token_key_env,omitempty"`
 	DefaultExpiration string      `json:"default_expiration,omitempty"`
 	TokenLength       int         `json:"token_length"`
 }
@@ -81,7 +77,6 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	c.Store = raw.Store
 	c.TokenLength = raw.TokenLength
 	c.TokenKey = raw.TokenKey
-	c.TokenKeyEnv = raw.TokenKeyEnv
 
 	if raw.DefaultExpiration != "" {
 		d, err := time.ParseDuration(raw.DefaultExpiration)
@@ -101,7 +96,6 @@ func (c Config) MarshalJSON() ([]byte, error) {
 		Store:         c.Store,
 		TokenLength:   c.TokenLength,
 		TokenKey:      c.TokenKey,
-		TokenKeyEnv:   c.TokenKeyEnv,
 	}
 	if c.DefaultExpiration != 0 {
 		raw.DefaultExpiration = c.DefaultExpiration.String()
