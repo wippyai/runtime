@@ -23,8 +23,8 @@ import (
 
 // inboxHost hands the connection's inbox to the test so it can deliver what the relay would deliver.
 type inboxHost struct {
-	wsRecordingHost
 	inbox chan chan *relay.Package
+	wsRecordingHost
 }
 
 func (h *inboxHost) Attach(_ pid.PID, inbox chan *relay.Package) (context.CancelFunc, error) {
