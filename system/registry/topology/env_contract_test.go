@@ -369,3 +369,229 @@ func TestEnvironmentContractIncrementalMutationParity(t *testing.T) {
 		}
 	}
 }
+
+// A consumer reads a variable whose value lives in a storage. When one change
+// set updates that storage and creates or updates the consumer, the storage is
+// applied first even though the variable between them is resident and unchanged.
+func TestEnvironmentContractOrdersStorageBeforeConsumerThroughResidentVariable(t *testing.T) {
+	storage := registry.Entry{ID: registry.ParseID("cfg:static"), Kind: "env.storage.static", Data: payload.New(map[string]any{})}
+	variable := registry.Entry{ID: registry.ParseID("cfg:var"), Kind: "env.variable", Data: payload.New(map[string]any{
+		"variable": "HTTP_ADDR", "storage": "cfg:static",
+	})}
+	consumer := registry.Entry{ID: registry.ParseID("app:web"), Kind: "http.service", Data: payload.New(map[string]any{
+		"addr": "${env:HTTP_ADDR}",
+	})}
+
+	resolver := environmentContractResolver(t)
+	require.NoError(t, resolver.RegisterPattern(registry.DependencyPattern{Path: "data.storage"}))
+	baseline := registry.State{storage, variable}
+	changes := registry.ChangeSet{
+		{Kind: registry.EntryCreate, Entry: consumer},
+		{Kind: registry.EntryUpdate, Entry: storage},
+	}
+	builder := NewStateBuilder(zap.NewNop(), resolver)
+	for _, index := range []*DepIndex{nil, BuildDepIndex(baseline, resolver)} {
+		sorted, err := builder.SortChangeSetWithIndex(baseline, changes, index)
+		require.NoError(t, err)
+		require.Len(t, sorted, 2)
+		require.Equal(t, storage.ID, sorted[0].Entry.ID, "the storage is applied before the consumer of its variable")
+		require.Equal(t, consumer.ID, sorted[1].Entry.ID)
+	}
+}
+
+func TestEnvironmentContractStorageEdgeStopsAtTheVariablesOwnStorage(t *testing.T) {
+	entry := func(id, kind string, data map[string]any) registry.Entry {
+		return registry.Entry{ID: registry.ParseID(id), Kind: kind, Data: payload.New(data)}
+	}
+	newResolver := func(t *testing.T) *Resolver {
+		resolver := environmentContractResolver(t)
+		require.NoError(t, resolver.RegisterPattern(registry.DependencyPattern{Path: "data.storage"}))
+		require.NoError(t, resolver.RegisterPattern(registry.DependencyPattern{Path: "data.storages"}))
+		return resolver
+	}
+	sortBoth := func(t *testing.T, baseline registry.State, changes registry.ChangeSet) [][]registry.Operation {
+		t.Helper()
+		resolver := newResolver(t)
+		builder := NewStateBuilder(zap.NewNop(), resolver)
+		var orders [][]registry.Operation
+		for _, index := range []*DepIndex{nil, BuildDepIndex(baseline, resolver)} {
+			sorted, err := builder.SortChangeSetWithIndex(baseline, changes, index)
+			require.NoError(t, err)
+			orders = append(orders, sorted)
+		}
+		return orders
+	}
+	position := func(order []registry.Operation, kind string, id registry.ID) int {
+		for i, op := range order {
+			if op.Kind == kind && op.Entry.ID.Equal(id) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	t.Run("only the storage the consumer reads is ordered before it", func(t *testing.T) {
+		// The consumer waits for the storage it reads. The unrelated storage
+		// sorts after both, so it comes after the consumer unless an edge
+		// makes the consumer wait for it too.
+		read := entry("zzz:read", "env.storage.static", map[string]any{})
+		variable := entry("zzz:var", "env.variable", map[string]any{"variable": "HTTP_ADDR", "storage": "zzz:read"})
+		unrelated := entry("zzz:unrelated", "env.storage.static", map[string]any{})
+		consumer := entry("aaa:web", "http.service", map[string]any{"addr": "${env:HTTP_ADDR}"})
+		baseline := registry.State{read, variable, unrelated}
+		changes := registry.ChangeSet{
+			{Kind: registry.EntryUpdate, Entry: read},
+			{Kind: registry.EntryCreate, Entry: consumer},
+			{Kind: registry.EntryUpdate, Entry: unrelated},
+		}
+		for _, order := range sortBoth(t, baseline, changes) {
+			require.Less(t, position(order, registry.EntryUpdate, read.ID), position(order, registry.EntryCreate, consumer.ID), "the read storage comes first")
+			require.Less(t, position(order, registry.EntryCreate, consumer.ID), position(order, registry.EntryUpdate, unrelated.ID), "the unrelated storage keeps its place after the consumer")
+		}
+	})
+
+	t.Run("a resident storage's own dependencies add no edge", func(t *testing.T) {
+		// The storage depends on app:x, app:x now depends on the consumer.
+		// The storage is resident and stays as it is, so app:x has no part in
+		// the value the consumer resolves, and the consumer comes first.
+		storage := entry("cfg:static", "env.storage.static", map[string]any{})
+		storage.Meta = attrs.Bag{registry.TagDependsOn: []any{"app:x"}}
+		variable := entry("cfg:var", "env.variable", map[string]any{"variable": "K", "storage": "cfg:static"})
+		before := entry("app:x", "svc", map[string]any{})
+		after := entry("app:x", "svc", map[string]any{"v": 2})
+		after.Meta = attrs.Bag{registry.TagDependsOn: []any{"app:zweb"}}
+		consumer := entry("app:zweb", "http.service", map[string]any{"addr": "${env:K}"})
+		replacedOld := entry("other:r", "svc", map[string]any{})
+		replacedNew := entry("other:r", "svc", map[string]any{"v": 2})
+		baseline := registry.State{storage, variable, before, replacedOld}
+		changes := registry.ChangeSet{
+			{Kind: registry.EntryUpdate, Entry: after},
+			{Kind: registry.EntryCreate, Entry: consumer},
+			{Kind: registry.EntryDelete, Entry: replacedOld},
+			{Kind: registry.EntryCreate, Entry: replacedNew},
+		}
+		for _, order := range sortBoth(t, baseline, changes) {
+			require.Less(t, position(order, registry.EntryCreate, consumer.ID), position(order, registry.EntryUpdate, after.ID))
+			require.Less(t, position(order, registry.EntryDelete, replacedOld.ID), position(order, registry.EntryCreate, replacedNew.ID), "a replacement deletes before it creates")
+		}
+	})
+
+	t.Run("a variable moved to a new storage in the same change set", func(t *testing.T) {
+		oldStorage := entry("zzz:old", "env.storage.static", map[string]any{})
+		newStorage := entry("zzz:new", "env.storage.static", map[string]any{})
+		variable := entry("zzz:var", "env.variable", map[string]any{"variable": "HTTP_ADDR", "storage": "zzz:old"})
+		moved := entry("zzz:var", "env.variable", map[string]any{"variable": "HTTP_ADDR", "storage": "zzz:new"})
+		consumer := entry("aaa:web", "http.service", map[string]any{"addr": "${env:HTTP_ADDR}"})
+		baseline := registry.State{oldStorage, variable}
+		changes := registry.ChangeSet{
+			{Kind: registry.EntryCreate, Entry: consumer},
+			{Kind: registry.EntryUpdate, Entry: moved},
+			{Kind: registry.EntryCreate, Entry: newStorage},
+		}
+		for _, order := range sortBoth(t, baseline, changes) {
+			require.Less(t, position(order, registry.EntryCreate, newStorage.ID), position(order, registry.EntryUpdate, moved.ID))
+			require.Less(t, position(order, registry.EntryUpdate, moved.ID), position(order, registry.EntryCreate, consumer.ID))
+		}
+	})
+
+	t.Run("a typed variable declaration", func(t *testing.T) {
+		storage := entry("zzz:static", "env.storage.static", map[string]any{})
+		variable := registry.Entry{ID: registry.ParseID("zzz:var"), Kind: "env.variable", Data: payload.New(envapi.Variable{
+			ID: registry.ParseID("zzz:var"), Name: "HTTP_ADDR", StorageID: registry.ParseID("zzz:static"),
+		})}
+		consumer := entry("aaa:web", "http.service", map[string]any{"addr": "${env:HTTP_ADDR}"})
+		baseline := registry.State{storage, variable}
+		changes := registry.ChangeSet{
+			{Kind: registry.EntryCreate, Entry: consumer},
+			{Kind: registry.EntryUpdate, Entry: storage},
+		}
+		for _, order := range sortBoth(t, baseline, changes) {
+			require.Less(t, position(order, registry.EntryUpdate, storage.ID), position(order, registry.EntryCreate, consumer.ID))
+		}
+	})
+}
+
+// The sort reads storage edges either from a maintained index or from the
+// state itself. While variables, their storages and their consumers are
+// created, updated, moved between storages and deleted in random change sets,
+// the incrementally maintained index orders every change set exactly like an
+// index rebuilt from the state, and like the plain path where the sort allows
+// it (change sets without deletes).
+func TestEnvironmentContractSortPathsAgreeWithStorageEdges(t *testing.T) {
+	resolver := environmentContractResolver(t)
+	require.NoError(t, resolver.RegisterPattern(registry.DependencyPattern{Path: "data.storage"}))
+	builder := NewStateBuilder(zap.NewNop(), resolver)
+	rng := rand.New(rand.NewSource(1332))
+	state := NewStateMap(nil)
+	index := BuildDepIndex(nil, resolver)
+
+	randomEntry := func(id registry.ID) registry.Entry {
+		switch rng.Intn(3) {
+		case 0:
+			return registry.Entry{ID: id, Kind: "env.storage.static", Data: payload.New(map[string]any{})}
+		case 1:
+			data := map[string]any{"variable": fmt.Sprintf("KEY%d", rng.Intn(3))}
+			if rng.Intn(4) != 0 {
+				data["storage"] = fmt.Sprintf("entry%d", rng.Intn(12))
+			}
+			return registry.Entry{ID: id, Kind: "env.variable", Data: payload.New(data)}
+		default:
+			return registry.Entry{ID: id, Kind: "test.consumer", Data: payload.New(map[string]any{"addr": fmt.Sprintf("${env:KEY%d}", rng.Intn(3))})}
+		}
+	}
+	requireSameOrder := func(t *testing.T, step int, want, got registry.ChangeSet) {
+		t.Helper()
+		require.Equal(t, len(want), len(got), "step %d", step)
+		for i := range want {
+			require.Equal(t, want[i].Kind, got[i].Kind, "step %d position %d", step, i)
+			require.True(t, want[i].Entry.ID.Equal(got[i].Entry.ID), "step %d position %d: %s vs %s", step, i, want[i].Entry.ID.String(), got[i].Entry.ID.String())
+		}
+	}
+
+	for step := 0; step < 300; step++ {
+		var changes registry.ChangeSet
+		touched := map[registry.ID]struct{}{}
+		for n := rng.Intn(3) + 1; n > 0; n-- {
+			id := registry.NewID("app", fmt.Sprintf("entry%d", rng.Intn(12)))
+			if _, dup := touched[id]; dup {
+				continue
+			}
+			touched[id] = struct{}{}
+			previous, exists := state[id]
+			switch {
+			case !exists:
+				changes = append(changes, registry.Operation{Kind: registry.EntryCreate, Entry: randomEntry(id)})
+			case rng.Intn(4) == 0:
+				changes = append(changes, registry.Operation{Kind: registry.EntryDelete, Entry: previous})
+			default:
+				original := previous
+				changes = append(changes, registry.Operation{Kind: registry.EntryUpdate, Entry: randomEntry(id), OriginalEntry: &original})
+			}
+		}
+		if len(changes) == 0 {
+			continue
+		}
+		baseline := StateMapToSlice(state)
+		maintained, maintainedErr := builder.SortChangeSetWithIndex(baseline, changes, index)
+		rebuilt, rebuiltErr := builder.SortChangeSetWithIndex(baseline, changes, BuildDepIndex(baseline, resolver))
+		require.Equal(t, rebuiltErr == nil, maintainedErr == nil, "step %d: both indexes succeed or both fail", step)
+		if maintainedErr == nil {
+			requireSameOrder(t, step, rebuilt, maintained)
+		}
+		if !hasDeleteOp(changes) {
+			plain, plainErr := builder.SortChangeSetWithIndex(baseline, changes, nil)
+			require.Equal(t, plainErr == nil, maintainedErr == nil, "step %d: plain and indexed succeed or both fail", step)
+			if plainErr == nil {
+				requireSameOrder(t, step, plain, maintained)
+			}
+		}
+		index.Patch(changes, resolver)
+		for _, op := range changes {
+			if op.Kind == registry.EntryDelete {
+				delete(state, op.Entry.ID)
+			} else {
+				state[op.Entry.ID] = op.Entry
+			}
+		}
+	}
+}

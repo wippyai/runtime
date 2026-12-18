@@ -34,7 +34,9 @@ type DepIndex struct {
 	envFallback   map[string]map[registry.ID]struct{}
 	variables     map[registry.ID]string
 	variableNames map[string]map[registry.ID]struct{}
-	ownDeps       map[registry.ID]entryDepKeys
+	// variableStorages holds the storage each variable reads its value from.
+	variableStorages map[registry.ID]registry.ID
+	ownDeps          map[registry.ID]entryDepKeys
 }
 
 type entryDepKeys struct {
@@ -157,6 +159,12 @@ func (d *DepIndex) add(entry registry.Entry, resolver registry.DependencyResolve
 		}
 		d.variables[entry.ID] = name
 		addIDToStringMap(d.variableNames, name, entry.ID)
+		if storage := envVariableStorage(entry); storage != (registry.ID{}) {
+			if d.variableStorages == nil {
+				d.variableStorages = make(map[registry.ID]registry.ID)
+			}
+			d.variableStorages[entry.ID] = storage
+		}
 	}
 	if len(keys.env) > 0 && d.env == nil {
 		d.env = make(map[string]map[registry.ID]struct{})
@@ -185,6 +193,7 @@ func (d *DepIndex) remove(entryID registry.ID) {
 	delete(d.ownDeps, entryID)
 	if name, variable := d.variables[entryID]; variable {
 		delete(d.variables, entryID)
+		delete(d.variableStorages, entryID)
 		delIDFromStringMap(d.variableNames, name, entryID)
 	}
 	for _, name := range keys.env {
