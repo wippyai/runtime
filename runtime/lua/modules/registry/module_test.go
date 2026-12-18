@@ -979,6 +979,7 @@ func (leakProbeEnvRegistry) GetStorage(context.Context, regapi.ID) (envapi.Stora
 	return nil, envapi.ErrStorageNotFound
 }
 func (leakProbeEnvRegistry) RegisterStorage(regapi.ID, envapi.Storage) {}
+func (leakProbeEnvRegistry) UnregisterStorage(regapi.ID)               {}
 func (leakProbeEnvRegistry) RegisterVariable(envapi.Variable) error    { return nil }
 func (leakProbeEnvRegistry) UnregisterVariable(regapi.ID)              {}
 

@@ -7,7 +7,6 @@ import (
 
 	"github.com/wippyai/runtime/api/boot"
 	envapi "github.com/wippyai/runtime/api/env"
-	"github.com/wippyai/runtime/api/event"
 	logapi "github.com/wippyai/runtime/api/logs"
 	regapi "github.com/wippyai/runtime/api/registry"
 	bootcore "github.com/wippyai/runtime/boot/components/core"
@@ -16,8 +15,6 @@ import (
 )
 
 func Environment() boot.Component {
-	var envRegistry *env.Registry
-
 	return boot.New(boot.P{
 		Name:      EnvironmentName,
 		DependsOn: []boot.Name{bootcore.RegistryName},
@@ -25,11 +22,6 @@ func Environment() boot.Component {
 			logger := logapi.GetLogger(ctx).Named("env")
 			if logger == nil {
 				return ctx, ErrLoggerNotAvailable
-			}
-
-			bus := event.GetBus(ctx)
-			if bus == nil {
-				return ctx, ErrEventBusNotAvailable
 			}
 
 			reg := regapi.GetRegistry(ctx)
@@ -49,20 +41,7 @@ func Environment() boot.Component {
 				}
 			}
 
-			envRegistry = env.NewRegistry(bus, logger.Named("env"))
-			return envapi.WithRegistry(ctx, envRegistry), nil
-		},
-		Start: func(ctx context.Context) error {
-			if envRegistry != nil {
-				return envRegistry.Start(ctx)
-			}
-			return nil
-		},
-		Stop: func(_ context.Context) error {
-			if envRegistry != nil {
-				return envRegistry.Stop()
-			}
-			return nil
+			return envapi.WithRegistry(ctx, env.NewRegistry(logger.Named("env"))), nil
 		},
 	})
 }

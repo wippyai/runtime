@@ -11,11 +11,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wippyai/runtime/api/attrs"
+	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	envsvc "github.com/wippyai/runtime/api/service/env"
+	sysenv "github.com/wippyai/runtime/system/env"
 	"go.uber.org/zap"
 )
 
@@ -126,4 +129,25 @@ func TestManager_AddDoesNotCreateFileWhenDisabled(t *testing.T) {
 
 	_, err = os.Stat(filePath)
 	require.True(t, os.IsNotExist(err), "expected %s not to be created", filePath)
+}
+
+func TestManager_DeleteUnregistersStorageBeforeReturning(t *testing.T) {
+	reg := sysenv.NewRegistry(zap.NewNop())
+	ctx := env.WithRegistry(ctxapi.NewRootContext(), reg)
+
+	mgr := NewManager(&mockBus{}, &mockTranscoder{config: &envsvc.FileStorageConfig{FilePath: filepath.Join(t.TempDir(), ".env"), AutoCreate: true, FileMode: 0600, DirMode: 0700}}, zap.NewNop())
+	entry := registry.Entry{
+		ID:   registry.NewID("app", "file"),
+		Kind: envsvc.StorageFile,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+	_, err := reg.GetStorage(ctx, entry.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.Delete(ctx, entry))
+	_, err = reg.GetStorage(ctx, entry.ID)
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
 }

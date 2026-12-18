@@ -9,11 +9,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
+	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	envsvc "github.com/wippyai/runtime/api/service/env"
+	sysenv "github.com/wippyai/runtime/system/env"
 	"go.uber.org/zap"
 )
 
@@ -262,4 +264,25 @@ func TestManager_GetStorage(t *testing.T) {
 
 	_, ok = mgr.GetStorage(registry.ID{NS: "app", Name: "nonexistent"})
 	assert.False(t, ok)
+}
+
+func TestManager_DeleteUnregistersStorageBeforeReturning(t *testing.T) {
+	reg := sysenv.NewRegistry(zap.NewNop())
+	ctx := env.WithRegistry(ctxapi.NewRootContext(), reg)
+
+	mgr := NewManager(&mockBus{}, &mockTranscoder{config: &envsvc.StaticStorageConfig{Values: map[string]string{"KEY": "value"}}}, zap.NewNop())
+	entry := registry.Entry{
+		ID:   registry.NewID("app", "static"),
+		Kind: envsvc.StorageStatic,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+	_, err := reg.GetStorage(ctx, entry.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.Delete(ctx, entry))
+	_, err = reg.GetStorage(ctx, entry.ID)
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	envsvc "github.com/wippyai/runtime/api/service/env"
+	sysenv "github.com/wippyai/runtime/system/env"
 	"go.uber.org/zap"
 )
 
@@ -302,4 +303,25 @@ func TestManager_UpdateRegistersTheSameStorage(t *testing.T) {
 	value, err := after.Get(ctx, "TOKEN_KEY")
 	require.NoError(t, err)
 	assert.Equal(t, "secret-value", value)
+}
+
+func TestManager_DeleteUnregistersStorageBeforeReturning(t *testing.T) {
+	reg := sysenv.NewRegistry(zap.NewNop())
+	ctx := env.WithRegistry(ctxapi.NewRootContext(), reg)
+
+	mgr := NewManager(&mockBus{}, &mockTranscoder{}, zap.NewNop())
+	entry := registry.Entry{
+		ID:   registry.NewID("app", "memory"),
+		Kind: envsvc.StorageMemory,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+	_, err := reg.GetStorage(ctx, entry.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.Delete(ctx, entry))
+	_, err = reg.GetStorage(ctx, entry.ID)
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
 }

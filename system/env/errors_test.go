@@ -11,16 +11,6 @@ import (
 )
 
 func TestErrors(t *testing.T) {
-	t.Run("NewSubscriberError", func(t *testing.T) {
-		cause := errors.New("connection failed")
-		err := NewSubscriberError(cause)
-		assert.Contains(t, err.Error(), "failed to create subscriber")
-		assert.Contains(t, err.Error(), "connection failed")
-		assert.Equal(t, "Internal", err.Kind().String())
-		assert.True(t, err.Retryable().Bool())
-		assert.Equal(t, cause, errors.Unwrap(err))
-	})
-
 	t.Run("NewInvalidStorageTypeError", func(t *testing.T) {
 		err := NewInvalidStorageTypeError("bad-storage")
 		assert.Contains(t, err.Error(), "invalid storage type")

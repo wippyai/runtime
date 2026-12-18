@@ -16,7 +16,6 @@ import (
 	"github.com/wippyai/runtime/api/registry"
 	envsvc "github.com/wippyai/runtime/api/service/env"
 	sysenv "github.com/wippyai/runtime/system/env"
-	"github.com/wippyai/runtime/system/eventbus"
 	"go.uber.org/zap"
 )
 
@@ -172,7 +171,7 @@ func newSyncTestContext(reg env.Registry) context.Context {
 
 func TestVariableManager_Add_SyncRegistration(t *testing.T) {
 	log := zap.NewNop()
-	reg := sysenv.NewRegistry(eventbus.NewBus(), log)
+	reg := sysenv.NewRegistry(log)
 
 	storageID := registry.ParseID("app:storage")
 	reg.RegisterStorage(storageID, &mockStorage{data: map[string]string{"MY_VAR": "sync_value"}})
@@ -207,7 +206,7 @@ func TestVariableManager_Add_SyncRegistration(t *testing.T) {
 
 func TestVariableManager_Add_SyncStorageNotFound(t *testing.T) {
 	log := zap.NewNop()
-	reg := sysenv.NewRegistry(eventbus.NewBus(), log)
+	reg := sysenv.NewRegistry(log)
 	ctx := newSyncTestContext(reg)
 
 	variable := &env.Variable{
@@ -234,7 +233,7 @@ func TestVariableManager_Add_SyncStorageNotFound(t *testing.T) {
 
 func TestVariableManager_Delete_SyncUnregister(t *testing.T) {
 	log := zap.NewNop()
-	reg := sysenv.NewRegistry(eventbus.NewBus(), log)
+	reg := sysenv.NewRegistry(log)
 
 	storageID := registry.ParseID("app:storage")
 	reg.RegisterStorage(storageID, &mockStorage{data: map[string]string{"MY_VAR": "sync_value"}})

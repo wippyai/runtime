@@ -46,7 +46,7 @@ func (m *VariableManager) Add(ctx context.Context, entry registry.Entry) error {
 		return sysenv.NewDecodeVariableError(err)
 	}
 
-	// Register directly in the central registry for synchronous access.
+	// The registry has the variable before Add returns; the event is a notification.
 	if reg := env.GetRegistry(ctx); reg != nil {
 		if err := reg.RegisterVariable(*variable); err != nil {
 			return err
@@ -77,7 +77,7 @@ func (m *VariableManager) Update(ctx context.Context, entry registry.Entry) erro
 		return sysenv.NewDecodeVariableError(err)
 	}
 
-	// Apply directly in the central registry for synchronous access.
+	// The registry has the update before Update returns; the event is a notification.
 	if reg := env.GetRegistry(ctx); reg != nil {
 		if err := reg.RegisterVariable(*variable); err != nil {
 			return err
@@ -103,7 +103,7 @@ func (m *VariableManager) Delete(ctx context.Context, entry registry.Entry) erro
 		return sysenv.NewUnsupportedKindError(entry.Kind)
 	}
 
-	// Unregister directly from the central registry for synchronous access.
+	// The registry drops the variable before Delete returns; the event is a notification.
 	if reg := env.GetRegistry(ctx); reg != nil {
 		reg.UnregisterVariable(entry.ID)
 	}

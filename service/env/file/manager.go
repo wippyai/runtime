@@ -76,7 +76,7 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 	m.storages[entry.ID] = storage
 	m.mu.Unlock()
 
-	// Register directly in the central registry for synchronous access
+	// The registry has the storage before Add returns; the event is a notification.
 	if reg := env.GetRegistry(ctx); reg != nil {
 		reg.RegisterStorage(entry.ID, storage)
 	}
@@ -107,6 +107,11 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 	m.mu.Lock()
 	delete(m.storages, entry.ID)
 	m.mu.Unlock()
+
+	// The registry drops the storage before Delete returns; the event is a notification.
+	if reg := env.GetRegistry(ctx); reg != nil {
+		reg.UnregisterStorage(entry.ID)
+	}
 
 	m.bus.Send(ctx, event.Event{
 		System: env.System,

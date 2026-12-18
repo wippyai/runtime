@@ -11,15 +11,12 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/runtime"
-	"github.com/wippyai/runtime/system/eventbus"
 	"github.com/wippyai/runtime/system/registry/topology"
 	"go.uber.org/zap"
 )
 
 func TestTopologyMatchesEnvironmentLookupPriority(t *testing.T) {
-	bus := eventbus.NewBus()
-	t.Cleanup(bus.Stop)
-	reg := NewRegistry(bus, zap.NewNop())
+	reg := NewRegistry(zap.NewNop())
 	ctx, frame := ctxapi.OpenFrameContext(ctxapi.NewRootContext())
 	t.Cleanup(func() { ctxapi.ReleaseFrameContext(frame) })
 	consumer := registry.Entry{ID: registry.ParseID("app:consumer")}

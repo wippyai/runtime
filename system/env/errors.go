@@ -7,13 +7,6 @@ import (
 	apierror "github.com/wippyai/runtime/api/error"
 )
 
-func NewSubscriberError(err error) apierror.Error {
-	return apierror.New(apierror.Internal, "failed to create subscriber").
-		WithRetryable(apierror.True).
-		WithDetails(attrs.NewBagFrom(map[string]any{"cause": err.Error()})).
-		WithCause(err)
-}
-
 func NewInvalidStorageTypeError(id string) apierror.Error {
 	return apierror.New(apierror.Internal, "invalid storage type").
 		WithRetryable(apierror.False).

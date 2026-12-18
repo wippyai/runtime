@@ -49,6 +49,7 @@ func (m *envRegistryMock) GetStorage(_ context.Context, _ registry.ID) (envapi.S
 }
 
 func (m *envRegistryMock) RegisterStorage(_ registry.ID, _ envapi.Storage) {}
+func (*envRegistryMock) UnregisterStorage(registry.ID)                     {}
 
 func (m *envRegistryMock) RegisterVariable(_ envapi.Variable) error { return nil }
 

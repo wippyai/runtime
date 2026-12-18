@@ -45,6 +45,7 @@ func (testEnvRegistry) GetStorage(context.Context, registry.ID) (envapi.Storage,
 	return nil, envapi.ErrStorageNotFound
 }
 func (testEnvRegistry) RegisterStorage(registry.ID, envapi.Storage) {}
+func (testEnvRegistry) UnregisterStorage(registry.ID)               {}
 func (testEnvRegistry) RegisterVariable(envapi.Variable) error      { return nil }
 func (testEnvRegistry) UnregisterVariable(registry.ID)              {}
 

@@ -10,51 +10,29 @@ import (
 
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
-	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/runtime"
-	"github.com/wippyai/runtime/system/eventbus"
 	"go.uber.org/zap"
 )
 
+// Registry holds environment storages and variable definitions. Definitions
+// change only through its direct methods, which the env entry managers call
+// while applying entries; the managers also announce each change on the bus
+// as a notification for other subscribers.
 type Registry struct {
-	ctx             context.Context
-	bus             event.Bus
 	log             *zap.Logger
-	subscriber      *eventbus.Subscriber
 	storages        sync.Map
 	variablesByID   sync.Map
 	variablesByName sync.Map
 	variablesMu     sync.RWMutex // Keeps variable definitions and shortcuts consistent during lookups and mutations.
 }
 
-const envEventPattern = "(storage|variable).*"
-
-func NewRegistry(bus event.Bus, log *zap.Logger) *Registry {
+// NewRegistry creates an empty registry.
+func NewRegistry(log *zap.Logger) *Registry {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &Registry{
-		log: log,
-		bus: bus,
-	}
-}
-
-func (r *Registry) Start(ctx context.Context) error {
-	r.ctx = ctx
-	subscriber, err := eventbus.NewSubscriber(ctx, r.bus, env.System, envEventPattern, r.handleEvent)
-	if err != nil {
-		return NewSubscriberError(err)
-	}
-	r.subscriber = subscriber
-	return nil
-}
-
-func (r *Registry) Stop() error {
-	if r.subscriber != nil {
-		r.subscriber.Close()
-	}
-	return nil
+	return &Registry{log: log}
 }
 
 func (r *Registry) getEnvName(variable *env.Variable) string {
@@ -64,13 +42,13 @@ func (r *Registry) getEnvName(variable *env.Variable) string {
 	return variable.ID.String()
 }
 
-func (r *Registry) storeNameShortcut(envName string, id registry.ID, path event.Path, newClaim bool) {
+func (r *Registry) storeNameShortcut(envName string, id registry.ID, newClaim bool) {
 	if existing, ok := r.loadNameShortcut(envName); ok && !existing.Equal(id) {
 		if newClaim {
 			r.log.Error("duplicate env variable names are invalid. "+
 				"Removing the owner will break plain-name lookups for the other declaration. "+
 				"This duplicate will be rejected once strict registration exists.",
-				zap.String("path", path), zap.String("base_name", envName),
+				zap.String("base_name", envName),
 				zap.String("owner_id", existing.String()), zap.String("offending_id", id.String()))
 		}
 		return
@@ -112,56 +90,24 @@ func (r *Registry) nsFromCtx(ctx context.Context) string {
 	return ""
 }
 
-func (r *Registry) handleEvent(e event.Event) {
-	switch e.Kind {
-	case env.StorageRegister:
-		r.registerStorage(e)
-	case env.StorageDelete:
-		r.deleteStorage(e)
-	case env.VariableRegister, env.VariableUpdate:
-		r.applyVariableEvent(e)
-	case env.VariableDelete:
-		r.deleteVariable(e)
-	default:
-		r.log.Warn("unknown event kind", zap.String("kind", e.Kind), zap.String("path", e.Path))
-	}
-}
-
-func (r *Registry) registerStorage(e event.Event) {
-	storage, ok := e.Data.(env.Storage)
-	if !ok || storage == nil {
-		r.log.Error("invalid storage payload", zap.String("path", e.Path))
-		r.sendReject(e.Path, "invalid storage data type")
-		return
-	}
-
-	storageID := registry.ParseID(e.Path)
-	r.storages.Store(storageID, storage)
-	r.sendAccept(e.Path)
-
-	r.log.Debug("storage registered", zap.String("id", storageID.String()))
-}
-
-// RegisterStorage registers a storage backend directly (synchronous).
+// RegisterStorage registers or replaces the storage backend under id.
 func (r *Registry) RegisterStorage(id registry.ID, storage env.Storage) {
 	r.storages.Store(id, storage)
-	r.log.Debug("storage registered directly", zap.String("id", id.String()))
+	r.log.Debug("storage registered", zap.String("id", id.String()))
 }
 
-func (r *Registry) deleteStorage(e event.Event) {
-	storageID := registry.ParseID(e.Path)
-	r.storages.Delete(storageID)
-	r.sendAccept(e.Path)
-	r.log.Debug("storage deleted", zap.String("id", storageID.String()))
+// UnregisterStorage removes the storage backend registered under id.
+func (r *Registry) UnregisterStorage(id registry.ID) {
+	r.storages.Delete(id)
+	r.log.Debug("storage unregistered", zap.String("id", id.String()))
 }
 
 // storeVariable validates the variable and stores it by ID, maintaining the
 // name shortcut index. On a rename the old name shortcut owned by the same ID
 // is released. The name shortcut is only claimed when the name is free or already
 // owned by this ID; a name already owned by a different ID keeps its owner and
-// the variable is reachable by ID only. Shared by the bus-driven and synchronous
-// registration paths.
-func (r *Registry) storeVariable(variable env.Variable, path event.Path) error {
+// the variable is reachable by ID only.
+func (r *Registry) storeVariable(variable env.Variable) error {
 	if err := variable.Validate(); err != nil {
 		return NewInvalidVariableError(err)
 	}
@@ -175,7 +121,7 @@ func (r *Registry) storeVariable(variable env.Variable, path event.Path) error {
 	r.variablesMu.Lock()
 	defer r.variablesMu.Unlock()
 
-	// A bus replay or an update with the same name repeats the existing claim.
+	// An update with the same name repeats the existing claim.
 	newClaim := true
 	if oldVariable, ok := r.loadVariable(variable.ID); ok {
 		oldBaseName := r.getEnvName(oldVariable)
@@ -186,7 +132,7 @@ func (r *Registry) storeVariable(variable env.Variable, path event.Path) error {
 	}
 
 	r.variablesByID.Store(variable.ID, variable)
-	r.storeNameShortcut(envName, variable.ID, path, newClaim)
+	r.storeNameShortcut(envName, variable.ID, newClaim)
 	return nil
 }
 
@@ -201,44 +147,19 @@ func (r *Registry) unregisterVariable(id registry.ID) {
 	r.variablesByID.Delete(id)
 }
 
-func (r *Registry) applyVariableEvent(e event.Event) {
-	variable, ok := e.Data.(env.Variable)
-	if !ok {
-		r.log.Error("invalid variable payload", zap.String("path", e.Path))
-		r.sendReject(e.Path, "invalid variable data type")
-		return
-	}
-
-	if err := r.storeVariable(variable, e.Path); err != nil {
-		r.log.Error("invalid variable", zap.String("path", e.Path), zap.Error(err))
-		r.sendReject(e.Path, err.Error())
-		return
-	}
-
-	r.sendAccept(e.Path)
-	r.log.Debug("variable registered", zap.String("id", variable.ID.String()), zap.String("name", variable.Name), zap.String("base_name", r.getEnvName(&variable)))
-}
-
-// RegisterVariable registers or updates a variable definition directly (synchronous).
+// RegisterVariable registers or updates a variable definition.
 func (r *Registry) RegisterVariable(variable env.Variable) error {
-	if err := r.storeVariable(variable, variable.ID.String()); err != nil {
+	if err := r.storeVariable(variable); err != nil {
 		return err
 	}
-	r.log.Debug("variable registered directly", zap.String("id", variable.ID.String()), zap.String("name", variable.Name))
+	r.log.Debug("variable registered", zap.String("id", variable.ID.String()), zap.String("name", variable.Name))
 	return nil
 }
 
-// UnregisterVariable removes a variable definition directly (synchronous).
+// UnregisterVariable removes a variable definition.
 func (r *Registry) UnregisterVariable(id registry.ID) {
 	r.unregisterVariable(id)
-	r.log.Debug("variable unregistered directly", zap.String("id", id.String()))
-}
-
-func (r *Registry) deleteVariable(e event.Event) {
-	varID := registry.ParseID(e.Path)
-	r.unregisterVariable(varID)
-	r.sendAccept(e.Path)
-	r.log.Debug("variable deleted", zap.String("id", varID.String()))
+	r.log.Debug("variable unregistered", zap.String("id", id.String()))
 }
 
 func (r *Registry) findVariableByID(id registry.ID) (*env.Variable, error) {
@@ -399,23 +320,6 @@ func (r *Registry) loadVariable(id registry.ID) (*env.Variable, bool) {
 		}
 	}
 	return nil, false
-}
-
-func (r *Registry) sendResponse(path event.Path, kind event.Kind, data any) {
-	r.bus.Send(r.ctx, event.Event{
-		System: env.System,
-		Kind:   kind,
-		Path:   path,
-		Data:   data,
-	})
-}
-
-func (r *Registry) sendAccept(path event.Path) {
-	r.sendResponse(path, env.EnvAccept, nil)
-}
-
-func (r *Registry) sendReject(path event.Path, reason string) {
-	r.sendResponse(path, env.EnvReject, reason)
 }
 
 // Compile-time interface check
