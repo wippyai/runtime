@@ -33,10 +33,10 @@ import (
 // environment variable that has no value yet, the state of a first boot before
 // the key is generated.
 type lateKeyHarness struct {
+	ctx     context.Context
 	t       *testing.T
 	manager *tokenimpl.Manager
 	entry   registry.Entry
-	ctx     context.Context
 }
 
 func newLateKeyHarness(t *testing.T, tokenData map[string]any) *lateKeyHarness {
