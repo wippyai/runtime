@@ -205,8 +205,13 @@ entries:
 	if err == nil {
 		t.Fatal("expected normalization pipeline error")
 	}
-	if !strings.Contains(err.Error(), "failed to decode requirement") {
-		t.Fatalf("unexpected error: %v", err)
+	for _, want := range []string{
+		"failed to load entries from paths: failed to execute pipeline: stage 'link' failed",
+		"failed to decode requirement test:broken.requirement",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q lacks %q", err, want)
+		}
 	}
 }
 
