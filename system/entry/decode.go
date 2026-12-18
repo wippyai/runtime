@@ -84,7 +84,8 @@ func DecodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 // builds its resource when the values are needed. A variable that is declared
 // but holds no value yet (a bootloader may still generate it) resolves to an
 // empty value instead of failing, and the report lists every such field so the
-// caller can decline to build until the values exist.
+// caller can decline to build until the values exist. A pending value is left
+// at its zero value and the config is not validated while any value is pending.
 func DecodeEntryConfigReporting[T any](ctx context.Context, dtt payload.Transcoder, entry registry.Entry) (*T, *EnvReport, error) {
 	report := &EnvReport{}
 	cfg, err := decodeEntryConfig[T](ctx, dtt, entry, true, report)
@@ -164,6 +165,12 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 		if err := resolveEnvFields(ctx, cfg, envData, rep); err != nil {
 			return nil, err
 		}
+	}
+
+	// A config with values still pending cannot be validated yet; the caller
+	// validates by decoding again once the report is empty.
+	if rep != nil && len(rep.Empty) > 0 {
+		return cfg, nil
 	}
 
 	// Validate if the config implements Validate

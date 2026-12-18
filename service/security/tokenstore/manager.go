@@ -67,8 +67,9 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 		return NewTokenStoreAlreadyExistsError(entry.ID.String())
 	}
 
-	// The entry is validated here and kept as loaded; its environment values resolve when the store is built.
-	cfg, err := entryutil.DecodeEntryConfigRaw[tokenstoreapi.Config](ctx, m.dtt, entry)
+	// The entry is validated as it will be decoded and kept as loaded; values the environment has not
+	// supplied yet are not an error here, they resolve when the store is built.
+	cfg, _, err := entryutil.DecodeEntryConfigReporting[tokenstoreapi.Config](ctx, m.dtt, entry)
 	if err != nil {
 		return NewDecodeTokenStoreConfigError(err)
 	}
@@ -108,7 +109,7 @@ func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
 		return NewTokenStoreNotFoundError(entry.ID.String())
 	}
 
-	cfg, err := entryutil.DecodeEntryConfigRaw[tokenstoreapi.Config](ctx, m.dtt, entry)
+	cfg, _, err := entryutil.DecodeEntryConfigReporting[tokenstoreapi.Config](ctx, m.dtt, entry)
 	if err != nil {
 		return NewDecodeTokenStoreConfigError(err)
 	}

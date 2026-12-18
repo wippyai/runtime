@@ -139,9 +139,14 @@ func resolveString(ctx context.Context, path string, rep *EnvReport, s string) (
 // resolveWholeValue resolves a value that is exactly one placeholder, applying
 // the typed-default rules.
 func resolveWholeValue(ctx context.Context, path string, rep *EnvReport, seg placeholder.Segment) (any, bool, error) {
-	value, found, err := lookupEnv(ctx, path, rep, seg.Name)
+	value, found, err := lookupEnv(ctx, path, rep, seg.Name, seg.HasDefault)
 	if err != nil {
 		return nil, false, err
+	}
+
+	if rep != nil && found && value == "" && !seg.HasDefault {
+		// The value is pending: leaving it unset lets a typed field keep its zero value.
+		return nil, true, nil
 	}
 
 	if !seg.HasDefault {
@@ -173,7 +178,7 @@ func resolveInterpolation(ctx context.Context, path string, rep *EnvReport, s st
 			continue
 		}
 
-		value, found, err := lookupEnv(ctx, path, rep, seg.Name)
+		value, found, err := lookupEnv(ctx, path, rep, seg.Name, seg.HasDefault)
 		if err != nil {
 			return nil, false, err
 		}
@@ -199,10 +204,10 @@ func resolveInterpolation(ctx context.Context, path string, rep *EnvReport, s st
 // honors a variable's DefaultValue, so a placeholder resolves to the variable
 // default before falling back to its own inline default.
 //
-// With a report, a registered variable that has no value and no default
-// resolves to an empty value and its path is reported; without one the
+// With a report, a registered variable that has no value, and a placeholder
+// without an inline default, resolves to an empty value and its path is reported; without one the
 // placeholder fails like an unknown variable.
-func lookupEnv(ctx context.Context, path string, rep *EnvReport, name string) (string, bool, error) {
+func lookupEnv(ctx context.Context, path string, rep *EnvReport, name string, hasDefault bool) (string, bool, error) {
 	reg := env.GetRegistry(ctx)
 	if reg == nil {
 		return "", false, ErrEnvRegistryMissing
@@ -213,7 +218,7 @@ func lookupEnv(ctx context.Context, path string, rep *EnvReport, name string) (s
 		if !errors.Is(err, env.ErrVariableNotFound) {
 			return "", false, NewPlaceholderLookupError(path, name, err)
 		}
-		if rep == nil {
+		if rep == nil || hasDefault {
 			return "", false, nil
 		}
 		registered, regErr := isRegistered(ctx, reg, name)

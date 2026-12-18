@@ -5,6 +5,7 @@ package tokenstore_test
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +18,13 @@ import (
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/resource"
 	"github.com/wippyai/runtime/api/security"
+	tokenstoreapi "github.com/wippyai/runtime/api/service/security/tokenstore"
 	memapi "github.com/wippyai/runtime/api/service/store/memory"
 	envsvc "github.com/wippyai/runtime/service/env"
 	envos "github.com/wippyai/runtime/service/env/os"
 	tokenimpl "github.com/wippyai/runtime/service/security/tokenstore"
 	memorystore "github.com/wippyai/runtime/service/store/memory"
+	entryutil "github.com/wippyai/runtime/system/entry"
 	sysenv "github.com/wippyai/runtime/system/env"
 	"github.com/wippyai/runtime/system/eventbus"
 	"github.com/wippyai/runtime/system/registry/topology"
@@ -41,7 +44,18 @@ type lateKeyHarness struct {
 
 func newLateKeyHarness(t *testing.T, tokenData map[string]any) *lateKeyHarness {
 	t.Helper()
+	h, err := tryLateKeyHarness(t, tokenData)
+	require.NoError(t, err)
+	return h
+}
+
+// tryLateKeyHarness registers the entry and returns the error its Add reports.
+func tryLateKeyHarness(t *testing.T, tokenData map[string]any) (*lateKeyHarness, error) {
+	t.Helper()
 	t.Setenv("LATE_SIGNING_KEY", "")
+	if os.Getenv("LATE_VALUE") == "" {
+		t.Setenv("LATE_VALUE", "")
+	}
 	ctx := ctxapi.NewRootContext()
 	bus := eventbus.NewBus()
 	t.Cleanup(bus.Stop)
@@ -72,6 +86,7 @@ func newLateKeyHarness(t *testing.T, tokenData map[string]any) *lateKeyHarness {
 	entries := registry.State{
 		entry,
 		{ID: registry.NewID("settings", "signing"), Kind: "env.variable", Data: payload.New(map[string]any{"storage": "settings:os", "variable": "LATE_SIGNING_KEY"})},
+		{ID: registry.NewID("settings", "length"), Kind: "env.variable", Data: payload.New(map[string]any{"storage": "settings:os", "variable": "LATE_VALUE"})},
 		{ID: registry.NewID("settings", "os"), Kind: "env.storage.os", Data: payload.New(map[string]any{})},
 	}
 	resolver := topology.NewResolver()
@@ -79,6 +94,7 @@ func newLateKeyHarness(t *testing.T, tokenData map[string]any) *lateKeyHarness {
 	require.NoError(t, resolver.RegisterPattern(registry.DependencyPattern{Path: "data.*_env", AllowWildcard: true}))
 	sorted, err := topology.SortEntriesByDependency(entries, resolver)
 	require.NoError(t, err)
+	h := &lateKeyHarness{t: t, manager: manager, entry: entry, ctx: ctx}
 	for _, e := range sorted {
 		switch e.Kind {
 		case "env.storage.os":
@@ -86,10 +102,12 @@ func newLateKeyHarness(t *testing.T, tokenData map[string]any) *lateKeyHarness {
 		case "env.variable":
 			require.NoError(t, variables.Add(ctx, e))
 		case "security.token_store":
-			require.NoError(t, manager.Add(ctx, e))
+			if err := manager.Add(ctx, e); err != nil {
+				return h, err
+			}
 		}
 	}
-	return &lateKeyHarness{t: t, manager: manager, entry: entry, ctx: ctx}
+	return h, nil
 }
 
 func (h *lateKeyHarness) acquire() (*tokenimpl.TokenStore, error) {
@@ -170,6 +188,121 @@ func TestTokenStoreSignsWithPlaceholderKeyThatAppearsAfterRegistration(t *testin
 	actor, _, err := reloaded.Validate(h.ctx, token)
 	require.NoError(t, err)
 	require.Equal(t, "member", actor.ID)
+}
+
+func tokenLength(t *testing.T, h *lateKeyHarness) int {
+	t.Helper()
+	store, err := h.acquire()
+	require.NoError(t, err)
+	return len(h.issue(store))
+}
+
+func TestTokenStoreLengthFromPlaceholderLoadsAndBuilds(t *testing.T) {
+	t.Setenv("LATE_VALUE", "16")
+	want := tokenLength(t, newLateKeyHarness(t, map[string]any{"token_length": 16}))
+
+	h, err := tryLateKeyHarness(t, map[string]any{"token_length": "${env:LATE_VALUE|32}"})
+	require.NoError(t, err)
+	require.Equal(t, want, tokenLength(t, h))
+}
+
+func TestTokenStoreLengthPlaceholderDefaultApplies(t *testing.T) {
+	want := tokenLength(t, newLateKeyHarness(t, map[string]any{"token_length": 16}))
+
+	h, err := tryLateKeyHarness(t, map[string]any{"token_length": "${env:LATE_VALUE|16}"})
+	require.NoError(t, err)
+	require.Equal(t, want, tokenLength(t, h), "the inline default applies while the variable has no value")
+}
+
+func requireUnavailable(t *testing.T, err error, path string) {
+	t.Helper()
+	require.Error(t, err)
+	require.True(t, errors.Is(err, tokenimpl.ErrEnvValueUnavailable), "got %v", err)
+	var typed apierror.Error
+	require.True(t, errors.As(err, &typed))
+	require.Equal(t, apierror.True, typed.Retryable())
+	require.Equal(t, []string{path}, typed.Details().GetSlice("paths"))
+}
+
+func TestTokenStoreValuelessNumberLoadsAndWaits(t *testing.T) {
+	h, err := tryLateKeyHarness(t, map[string]any{"token_length": "${env:LATE_VALUE}"})
+	require.NoError(t, err, "a declared variable without a value does not fail the load")
+
+	_, err = h.acquire()
+	requireUnavailable(t, err, "token_length")
+}
+
+func TestTokenStoreValuelessReferenceLoadsAndWaits(t *testing.T) {
+	h, err := tryLateKeyHarness(t, map[string]any{"store": "${env:LATE_VALUE}"})
+	require.NoError(t, err, "a declared variable without a value does not fail the load")
+
+	_, err = h.acquire()
+	requireUnavailable(t, err, "store")
+
+	t.Setenv("LATE_VALUE", "app:tokens")
+	h.issue(mustAcquire(t, h))
+}
+
+func mustAcquire(t *testing.T, h *lateKeyHarness) *tokenimpl.TokenStore {
+	t.Helper()
+	store, err := h.acquire()
+	require.NoError(t, err)
+	return store
+}
+
+// Add accepts and rejects the same entries as the strict decode that validated them before the store was
+// built lazily, except an entry whose environment reference names a declared variable that has no value yet.
+func TestTokenStoreLoadAcceptanceMatchesStrictDecode(t *testing.T) {
+	cases := []struct {
+		name     string
+		data     map[string]any
+		intended bool
+	}{
+		{name: "valid literal", data: map[string]any{"token_key": "k"}},
+		{name: "unknown variable", data: map[string]any{"token_key": "${env:NO_SUCH_VARIABLE}"}},
+		{name: "unknown variable in interpolation", data: map[string]any{"token_key": "a-${env:NO_SUCH_VARIABLE}"}},
+		{name: "valueless variable", data: map[string]any{"token_key": "${env:LATE_VALUE}"}, intended: true},
+		{name: "valueless variable in interpolation", data: map[string]any{"token_key": "a-${env:LATE_VALUE}"}, intended: true},
+		{name: "valueless variable with default", data: map[string]any{"token_key": "${env:LATE_VALUE|fallback}"}},
+		{name: "valueless variable with typed default", data: map[string]any{"token_length": "${env:LATE_VALUE|16}"}},
+		{name: "valueless directive", data: map[string]any{"token_key_env": "LATE_VALUE"}},
+		{name: "unknown directive", data: map[string]any{"token_key_env": "NO_SUCH_VARIABLE"}},
+		{name: "wrong inline type", data: map[string]any{"token_length": "abc"}},
+		{name: "negative length", data: map[string]any{"token_length": -1}},
+		{name: "store of the wrong type", data: map[string]any{"store": 5}},
+		{name: "missing store", data: map[string]any{"store": ""}},
+		{name: "bad expiration", data: map[string]any{"default_expiration": "tomorrow"}},
+		{name: "valueless store reference", data: map[string]any{"store": "${env:LATE_VALUE}"}, intended: true},
+		{name: "valueless length", data: map[string]any{"token_length": "${env:LATE_VALUE}"}, intended: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, addErr := tryLateKeyHarness(t, tc.data)
+			_, strictErr := entryutil.DecodeEntryConfig[tokenstoreapi.Config](h.ctx, &jsonTranscoder{}, h.entry)
+			if tc.intended {
+				require.Error(t, strictErr)
+				require.NoError(t, addErr)
+				return
+			}
+			require.Equal(t, strictErr == nil, addErr == nil, "strict: %v, add: %v", strictErr, addErr)
+		})
+	}
+}
+
+func TestTokenStoreRejectsStructurallyWrongEntryAtAdd(t *testing.T) {
+	cases := map[string]map[string]any{
+		"wrong inline type":       {"token_length": "abc"},
+		"negative length":         {"token_length": -1},
+		"store of the wrong type": {"store": 5},
+		"missing store":           {"store": ""},
+		"bad expiration":          {"default_expiration": "tomorrow"},
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := tryLateKeyHarness(t, data)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestTokenStoreKeepsUnsignedModeForInlineEmptyKey(t *testing.T) {

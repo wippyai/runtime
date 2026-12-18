@@ -688,3 +688,48 @@ func TestDecodeReporting_MapDirectiveOnValuelessVariable(t *testing.T) {
 type mapEnvConfig struct {
 	Options map[string]string `json:"options"`
 }
+
+func TestDecodeReporting_ValuelessVariableWithInlineDefaultIsNotPending(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_PORT", value: ""}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{"port": "${env:SRV_PORT|8080}"})
+	require.NoError(t, err)
+	assert.Equal(t, 8080, cfg.Port)
+	assert.Empty(t, report.Empty)
+}
+
+func TestDecodeReporting_ValuelessVariableLeavesTypedFieldZero(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "SRV_PORT", value: ""}}}
+
+	cfg, report, err := decodeReporting(t, reg, map[string]any{"port": "${env:SRV_PORT}"})
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.Port)
+	assert.Equal(t, []string{"port"}, report.Empty)
+}
+
+type validatedConfig struct {
+	Name string `json:"name"`
+}
+
+func (c *validatedConfig) Validate() error {
+	if c.Name == "" {
+		return errors.New("name required")
+	}
+	return nil
+}
+
+func TestDecodeReporting_ValidatesOnlyWhenNothingIsPending(t *testing.T) {
+	reg := &fakeEnvRegistry{vars: []fakeVar{{name: "NAME", value: ""}}}
+	decode := func(data map[string]any) (*EnvReport, error) {
+		entry := registry.Entry{ID: registry.NewID("test", "v"), Kind: "test.v", Data: payload.New(data)}
+		_, report, err := DecodeEntryConfigReporting[validatedConfig](ctxWithEnv(reg), realTranscoder{}, entry)
+		return report, err
+	}
+
+	report, err := decode(map[string]any{"name": "${env:NAME}"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"name"}, report.Empty)
+
+	_, err = decode(map[string]any{"name": ""})
+	require.Error(t, err)
+}
