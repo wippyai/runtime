@@ -152,3 +152,71 @@ func TestTokenStoreKeepsUnsignedModeForInlineEmptyKey(t *testing.T) {
 	_, _, err = store.Validate(h.ctx, token)
 	require.NoError(t, err)
 }
+
+// keyEnvManager is a manager with a memory backing store and no environment of its own.
+func keyEnvManager(t *testing.T) (*tokenimpl.Manager, registry.Entry) {
+	t.Helper()
+	ctx := ctxapi.NewRootContext()
+	bus := eventbus.NewBus()
+	t.Cleanup(bus.Stop)
+	storeID := registry.NewID("app", "tokens")
+	mem := memorystore.NewStore(storeID, &memapi.Config{MaxSize: 100, CleanupInterval: time.Second}, zap.NewNop())
+	started, err := mem.Start(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, mem.Stop(ctx)) })
+	<-started
+	resources := newTestResourceRegistry()
+	resources.Register(storeID, mem)
+	manager := tokenimpl.NewManager(bus, &jsonTranscoder{}, resources, newTestSecurityRegistry(), zap.NewNop())
+	entry := registry.Entry{ID: registry.NewID("app", "auth"), Kind: "security.token_store", Data: payload.New(map[string]any{
+		"store": storeID.String(), "token_length": 32, "token_key": "", "token_key_env": "LATE_SIGNING_KEY",
+	})}
+	return manager, entry
+}
+
+// laterFailingEnv answers every lookup as unset until fail is switched on, then fails them with err.
+type laterFailingEnv struct {
+	envRegistryMock
+	err  error
+	fail bool
+}
+
+func (e *laterFailingEnv) Lookup(ctx context.Context, name string) (string, bool, error) {
+	if e.fail {
+		return "", false, e.err
+	}
+	return e.envRegistryMock.Lookup(ctx, name)
+}
+
+// A store that names a key variable cannot be built without an environment to read it from: building it unsigned
+// is the failure this change closes, so the missing wiring is an error, not a retry.
+func TestTokenStoreWithKeyVariableAndNoEnvironmentIsAWiringError(t *testing.T) {
+	manager, entry := keyEnvManager(t)
+	ctx := ctxapi.NewRootContext()
+	require.NoError(t, manager.Add(ctx, entry))
+
+	_, err := manager.Acquire(ctx, entry.ID, resource.ModeNormal)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, tokenimpl.ErrTokenKeyEnvNotWired), "got %v", err)
+	var typed apierror.Error
+	require.True(t, errors.As(err, &typed))
+	require.Equal(t, apierror.Internal, typed.Kind())
+	require.Equal(t, apierror.False, typed.Retryable())
+	require.False(t, errors.Is(err, tokenimpl.ErrTokenKeyUnavailable))
+}
+
+// Only a variable that is not set or empty is "not available yet"; a failing read is reported as the failure it is.
+func TestTokenStoreReportsAFailingKeyReadAsItself(t *testing.T) {
+	manager, entry := keyEnvManager(t)
+	failure := errors.New("env storage unreachable")
+	env := &laterFailingEnv{envRegistryMock: envRegistryMock{vars: map[string]string{"LATE_SIGNING_KEY": ""}}, err: failure}
+	ctx := envapi.WithRegistry(ctxapi.NewRootContext(), env)
+	require.NoError(t, manager.Add(ctx, entry))
+	env.fail = true
+
+	_, err := manager.Acquire(ctx, entry.ID, resource.ModeNormal)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, failure), "the storage error is kept: %v", err)
+	require.Contains(t, err.Error(), "LATE_SIGNING_KEY", "the variable is named")
+	require.False(t, errors.Is(err, tokenimpl.ErrTokenKeyUnavailable), "a failing read is not a missing key")
+}

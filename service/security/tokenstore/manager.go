@@ -4,6 +4,7 @@ package tokenstore
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	envapi "github.com/wippyai/runtime/api/env"
@@ -266,15 +267,18 @@ func (r *tokenStoreResource) Release() {
 // the store is built. A store whose key variable has no value is not built: it would sign nothing and
 // accept unsigned tokens that stop validating once the key exists.
 func signingConfig(ctx context.Context, cfg *tokenstoreapi.Config, envs envapi.Registry) (*tokenstoreapi.Config, error) {
-	if cfg.TokenKey != "" || cfg.TokenKeyEnv == "" || envs == nil {
+	if cfg.TokenKey != "" || cfg.TokenKeyEnv == "" {
 		return cfg, nil
+	}
+	if envs == nil {
+		return nil, NewTokenKeyEnvNotWiredError(cfg.TokenKeyEnv)
 	}
 	value, found, err := envs.Lookup(ctx, cfg.TokenKeyEnv)
 	if err != nil {
-		return nil, NewTokenKeyUnavailableError(cfg.TokenKeyEnv, err)
+		return nil, fmt.Errorf("read token signing key variable %s: %w", cfg.TokenKeyEnv, err)
 	}
 	if !found || value == "" {
-		return nil, NewTokenKeyUnavailableError(cfg.TokenKeyEnv, nil)
+		return nil, NewTokenKeyUnavailableError(cfg.TokenKeyEnv)
 	}
 	keyed := *cfg
 	keyed.TokenKey = value

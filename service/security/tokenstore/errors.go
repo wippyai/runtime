@@ -108,16 +108,19 @@ func NewGenerateRandomTokenError(cause error) apierror.Error {
 		WithCause(cause)
 }
 
-// ErrTokenKeyUnavailable matches the error returned while the signing key a store takes from an environment variable has no value yet.
-var ErrTokenKeyUnavailable = apierror.New(apierror.Unavailable, "token signing key is not available yet").WithRetryable(apierror.True)
+var (
+	// ErrTokenKeyUnavailable matches the error returned while the signing key a store takes from an environment variable has no value yet.
+	ErrTokenKeyUnavailable = apierror.New(apierror.Unavailable, "token signing key is not available yet").WithRetryable(apierror.True)
+	// ErrTokenKeyEnvNotWired matches the error returned when a store names a signing key variable but has no environment to read it from.
+	ErrTokenKeyEnvNotWired = apierror.New(apierror.Internal, "token store names a signing key variable but has no environment registry").WithRetryable(apierror.False)
+)
 
 // NewTokenKeyUnavailableError reports the environment variable that has to hold the signing key.
-func NewTokenKeyUnavailableError(variable string, cause error) apierror.Error {
-	e := apierror.New(apierror.Unavailable, "token signing key is not available yet").
-		WithRetryable(apierror.True).
-		WithDetails(attrs.NewBagFrom(map[string]any{"variable": variable}))
-	if cause != nil {
-		e = e.WithCause(cause)
-	}
-	return e
+func NewTokenKeyUnavailableError(variable string) apierror.Error {
+	return ErrTokenKeyUnavailable.WithDetails(attrs.NewBagFrom(map[string]any{"variable": variable}))
+}
+
+// NewTokenKeyEnvNotWiredError reports the environment variable a store could not read for lack of an environment.
+func NewTokenKeyEnvNotWiredError(variable string) apierror.Error {
+	return ErrTokenKeyEnvNotWired.WithDetails(attrs.NewBagFrom(map[string]any{"variable": variable}))
 }
