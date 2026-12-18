@@ -14,6 +14,7 @@ import (
 	"github.com/wippyai/runtime/api/attrs"
 	"github.com/wippyai/runtime/api/boot"
 	"github.com/wippyai/runtime/boot/deps/config"
+	"github.com/wippyai/runtime/boot/deps/graph"
 	"github.com/wippyai/runtime/boot/deps/lock"
 	"github.com/wippyai/runtime/cmd/internal/bootconfig"
 	"github.com/wippyai/wapp"
@@ -324,7 +325,7 @@ func TestRuntimeConfigFromPackMetadata_PreservesProfiles(t *testing.T) {
 	require.Equal(t, []any{"kickside.research.**"}, namespaces)
 }
 
-func TestLoadPackRuntimeDefaultsFromFiles_UsesOnlyMainPack(t *testing.T) {
+func TestLoadLockRootRuntimeDefaults_UsesOnlyRootPack(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	dependencyPack := filepath.Join(tmpDir, "dependency.wapp")
@@ -339,7 +340,7 @@ func TestLoadPackRuntimeDefaultsFromFiles_UsesOnlyMainPack(t *testing.T) {
 		"runtime.registry.history_type": "memory",
 	}))
 
-	cfg, err := loadPackRuntimeDefaultsFromFiles([]string{dependencyPack, mainPack}, zap.NewNop())
+	cfg, err := loadLockedRootRuntimeDefaults(t, dependencyPack, mainPack)
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	require.True(t, cfg.GetBool("security.strict_mode", false))
@@ -347,7 +348,7 @@ func TestLoadPackRuntimeDefaultsFromFiles_UsesOnlyMainPack(t *testing.T) {
 	require.Equal(t, "", cfg.GetString("logger.level", ""))
 }
 
-func TestLoadPackRuntimeDefaultsFromFiles_DependencyCannotContributeConfig(t *testing.T) {
+func TestLoadLockRootRuntimeDefaults_DependencyCannotContributeConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	depPack := filepath.Join(tmpDir, "dep.wapp")
@@ -363,7 +364,7 @@ func TestLoadPackRuntimeDefaultsFromFiles_DependencyCannotContributeConfig(t *te
 		"runtime.profiles.main.override.app:db:kind": "db.sql.postgres",
 	}))
 
-	cfg, err := loadPackRuntimeDefaultsFromFiles([]string{depPack, mainPack}, zap.NewNop())
+	cfg, err := loadLockedRootRuntimeDefaults(t, depPack, mainPack)
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	require.Equal(t, "", cfg.GetString("logger.level", ""))
@@ -420,10 +421,7 @@ override:
 	applicationPack := filepath.Join(packDir, "application.wapp")
 	require.NoError(t, writeTestPack(applicationPack, wapp.Metadata(metadata)))
 
-	packDefaults, err := loadPackRuntimeDefaultsFromFiles(
-		[]string{dependencyPack, applicationPack},
-		zap.NewNop(),
-	)
+	packDefaults, err := loadLockedRootRuntimeDefaults(t, dependencyPack, applicationPack)
 	require.NoError(t, err)
 
 	destinationDir := t.TempDir()
@@ -535,4 +533,29 @@ func writeTestPack(path string, metadata wapp.Metadata) error {
 	}
 
 	return file.Close()
+}
+
+// loadLockedRootRuntimeDefaults installs the dependency pack and the root pack
+// as the vendored artifacts of a lock and reads the deployment's defaults.
+func loadLockedRootRuntimeDefaults(t *testing.T, dependencyPack, rootPack string) (boot.Config, error) {
+	t.Helper()
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, defaultLockFile)
+	lockObj, err := lock.New(lockPath)
+	require.NoError(t, err)
+	lockObj.SetModule(lock.Module{Name: "acme/dep", Version: "0.1.0"})
+	lockObj.SetModule(lock.Module{Name: "acme/app", Version: "0.1.0", Root: true})
+	require.NoError(t, lockObj.Write())
+
+	vendorDir := lock.ResolveLockPath(dir, lockObj.GetVendorPath())
+	for name, source := range map[string]string{"acme/dep": dependencyPack, "acme/app": rootPack} {
+		parsed, err := graph.ParseName(name)
+		require.NoError(t, err)
+		content, err := os.ReadFile(source)
+		require.NoError(t, err)
+		destination := filepath.Join(vendorDir, lock.WappPath(parsed, "0.1.0"))
+		require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0o755))
+		require.NoError(t, os.WriteFile(destination, content, 0o600))
+	}
+	return loadLockRootRuntimeDefaults(lockPath, nil, zap.NewNop())
 }

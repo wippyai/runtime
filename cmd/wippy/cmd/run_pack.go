@@ -596,63 +596,6 @@ func runFromPackFile(cmd *cobra.Command, packFile string, args []string, useCase
 	return runPackEntriesWithShutdown(ctx, loader, runLogger, packEntries, args, useCase, mainModule, commandHost(cmd), runtimeShutdown)
 }
 
-// runFromPackFiles executes runtime from multiple already resolved .wapp files.
-func runFromPackFiles(cmd *cobra.Command, packFiles []string, args []string, useCase string) (result error) {
-	memLimit := initMemoryLimit()
-
-	banner.Print(silentLogs)
-
-	logger, err := createCommandLogger()
-	if err != nil {
-		return NewCreateLoggerError(err)
-	}
-	defer func() { _ = logger.Sync() }()
-
-	logger.Info("loading pack files", zap.Strings("files", packFiles), zap.String("memory_limit", formatBytes(memLimit)))
-
-	runtimeDefaults, err := loadPackRuntimeDefaultsFromFiles(packFiles, logger)
-	if err != nil {
-		return fmt.Errorf("failed to load runtime defaults from pack metadata: %w", err)
-	}
-	if runtimeDefaults != nil {
-		logger.Info("applied runtime defaults from pack metadata", zap.Int("setting_count", len(runtimeDefaults.Keys())))
-	}
-
-	ctx, loader, runLogger, embedReg, err := bootstrapPackRuntimeWithDefaults(cmd, logger, runtimeDefaults)
-	if err != nil {
-		return err
-	}
-	defer embedReg.Close()
-	runtimeShutdown := &runShutdown{}
-	defer func() {
-		runtimeShutdown.deferCleanup(ctx, &result, loader, runLogger, silentLogs)
-	}()
-
-	mainModule := ""
-	if len(packFiles) > 0 {
-		var err error
-		mainModule, _, err = moduleIdentityFromPackFile(packFiles[len(packFiles)-1])
-		if err != nil {
-			return fmt.Errorf("failed to load main module identity from pack metadata: %w", err)
-		}
-	}
-
-	packEntries, err := loadPackEntries(packFiles, mainModule, embedReg)
-	if err != nil {
-		runLogger.Error("failed to load entries from packs", zap.Error(err))
-		return NewLoadEntriesError("pack files", err)
-	}
-
-	runLogger.Info("loaded entries from packs", zap.Int("count", len(packEntries)))
-	sourcePaths, err := packSourcePaths(packFiles, mainModule)
-	if err != nil {
-		return err
-	}
-	entries.ConfigureSourceLoader(ctx, sourcePaths, runLogger)
-
-	return runPackEntriesWithShutdown(ctx, loader, runLogger, packEntries, args, useCase, mainModule, commandHost(cmd), runtimeShutdown)
-}
-
 func packSourcePaths(packFiles []string, rootModule string) ([]lock.ModuleLoadPath, error) {
 	paths := make([]lock.ModuleLoadPath, 0, len(packFiles))
 	for _, packFile := range packFiles {
