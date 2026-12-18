@@ -324,7 +324,7 @@ func (c *Connection) handleExitEvent(payloads []payload.Payload) bool {
 						zap.Error(exitEvent.Result.Error))
 				}
 
-				c.Close("target process exited")
+				c.closeWith(websocket.StatusServiceRestart, "target process exited")
 				return true
 			}
 		}
@@ -624,12 +624,18 @@ func (c *Connection) sendHeartbeat() {
 	}
 }
 
-// Close closes the WebSocket connection with the specified reason
+// Close closes the WebSocket connection with the specified reason as a normal closure.
 func (c *Connection) Close(reason string) {
+	c.closeWith(websocket.StatusNormalClosure, reason)
+}
+
+// closeWith closes the WebSocket connection with the given status and reason. A close the client did not ask
+// for and the target did not request carries a status other than a normal closure, so the client reconnects.
+func (c *Connection) closeWith(status websocket.StatusCode, reason string) {
 	c.closeOnce.Do(func() {
 		c.closeReason.Store(reason)
 
-		if err := c.conn.Close(websocket.StatusNormalClosure, reason); err != nil {
+		if err := c.conn.Close(status, reason); err != nil {
 			c.logger.Error("error closing WebSocket connection", zap.Error(err))
 		}
 		c.cancelCtx()
