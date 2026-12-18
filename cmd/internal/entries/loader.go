@@ -5,6 +5,7 @@ package entries
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/wippyai/runtime/boot/deps/lock"
 	"github.com/wippyai/runtime/boot/deps/packentries"
 	"github.com/wippyai/runtime/cmd/internal/hubclient"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	embedpkg "github.com/wippyai/runtime/service/fs/embed"
 	registrymigration "github.com/wippyai/runtime/system/registry/migration"
 	regtop "github.com/wippyai/runtime/system/registry/topology"
@@ -307,30 +309,22 @@ func ensureModulesInstalledFromLockWithClient(
 		if err := os.MkdirAll(filepath.Dir(fullWappPath), 0o755); err != nil {
 			return NewStoreModuleError(moduleRef, err)
 		}
-		staged, err := os.CreateTemp(filepath.Dir(fullWappPath), "."+filepath.Base(fullWappPath)+".verify-*")
+		err = atomicfile.Write(fullWappPath, 0o600, func(w io.Writer) error {
+			if err := hubClient.DownloadToWriter(ctx, downloadInfo.URL, w); err != nil {
+				return NewDownloadModuleError(moduleRef, err)
+			}
+			return nil
+		}, atomicfile.WithVerify(func(stagedPath string) error {
+			if err := verifyModuleArtifact(stagedPath, mod.Hash, downloadInfo.Digest, downloadInfo.Size); err != nil {
+				return NewModuleIntegrityError(moduleRef, err)
+			}
+			return nil
+		}))
+		if fileErr := (*atomicfile.Error)(nil); errors.As(err, &fileErr) {
+			return NewStoreModuleError(moduleRef, err)
+		}
 		if err != nil {
-			return NewStoreModuleError(moduleRef, err)
-		}
-		stagedPath := staged.Name()
-		if err := staged.Close(); err != nil {
-			_ = os.Remove(stagedPath)
-			return NewStoreModuleError(moduleRef, err)
-		}
-		if err := os.Remove(stagedPath); err != nil {
-			return NewStoreModuleError(moduleRef, err)
-		}
-		if err := hubClient.DownloadToFile(ctx, downloadInfo.URL, stagedPath); err != nil {
-			_ = os.Remove(stagedPath)
-			return NewDownloadModuleError(moduleRef, err)
-		}
-		if err := verifyModuleArtifact(stagedPath, mod.Hash, downloadInfo.Digest, downloadInfo.Size); err != nil {
-			_ = os.Remove(stagedPath)
-			return NewModuleIntegrityError(moduleRef, err)
-		}
-
-		if err := os.Rename(stagedPath, fullWappPath); err != nil {
-			_ = os.Remove(stagedPath)
-			return NewStoreModuleError(moduleRef, err)
+			return err
 		}
 		if shouldUnpack {
 			dirPath := filepath.Join(vendorPath, lock.ModulePath(name))

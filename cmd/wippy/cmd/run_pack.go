@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/wippyai/runtime/cmd/internal/banner"
 	"github.com/wippyai/runtime/cmd/internal/entries"
 	"github.com/wippyai/runtime/cmd/internal/style"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/runtime/internal/cachedir"
 	"github.com/wippyai/wapp"
 	"go.uber.org/zap"
@@ -433,39 +435,34 @@ func materializeHubRunPack(sourcePath, moduleName, version, digest string, size 
 	if err != nil {
 		return "", fmt.Errorf("open cached %s@%s: %w", moduleName, version, err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(destination), ".hub-run-pack-*")
-	if err != nil {
-		_ = source.Close()
-		return "", fmt.Errorf("stage %s@%s: %w", moduleName, version, err)
-	}
-	tmpPath := tmp.Name()
-	committed := false
+	sourceClosed := false
 	defer func() {
-		_ = source.Close()
-		_ = tmp.Close()
-		if !committed {
-			_ = os.Remove(tmpPath)
+		if !sourceClosed {
+			_ = source.Close()
 		}
 	}()
-	if _, err := io.Copy(tmp, source); err != nil {
-		return "", fmt.Errorf("copy %s@%s into deployment: %w", moduleName, version, err)
-	}
-	if err := source.Close(); err != nil {
-		return "", fmt.Errorf("close cached %s@%s: %w", moduleName, version, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return "", fmt.Errorf("sync staged %s@%s: %w", moduleName, version, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close staged %s@%s: %w", moduleName, version, err)
-	}
-	if err := hub.VerifyDownloadedArtifact(tmpPath, digest, size); err != nil {
-		return "", fmt.Errorf("verify staged %s@%s: %w", moduleName, version, err)
-	}
-	if err := os.Rename(tmpPath, destination); err != nil {
+
+	err = atomicfile.Write(destination, 0o600, func(w io.Writer) error {
+		if _, err := io.Copy(w, source); err != nil {
+			return fmt.Errorf("copy %s@%s into deployment: %w", moduleName, version, err)
+		}
+		sourceClosed = true
+		if err := source.Close(); err != nil {
+			return fmt.Errorf("close cached %s@%s: %w", moduleName, version, err)
+		}
+		return nil
+	}, atomicfile.WithVerify(func(stagedPath string) error {
+		if err := hub.VerifyDownloadedArtifact(stagedPath, digest, size); err != nil {
+			return fmt.Errorf("verify staged %s@%s: %w", moduleName, version, err)
+		}
+		return nil
+	}))
+	if fileErr := (*atomicfile.Error)(nil); errors.As(err, &fileErr) {
 		return "", fmt.Errorf("install %s@%s: %w", moduleName, version, err)
 	}
-	committed = true
+	if err != nil {
+		return "", err
+	}
 	return destination, nil
 }
 

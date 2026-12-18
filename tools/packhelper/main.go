@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/runtime/service/exec/native/helperimage"
 )
 
@@ -23,7 +23,12 @@ func pack(runtimePath, helperPath, expectedSHA256 string) error {
 	if err != nil {
 		return err
 	}
-	defer runtimeFile.Close()
+	runtimeClosed := false
+	defer func() {
+		if !runtimeClosed {
+			_ = runtimeFile.Close()
+		}
+	}()
 	runtimeInfo, err := runtimeFile.Stat()
 	if err != nil || !runtimeInfo.Mode().IsRegular() {
 		return errors.New("runtime must be a regular file")
@@ -54,34 +59,25 @@ func pack(runtimePath, helperPath, expectedSHA256 string) error {
 	if _, err := helper.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(runtimePath), ".wippy-packhelper-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temporary.Name())
-	defer temporary.Close()
-	if err := temporary.Chmod(runtimeInfo.Mode().Perm()); err != nil {
-		return err
-	}
-	if _, err := io.Copy(temporary, runtimeFile); err != nil {
-		return err
-	}
-	if copied, err := io.Copy(temporary, helper); err != nil || copied != helperInfo.Size() {
-		return fmt.Errorf("copy helper image: %d bytes: %w", copied, err)
-	}
-	var trailer [helperimage.TrailerSize]byte
-	copy(trailer[:], helperimage.Magic)
-	binary.LittleEndian.PutUint64(trailer[len(helperimage.Magic):], uint64(helperInfo.Size()))
-	if _, err := temporary.Write(trailer[:]); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	return os.Rename(temporary.Name(), runtimePath)
+	return atomicfile.Write(runtimePath, runtimeInfo.Mode().Perm(), func(w io.Writer) error {
+		if _, err := io.Copy(w, runtimeFile); err != nil {
+			return err
+		}
+		runtimeClosed = true
+		if err := runtimeFile.Close(); err != nil {
+			return err
+		}
+		if copied, err := io.Copy(w, helper); err != nil || copied != helperInfo.Size() {
+			return fmt.Errorf("copy helper image: %d bytes: %w", copied, err)
+		}
+		var trailer [helperimage.TrailerSize]byte
+		copy(trailer[:], helperimage.Magic)
+		binary.LittleEndian.PutUint64(trailer[len(helperimage.Magic):], uint64(helperInfo.Size()))
+		if _, err := w.Write(trailer[:]); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func supportedRuntimeHeader(header [4]byte) bool {

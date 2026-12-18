@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/wippyai/runtime/internal/atomicfile"
 )
 
 // The state directory layout the runner owns.
@@ -86,25 +88,8 @@ func writeRecord(path string, data []byte) error {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return NewApplicationStateError("create state record directory", directory, err)
 	}
-	pending, err := os.CreateTemp(directory, ".record-")
-	if err != nil {
-		return NewApplicationStateError("create state record", path, err)
-	}
-	pendingPath := pending.Name()
-	defer func() { _ = os.Remove(pendingPath) }()
-	if _, err := pending.Write(data); err != nil {
-		_ = pending.Close()
+	if err := atomicfile.WriteFile(path, data, 0o600); err != nil {
 		return NewApplicationStateError("write state record", path, err)
-	}
-	if err := pending.Sync(); err != nil {
-		_ = pending.Close()
-		return NewApplicationStateError("sync state record", path, err)
-	}
-	if err := pending.Close(); err != nil {
-		return NewApplicationStateError("close state record", path, err)
-	}
-	if err := os.Rename(pendingPath, path); err != nil {
-		return NewApplicationStateError("place state record", path, err)
 	}
 	return nil
 }

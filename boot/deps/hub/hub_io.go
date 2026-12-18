@@ -8,11 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/wippyai/runtime/internal/atomicfile"
 )
 
 // UploadInput is the input to PublishViaHub: the wapp on disk plus all
@@ -160,31 +163,15 @@ func (c *Client) DownloadViaHub(ctx context.Context, digest, destPath string) er
 			return &hubStatusError{statusCode: resp.StatusCode, body: string(b)}
 		}
 
-		// Write to a temp file first so the destination is only renamed
-		// into place once we've successfully copied + synced everything.
-		tmp, err := os.CreateTemp(filepath.Dir(destPath), filepath.Base(destPath)+".part-*")
-		if err != nil {
-			return NewArtifactIOError("create temp file", filepath.Dir(destPath), err)
+		// A mid-stream failure surfaces as the network error itself so the
+		// retry classifier can decide based on its shape.
+		err = atomicfile.Write(destPath, 0o600, func(w io.Writer) error {
+			_, copyErr := io.Copy(w, resp.Body)
+			return copyErr
+		})
+		if fileErr := (*atomicfile.Error)(nil); errors.As(err, &fileErr) {
+			return NewArtifactIOError("write downloaded artifact", destPath, err)
 		}
-		tmpPath := tmp.Name()
-		// Best-effort cleanup; ignored if the rename below succeeds first.
-		defer func() {
-			_ = os.Remove(tmpPath)
-		}()
-
-		if _, err := io.Copy(tmp, resp.Body); err != nil {
-			tmp.Close()
-			// Mid-stream failure: surface as a network error so the
-			// retry classifier can decide based on its shape.
-			return err
-		}
-		if err := tmp.Sync(); err != nil {
-			tmp.Close()
-			return NewArtifactIOError("sync temp file", tmpPath, err)
-		}
-		if err := tmp.Close(); err != nil {
-			return NewArtifactIOError("close temp file", tmpPath, err)
-		}
-		return os.Rename(tmpPath, destPath)
+		return err
 	})
 }
