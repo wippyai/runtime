@@ -5,8 +5,10 @@ local assert = require("assert2")
 local function main()
 	local websocket = require("websocket")
 
-	-- Connect to echo websocket server
-	local client, err = websocket.connect("wss://echo.websocket.org")
+	-- Connect to the local echo server behind wsrelay
+	local client, err = websocket.connect("ws://localhost:18085/ws/echo", {
+		dial_timeout = 3
+	})
 	assert.is_nil(err, "connect should not error")
 	assert.not_nil(client, "client should not be nil")
 
