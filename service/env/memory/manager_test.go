@@ -143,6 +143,42 @@ func TestManager_Update(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestManager_UpdatePreservesValues(t *testing.T) {
+	ctx := context.Background()
+	bus := &mockBus{}
+	dtt := &mockTranscoder{}
+	log := zap.NewNop()
+
+	mgr := NewManager(bus, dtt, log)
+
+	entry := registry.Entry{
+		ID:   registry.ID{NS: "app", Name: "memory1"},
+		Kind: envsvc.StorageMemory,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+
+	storage, ok := mgr.GetStorage(entry.ID)
+	require.True(t, ok)
+	require.NoError(t, storage.Set(ctx, "TOKEN_KEY", "secret-value"))
+
+	updated := registry.Entry{
+		ID:   entry.ID,
+		Kind: envsvc.StorageMemory,
+		Meta: attrs.NewBagFrom(map[string]any{"updated": true}),
+		Data: payload.New(nil),
+	}
+	require.NoError(t, mgr.Update(ctx, updated))
+
+	after, ok := mgr.GetStorage(entry.ID)
+	require.True(t, ok)
+	val, err := after.Get(ctx, "TOKEN_KEY")
+	require.NoError(t, err)
+	assert.Equal(t, "secret-value", val)
+}
+
 func TestManager_Delete(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		bus := &mockBus{}
