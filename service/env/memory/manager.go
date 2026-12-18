@@ -44,6 +44,15 @@ func NewManager(
 
 // Add registers a new memory storage from registry entry.
 func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
+	return m.upsert(ctx, entry, false)
+}
+
+// Update updates an existing memory storage while preserving its stored values.
+func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
+	return m.upsert(ctx, entry, true)
+}
+
+func (m *Manager) upsert(ctx context.Context, entry registry.Entry, preserveExisting bool) error {
 	if entry.Kind != envsvc.StorageMemory {
 		return sysenv.NewUnsupportedKindError(entry.Kind)
 	}
@@ -57,10 +66,15 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 		return sysenv.NewInvalidConfigError(err)
 	}
 
-	storage := NewStorage(nil)
-
 	m.mu.Lock()
-	m.storages[entry.ID] = storage
+	var storage *Storage
+	if preserveExisting {
+		storage = m.storages[entry.ID]
+	}
+	if storage == nil {
+		storage = NewStorage(nil)
+		m.storages[entry.ID] = storage
+	}
 	m.mu.Unlock()
 
 	// Register directly in the central registry for synchronous access
@@ -79,11 +93,6 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 		zap.String("id", entry.ID.String()))
 
 	return nil
-}
-
-// Update updates an existing memory storage (recreates it).
-func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
-	return m.Add(ctx, entry)
 }
 
 // Delete removes a memory storage.
