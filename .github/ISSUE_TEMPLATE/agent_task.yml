@@ -8,7 +8,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Write the task so that someone new to the repository, working with Claude Code, Codex or a similar agent, can finish it from this issue and [AGENTS.md](https://github.com/wippyai/runtime/blob/main/AGENTS.md) alone.
+        Write the task so that a newcomer with a coding agent can finish it from this issue and [AGENTS.md](https://github.com/wippyai/runtime/blob/main/AGENTS.md) alone.
         Maintainers add the `agent-ready` label once the task is checked.
   - type: textarea
     id: context

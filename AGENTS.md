@@ -2,12 +2,8 @@
 
 # Agent instructions
 
-Instructions for AI coding agents (Claude Code, Codex and others) working in
-this repository. People should start with [CONTRIBUTING.md](CONTRIBUTING.md).
-
-This is the Wippy runtime: a Go host that runs typed, linted Lua processes and
-WebAssembly under an actor model, with a versioned registry, supervision,
-storage, networking and clustering. The `wippy` CLI is built from `cmd/wippy`.
+For coding agents working in this repository. People start with
+[CONTRIBUTING.md](CONTRIBUTING.md). The `wippy` CLI is built from `cmd/wippy`.
 
 ## Toolchain
 
@@ -40,12 +36,10 @@ go test -tags "fts5 sqlite_vec sqlite_preupdate_hook" -race -short ./runtime/lua
 CI sets `SKIP_TEMPORAL_TESTS=1`, `SKIP_CLOUDSTORAGE_TESTS=1` and
 `SKIP_DOCKER_TESTS=1`. Set them too unless those services are available.
 
-`make test` runs in CI on Linux and Windows and stops at the first failing
-package. On macOS, the workspace-lock tests in `cmd/wippy/cmd` and
-`TestNativeDarwinConfinementWallUsesSingleProcessDomain` in
-`service/exec/native` (under load) can fail. CI does not run `./cmd/...` on
-macOS. If a failure there is unrelated to your change, say so in the PR and let
-CI decide. The native exec suite has its own CI job on macOS:
+CI runs `make test` on Linux and Windows. On macOS, the workspace-lock tests in
+`cmd/wippy/cmd` and `TestNativeDarwinConfinementWallUsesSingleProcessDomain`
+in `service/exec/native` can fail under load; CI does not run `./cmd/...` on
+macOS. The native exec suite has its own macOS job:
 
 ```sh
 go test -race -count=1 ./api/service/exec/... ./service/exec/native/...
@@ -101,8 +95,8 @@ Other targets, used for specific areas: `make test-integration`,
   `fix`, `perf`, `revert`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`.
 - PRs are usually squash-merged, so the PR title becomes the commit message.
   Give it the same format.
-- Keep one logical change per PR. Put the commands you ran and their results in
-  the PR description, including checks you could not run and why.
+- Keep one logical change per PR. List the commands you ran and their results
+  in the PR description, and any check you could not run.
 - Stage files by name. Do not commit `dist/`, `.wippy/` or local configuration.
   `.gitignore` ignores dotfiles (`.*`), so a new file under `.github/` needs
   `git add -f`.
@@ -114,6 +108,6 @@ Contributions are accepted under the same license and the
 [Developer Certificate of Origin 1.1](https://github.com/wippyai/.github/blob/main/DCO.md). There is no CLA.
 
 - Every commit needs a `Signed-off-by` trailer (`git commit -s`) from the
-  person who certifies the DCO. The DCO check fails the pull request otherwise.
-- An agent must not add a `Signed-off-by` for a person. Leave the sign-off to
-  the person who reviewed the change and is submitting it.
+  person who certifies the DCO; the DCO check fails the pull request otherwise.
+- An agent does not sign off for a person. The person who reviews and submits
+  the change signs off.
