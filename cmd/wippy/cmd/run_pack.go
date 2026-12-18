@@ -386,10 +386,6 @@ func downloadHubModule(ctx context.Context, ref string, registryURL string) erro
 		}
 
 		isRoot := m.Org == org && m.Name == module
-		if err := updateLockFile(moduleName, m.Version, m.Digest, isRoot); err != nil {
-			return err
-		}
-
 		// A Hub reference is a deployment bootstrap, not a disposable cache run.
 		// Materialize every verified pack under the lock's vendor directory so a
 		// subsequent bare `wippy run` is fully local and uses the exact lock graph.
@@ -401,6 +397,12 @@ func downloadHubModule(ctx context.Context, ref string, registryURL string) erro
 
 	if !rootResolved {
 		return fmt.Errorf("main module %s/%s not found in resolved modules", org, module)
+	}
+	// The lock selects a deployment, so it is written once, after every
+	// resolved pack is vendored. An interrupted bootstrap leaves no lock and
+	// the next start bootstraps again.
+	if err := writeResolvedLock(resolved.Modules, org, module); err != nil {
+		return err
 	}
 
 	fmt.Println()
@@ -495,23 +497,21 @@ func ensureHubPackCached(ctx context.Context, client hubPackDownloader, m hub.Re
 	return nil
 }
 
-// updateLockFile persists resolved module version/hash into wippy.lock.
-func updateLockFile(moduleName, version, digest string, root bool) error {
+// writeResolvedLock persists the resolved module versions and hashes into
+// wippy.lock in a single write and selects the requested module as the root.
+func writeResolvedLock(modules []hub.ResolvedModule, org, module string) error {
 	lockObj, err := lock.New(defaultLockFile)
 	if err != nil {
 		return fmt.Errorf("lock file %s: %w", defaultLockFile, err)
 	}
-
-	mod := lock.Module{
-		Name:    moduleName,
-		Version: version,
-		Hash:    digest,
+	for _, m := range modules {
+		lockObj.SetModule(lock.Module{
+			Name:    fmt.Sprintf("%s/%s", m.Org, m.Name),
+			Version: m.Version,
+			Hash:    m.Digest,
+		})
 	}
-
-	lockObj.SetModule(mod)
-	if root {
-		lockObj.SetRootModule(moduleName)
-	}
+	lockObj.SetRootModule(org + "/" + module)
 	if err := lockObj.Write(); err != nil {
 		return fmt.Errorf("lock file %s: %w", lockObj.Path(), err)
 	}
