@@ -12,6 +12,7 @@ import (
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/internal/wildcard"
 	"github.com/wippyai/runtime/system/eventbus"
+	regevents "github.com/wippyai/runtime/system/registry/events"
 )
 
 // HandlerRegistry collects event handlers during plugin initialization.
@@ -119,19 +120,6 @@ func handleTransaction(ctx context.Context, kind event.Kind, listener registry.E
 	}
 }
 
-// dispatchEntry calls the appropriate listener method based on event kind.
-func dispatchEntry(ctx context.Context, kind event.Kind, entry registry.Entry, listener registry.EntryListener) error {
-	switch kind {
-	case registry.EntryCreate:
-		return listener.Add(ctx, entry)
-	case registry.EntryUpdate:
-		return listener.Update(ctx, entry)
-	case registry.EntryDelete:
-		return listener.Delete(ctx, entry)
-	}
-	return nil
-}
-
 // wrapListener wraps a registry.EntryListener into an eventbus.EventHandler.
 // Sends Accept/Reject events for primary handlers.
 func wrapListener(kinds registry.Kind, listener registry.EntryListener) eventbus.EventHandler {
@@ -157,7 +145,7 @@ func wrapListener(kinds registry.Kind, listener registry.EntryListener) eventbus
 			}
 
 			bus := event.GetBus(ctx)
-			if err := dispatchEntry(ctx, evt.Kind, entry, listener); err != nil {
+			if err := regevents.DispatchEntry(ctx, evt.Kind, entry, listener); err != nil {
 				bus.Send(ctx, event.Event{
 					System: registry.System,
 					Kind:   registry.EntryReject,
@@ -202,7 +190,7 @@ func wrapObserver(kinds registry.Kind, listener registry.EntryListener) eventbus
 				return nil
 			}
 
-			_ = dispatchEntry(ctx, evt.Kind, entry, listener)
+			_ = regevents.DispatchEntry(ctx, evt.Kind, entry, listener)
 			return nil
 		},
 	)

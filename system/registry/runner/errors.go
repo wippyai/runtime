@@ -143,3 +143,26 @@ func NewUnresolvedDependenciesError(unresolved []registry.ID, cause error) apier
 	}
 	return e
 }
+
+// NewSettleCycleError reports that in-transaction stale-entry settling exceeded
+// the round bound and appears to be cycling or diverging.
+func NewSettleCycleError(entries []registry.ID, variables []string, rounds int) apierror.Error {
+	entryIDs := make([]string, len(entries))
+	for i, id := range entries {
+		entryIDs[i] = id.String()
+	}
+	msg := "stale entry settle did not converge after " + strconv.Itoa(rounds) + " rounds"
+	if len(entryIDs) > 0 {
+		msg += "; entries: " + strings.Join(entryIDs, ", ")
+	}
+	if len(variables) > 0 {
+		msg += "; variables: " + strings.Join(variables, ", ")
+	}
+	return apierror.New(apierror.Invalid, msg).
+		WithRetryable(apierror.False).
+		WithDetails(attrs.NewBagFrom(map[string]any{
+			"entries":   entryIDs,
+			"variables": variables,
+			"rounds":    rounds,
+		}))
+}

@@ -30,6 +30,7 @@ type Reg struct {
 	builder           registry.StateBuilder
 	resolver          registry.DependencyResolver
 	history           registry.History
+	staleSource       registry.StaleEntrySource
 	overlays          map[string]registry.State
 	currentResolution *registry.DependencyResolution
 	stateIndex        map[registry.ID]int
@@ -47,7 +48,10 @@ type Reg struct {
 	overlayFloor      uint64
 	versionNum        atomic.Uint64
 	mu                sync.RWMutex
+	staleSourceMu     sync.RWMutex
 	applyMu           sync.Mutex
+	settleGateMu      sync.Mutex
+	settleRequested   bool
 	stateLoaded       bool
 }
 
@@ -85,6 +89,9 @@ func NewRegistry(
 		if opt != nil {
 			opt(reg)
 		}
+	}
+	if reg.staleSource != nil {
+		reg.forwardStaleSourceToRunner(reg.staleSource)
 	}
 
 	return reg
@@ -193,8 +200,8 @@ func (r *Reg) StateRevision() uint64 {
 // --- StateWriter Interface Implementation ---
 
 func (r *Reg) Apply(ctx context.Context, changes registry.ChangeSet) (registry.Version, error) {
-	r.applyMu.Lock()
-	defer r.applyMu.Unlock()
+	r.lockApply()
+	defer r.unlockApply(ctx)
 	return r.applyLocked(ctx, changes, nil)
 }
 
@@ -239,8 +246,8 @@ func (r *Reg) patchDepIndex(ops registry.ChangeSet) {
 }
 
 func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
-	r.applyMu.Lock()
-	defer r.applyMu.Unlock()
+	r.lockApply()
+	defer r.unlockApply(ctx)
 
 	var (
 		snapshot    registry.State
@@ -594,8 +601,8 @@ func (r *Reg) collectBackwardChangesets(path []registry.Version, targetVersion r
 // For v0 (empty history): applies baseline directly
 // For v1+: replays changesets v1..targetVersion on top of baseline, then applies final state once
 func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVersion registry.Version) error {
-	r.applyMu.Lock()
-	defer r.applyMu.Unlock()
+	r.lockApply()
+	defer r.unlockApply(ctx)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -968,8 +975,8 @@ func (r *Reg) History() registry.History {
 // RegisterDependencyPattern adds a pattern for dependency extraction.
 // Implements registry.Registry interface.
 func (r *Reg) RegisterDependencyPattern(pattern registry.DependencyPattern) error {
-	r.applyMu.Lock()
-	defer r.applyMu.Unlock()
+	r.lockApply()
+	defer r.unlockApply(context.Background())
 	if r.resolver == nil {
 		return ErrDependencyResolverNotInit
 	}

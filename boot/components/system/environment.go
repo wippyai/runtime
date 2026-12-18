@@ -49,7 +49,16 @@ func Environment() boot.Component {
 				}
 			}
 
-			envRegistry = env.NewRegistry(bus, logger.Named("env"))
+			var opts []env.Option
+			settler, hasSettler := reg.(regapi.EntrySettler)
+			if hasSettler {
+				opts = append(opts, env.WithEntrySettler(settler))
+			}
+
+			envRegistry = env.NewRegistry(bus, logger.Named("env"), opts...)
+			if hasSettler {
+				settler.SetStaleEntrySource(envRegistry)
+			}
 			return envapi.WithRegistry(ctx, envRegistry), nil
 		},
 		Start: func(ctx context.Context) error {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 
 	ctxapi "github.com/wippyai/runtime/api/context"
@@ -20,39 +21,78 @@ import (
 type Registry struct {
 	ctx             context.Context
 	bus             event.Bus
+	settler         registry.EntrySettler
 	log             *zap.Logger
 	subscriber      *eventbus.Subscriber
+	records         map[env.Consumer]consumerRecord
+	definitionDirty map[registry.ID]dirtyVar
+	valueDirty      map[registry.ID]dirtyVar
 	storages        sync.Map
 	variablesByID   sync.Map
 	variablesByName sync.Map
 	variablesMu     sync.RWMutex // Keeps variable definitions and shortcuts consistent during lookups and mutations.
+	dirtyAllSeq     uint64
+	mutationSeq     uint64
+	subMu           sync.Mutex
+	consumersMu     sync.Mutex
 }
 
 const envEventPattern = "(storage|variable).*"
 
-func NewRegistry(bus event.Bus, log *zap.Logger) *Registry {
-	if log == nil {
-		log = zap.NewNop()
-	}
-	return &Registry{
-		log: log,
-		bus: bus,
+// Option configures Registry behavior at construction time.
+type Option func(*Registry)
+
+// WithEntrySettler sets the registry settler used by standalone Set calls to
+// re-apply stale entries synchronously when no transition is running.
+func WithEntrySettler(settler registry.EntrySettler) Option {
+	return func(r *Registry) {
+		r.settler = settler
 	}
 }
 
+func NewRegistry(bus event.Bus, log *zap.Logger, opts ...Option) *Registry {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	r := &Registry{
+		log:             log,
+		bus:             bus,
+		records:         make(map[env.Consumer]consumerRecord),
+		definitionDirty: make(map[registry.ID]dirtyVar),
+		valueDirty:      make(map[registry.ID]dirtyVar),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(r)
+		}
+	}
+	return r
+}
+
 func (r *Registry) Start(ctx context.Context) error {
+	r.subMu.Lock()
 	r.ctx = ctx
+	r.subMu.Unlock()
+
 	subscriber, err := eventbus.NewSubscriber(ctx, r.bus, env.System, envEventPattern, r.handleEvent)
 	if err != nil {
 		return NewSubscriberError(err)
 	}
+
+	r.subMu.Lock()
 	r.subscriber = subscriber
+	r.subMu.Unlock()
 	return nil
 }
 
 func (r *Registry) Stop() error {
-	if r.subscriber != nil {
-		r.subscriber.Close()
+	r.subMu.Lock()
+	sub := r.subscriber
+	r.subscriber = nil
+	r.subMu.Unlock()
+
+	if sub != nil {
+		sub.Close()
 	}
 	return nil
 }
@@ -127,6 +167,27 @@ func (r *Registry) handleEvent(e event.Event) {
 	}
 }
 
+func (r *Registry) storeStorage(id registry.ID, storage env.Storage) {
+	prev, existed := r.storages.Swap(id, storage)
+	if existed {
+		if prevStorage, ok := prev.(env.Storage); ok && sameStorageInstance(prevStorage, storage) {
+			return
+		}
+	}
+	r.markAllDirty()
+}
+
+func sameStorageInstance(a, b env.Storage) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
 func (r *Registry) registerStorage(e event.Event) {
 	storage, ok := e.Data.(env.Storage)
 	if !ok || storage == nil {
@@ -136,7 +197,7 @@ func (r *Registry) registerStorage(e event.Event) {
 	}
 
 	storageID := registry.ParseID(e.Path)
-	r.storages.Store(storageID, storage)
+	r.storeStorage(storageID, storage)
 	r.sendAccept(e.Path)
 
 	r.log.Debug("storage registered", zap.String("id", storageID.String()))
@@ -144,15 +205,25 @@ func (r *Registry) registerStorage(e event.Event) {
 
 // RegisterStorage registers a storage backend directly (synchronous).
 func (r *Registry) RegisterStorage(id registry.ID, storage env.Storage) {
-	r.storages.Store(id, storage)
+	r.storeStorage(id, storage)
 	r.log.Debug("storage registered directly", zap.String("id", id.String()))
 }
 
 func (r *Registry) deleteStorage(e event.Event) {
 	storageID := registry.ParseID(e.Path)
-	r.storages.Delete(storageID)
+	if _, existed := r.storages.LoadAndDelete(storageID); existed {
+		r.markAllDirty()
+	}
 	r.sendAccept(e.Path)
 	r.log.Debug("storage deleted", zap.String("id", storageID.String()))
+}
+
+func sameVariableEffect(a, b env.Variable) bool {
+	return a.ID.Equal(b.ID) &&
+		a.StorageID.Equal(b.StorageID) &&
+		a.Name == b.Name &&
+		a.DefaultValue == b.DefaultValue &&
+		a.ReadOnly == b.ReadOnly
 }
 
 // storeVariable validates the variable and stores it by ID, maintaining the
@@ -173,32 +244,51 @@ func (r *Registry) storeVariable(variable env.Variable, path event.Path) error {
 	envName := r.getEnvName(&variable)
 
 	r.variablesMu.Lock()
-	defer r.variablesMu.Unlock()
 
 	// A bus replay or an update with the same name repeats the existing claim.
 	newClaim := true
+	sameDefinition := false
+	oldBaseName := ""
 	if oldVariable, ok := r.loadVariable(variable.ID); ok {
-		oldBaseName := r.getEnvName(oldVariable)
+		sameDefinition = sameVariableEffect(*oldVariable, variable)
+		oldBaseName = r.getEnvName(oldVariable)
 		newClaim = oldBaseName != envName
 		if newClaim {
 			r.deleteNameShortcut(oldBaseName, variable.ID)
 		}
 	}
+	ownerBefore, ownedBefore := r.loadNameShortcut(envName)
 
 	r.variablesByID.Store(variable.ID, variable)
 	r.storeNameShortcut(envName, variable.ID, path, newClaim)
+	ownerAfter, ownedAfter := r.loadNameShortcut(envName)
+	r.variablesMu.Unlock()
+
+	// A repeated registration changes what a name resolves to only when it
+	// takes a name shortcut that was free.
+	sameShortcut := ownedBefore == ownedAfter && ownerBefore.Equal(ownerAfter)
+	if sameDefinition && sameShortcut {
+		return nil
+	}
+	r.markDefinitionDirty(variable.ID, envName, oldBaseName)
 	return nil
 }
 
 // unregisterVariable removes a variable by ID and releases its name shortcut.
 func (r *Registry) unregisterVariable(id registry.ID) {
 	r.variablesMu.Lock()
-	defer r.variablesMu.Unlock()
-
-	if variable, ok := r.loadVariable(id); ok {
-		r.deleteNameShortcut(r.getEnvName(variable), id)
+	variable, existed := r.loadVariable(id)
+	var envName string
+	if existed {
+		envName = r.getEnvName(variable)
+		r.deleteNameShortcut(envName, id)
+		r.variablesByID.Delete(id)
 	}
-	r.variablesByID.Delete(id)
+	r.variablesMu.Unlock()
+
+	if existed {
+		r.markDefinitionDirty(id, envName)
+	}
 }
 
 func (r *Registry) applyVariableEvent(e event.Event) {
@@ -315,7 +405,33 @@ func (r *Registry) Set(ctx context.Context, name string, value string) error {
 	if err != nil {
 		return err
 	}
-	return r.setValue(ctx, variable, value)
+	if err := r.setValue(ctx, variable, value); err != nil {
+		return err
+	}
+	r.markValueDirty(variable.ID, r.getEnvName(variable))
+
+	if r.settler != nil {
+		if failedEntries, err := r.settler.SettleIfIdle(r.settleContext(ctx)); err != nil {
+			return NewEntryRefreshError(name, failedEntries, err)
+		}
+	}
+	return nil
+}
+
+func (r *Registry) settleContext(ctx context.Context) context.Context {
+	if ctx != nil && event.GetAwaitService(ctx) != nil {
+		return ctx
+	}
+	r.subMu.Lock()
+	baseCtx := r.ctx
+	r.subMu.Unlock()
+	if baseCtx != nil && event.GetAwaitService(baseCtx) != nil {
+		return baseCtx
+	}
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 func (r *Registry) getValue(ctx context.Context, variable *env.Variable) (string, error) {
@@ -402,7 +518,10 @@ func (r *Registry) loadVariable(id registry.ID) (*env.Variable, bool) {
 }
 
 func (r *Registry) sendResponse(path event.Path, kind event.Kind, data any) {
-	r.bus.Send(r.ctx, event.Event{
+	r.subMu.Lock()
+	ctx := r.ctx
+	r.subMu.Unlock()
+	r.bus.Send(ctx, event.Event{
 		System: env.System,
 		Kind:   kind,
 		Path:   path,

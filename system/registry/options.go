@@ -19,3 +19,11 @@ func WithKindDirective(kind registry.Kind, exp registry.Directive) Option {
 		r.directivesByKind[kind] = append(r.directivesByKind[kind], exp)
 	}
 }
+
+// WithStaleEntrySource configures the stale entry source consulted at
+// transaction boundaries and forwarded to the runner when it supports it.
+func WithStaleEntrySource(source registry.StaleEntrySource) Option {
+	return func(r *Reg) {
+		r.staleSource = source
+	}
+}

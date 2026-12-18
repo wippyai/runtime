@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +32,12 @@ type privateStateBuilder interface {
 	ApplyOperationToPrivateState(registry.StateMap, registry.Operation) error
 }
 
+// changeSetSorter orders a changeset in dependency order when supported by the
+// runner's builder.
+type changeSetSorter interface {
+	SortChangeSet(fromState registry.State, cs registry.ChangeSet) (registry.ChangeSet, error)
+}
+
 // BusRunner executes registry operations sequentially through an event bus, handling
 // state transitions, rollbacks, and error handling. It maintains operation order
 // and provides transactional semantics through the event bus.
@@ -38,9 +45,11 @@ type BusRunner struct {
 	bus                     event.Bus
 	builder                 runnerBuilder
 	dispatch                registry.DispatchPolicy
+	staleSource             registry.StaleEntrySource
 	transactionParticipants func() []string
 	kindHandled             func(registry.Kind) bool
 	log                     *zap.Logger
+	staleSourceMu           sync.RWMutex
 	txSeq                   atomic.Uint64
 	// waitTimeout caps how long a subscribed listener may hold an operation.
 	// Zero leaves the wait bounded by the operation context alone, which is
@@ -93,6 +102,30 @@ func WithTransactionParticipants(fn func() []string) Option {
 	return func(br *BusRunner) {
 		br.transactionParticipants = fn
 	}
+}
+
+// WithStaleEntrySource configures the source consulted before TxCommit to
+// re-apply resident entries whose externally resolved inputs changed during
+// the transition.
+func WithStaleEntrySource(source registry.StaleEntrySource) Option {
+	return func(br *BusRunner) {
+		br.staleSource = source
+	}
+}
+
+// SetStaleEntrySource installs or replaces the stale entry source used before
+// TxCommit.
+func (br *BusRunner) SetStaleEntrySource(source registry.StaleEntrySource) {
+	br.staleSourceMu.Lock()
+	br.staleSource = source
+	br.staleSourceMu.Unlock()
+}
+
+func (br *BusRunner) getStaleEntrySource() registry.StaleEntrySource {
+	br.staleSourceMu.RLock()
+	source := br.staleSource
+	br.staleSourceMu.RUnlock()
+	return source
 }
 
 // NewBusRunner creates a new BusRunner. This is a sequential bus, order of operations matter.
@@ -149,6 +182,67 @@ func (br *BusRunner) Transition(
 		return stateMapToSlice(currentState), err
 	}
 
+	nextState, err := br.applyChangeSet(ctx, currentState, cs)
+	if err != nil {
+		if ctx.Err() != nil {
+			rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, nextState, nil, abort, err)
+			return stateMapToSlice(rolled), err
+		}
+		br.log.Error("operation failed, initiating rollback", zap.Error(err))
+		runAbort(ctx, abort)
+		rolled := br.rollback(ctx, originalState, nextState)
+		if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, err); discardErr != nil {
+			br.log.Error("failed to discard transaction", zap.Error(discardErr))
+		}
+		return stateMapToSlice(rolled), err
+	}
+	currentState = nextState
+
+	var refreshed []registry.ID
+	if source := br.getStaleEntrySource(); source != nil {
+		var settleErr error
+		currentState, refreshed, settleErr = br.settleStaleEntries(ctx, currentState, source)
+		if settleErr != nil {
+			if ctx.Err() != nil {
+				rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, refreshed, abort, settleErr)
+				return stateMapToSlice(rolled), settleErr
+			}
+			br.log.Error("stale entry settle failed, initiating rollback", zap.Error(settleErr))
+			runAbort(ctx, abort)
+			rolled := br.rollbackWithRefreshed(ctx, originalState, currentState, refreshed)
+			if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, settleErr); discardErr != nil {
+				br.log.Error("failed to discard transaction", zap.Error(discardErr))
+			}
+			return stateMapToSlice(rolled), settleErr
+		}
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, refreshed, abort, ctxErr)
+		return stateMapToSlice(rolled), ctxErr
+	}
+	if err := br.dispatchTransaction(ctx, txParticipants, registry.TxCommit, txPath, nil); err != nil {
+		br.log.Error("transaction commit failed, initiating rollback", zap.Error(err))
+		if ctx.Err() != nil {
+			newState := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, refreshed, abort, err)
+			return stateMapToSlice(newState), err
+		}
+		runAbort(ctx, abort)
+		newState := br.rollbackWithRefreshed(ctx, originalState, currentState, refreshed)
+		if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, err); discardErr != nil {
+			br.log.Error("failed to discard transaction after commit failure", zap.Error(discardErr))
+		}
+		return stateMapToSlice(newState), err
+	}
+
+	return stateMapToSlice(currentState), nil
+}
+
+func (br *BusRunner) applyChangeSet(
+	ctx context.Context,
+	currentState registry.StateMap,
+	cs registry.ChangeSet,
+) (registry.StateMap, error) {
 	remaining := append(registry.ChangeSet(nil), cs...)
 	pass := 0
 
@@ -169,8 +263,7 @@ func (br *BusRunner) Transition(
 			if opErr == nil {
 				currentState = newState
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, ctxErr)
-					return stateMapToSlice(rolled), ctxErr
+					return currentState, ctxErr
 				}
 				progressed = true
 				if !deferredFirstP {
@@ -183,8 +276,7 @@ func (br *BusRunner) Transition(
 				continue
 			}
 			if ctx.Err() != nil {
-				rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, opErr)
-				return stateMapToSlice(rolled), opErr
+				return currentState, opErr
 			}
 			if isDeferrable(opErr) {
 				lastDeferErr = opErr
@@ -202,13 +294,7 @@ func (br *BusRunner) Transition(
 		}
 
 		if fatalErr != nil {
-			br.log.Error("operation failed, initiating rollback", zap.Error(fatalErr))
-			runAbort(ctx, abort)
-			rolled := br.rollback(ctx, originalState, fatalState)
-			if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, fatalErr); discardErr != nil {
-				br.log.Error("failed to discard transaction", zap.Error(discardErr))
-			}
-			return stateMapToSlice(rolled), fatalErr
+			return fatalState, fatalErr
 		}
 
 		if len(deferred) == 0 {
@@ -230,36 +316,106 @@ func (br *BusRunner) Transition(
 				zap.Int("passes", pass),
 				zap.Strings("unresolved", idStrings(unresolved)),
 				zap.Error(finalErr))
-			runAbort(ctx, abort)
-			rolled := br.rollback(ctx, originalState, currentState)
-			if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, finalErr); discardErr != nil {
-				br.log.Error("failed to discard transaction", zap.Error(discardErr))
-			}
-			return stateMapToSlice(rolled), finalErr
+			return currentState, finalErr
 		}
 
 		remaining = deferred
 	}
 
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, ctxErr)
-		return stateMapToSlice(rolled), ctxErr
-	}
-	if err := br.dispatchTransaction(ctx, txParticipants, registry.TxCommit, txPath, nil); err != nil {
-		br.log.Error("transaction commit failed, initiating rollback", zap.Error(err))
-		if ctx.Err() != nil {
-			newState := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, err)
-			return stateMapToSlice(newState), err
-		}
-		runAbort(ctx, abort)
-		newState := br.rollback(ctx, originalState, currentState)
-		if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, err); discardErr != nil {
-			br.log.Error("failed to discard transaction after commit failure", zap.Error(discardErr))
-		}
-		return stateMapToSlice(newState), err
-	}
+	return currentState, nil
+}
 
-	return stateMapToSlice(currentState), nil
+// settleStaleEntries re-applies, inside the transaction, the resident entries
+// that definition changes made by this transition left stale. It returns the
+// entries it re-applied so a rollback can restore them.
+func (br *BusRunner) settleStaleEntries(
+	ctx context.Context,
+	currentState registry.StateMap,
+	source registry.StaleEntrySource,
+) (registry.StateMap, []registry.ID, error) {
+	var rounds SettleRounds
+	for {
+		if err := ctx.Err(); err != nil {
+			return currentState, rounds.Refreshed(), err
+		}
+
+		batch, err := source.DrainStale(ctx, registry.StaleDrainInTransaction)
+		if err != nil {
+			return currentState, rounds.Refreshed(), err
+		}
+
+		ops := buildResidentRefreshOps(currentState, batch.Entries)
+		if len(ops) == 0 {
+			return currentState, rounds.Refreshed(), nil
+		}
+
+		ids := make([]registry.ID, len(ops))
+		for i, op := range ops {
+			ids[i] = op.Entry.ID
+		}
+		if err := rounds.Next(ids, batch.Variables); err != nil {
+			return currentState, rounds.Refreshed(), err
+		}
+
+		sortedOps, err := br.sortRefreshOps(currentState, ops)
+		if err != nil {
+			return currentState, rounds.Refreshed(), NewApplyChangeError(err)
+		}
+
+		nextState, err := br.applyChangeSet(ctx, currentState, sortedOps)
+		if err != nil {
+			return nextState, rounds.Refreshed(), err
+		}
+		currentState = nextState
+	}
+}
+
+func (br *BusRunner) sortRefreshOps(state registry.StateMap, ops registry.ChangeSet) (registry.ChangeSet, error) {
+	if len(ops) <= 1 {
+		return ops, nil
+	}
+	sorter, ok := br.builder.(changeSetSorter)
+	if !ok {
+		return ops, nil
+	}
+	return sorter.SortChangeSet(stateMapToSlice(state), ops)
+}
+
+func buildResidentRefreshOps(state registry.StateMap, ids []registry.ID) registry.ChangeSet {
+	if len(ids) == 0 || len(state) == 0 {
+		return nil
+	}
+	ops := make(registry.ChangeSet, 0, len(ids))
+	seen := make(map[registry.ID]struct{}, len(ids))
+	for _, rawID := range ids {
+		entry, ok := lookupStateEntry(state, rawID)
+		if !ok {
+			continue
+		}
+		canon := entry.ID.Canonical()
+		if _, dup := seen[canon]; dup {
+			continue
+		}
+		seen[canon] = struct{}{}
+		original := entry
+		ops = append(ops, registry.Operation{
+			Kind:          registry.EntryUpdate,
+			Entry:         entry,
+			OriginalEntry: &original,
+		})
+	}
+	return ops
+}
+
+func lookupStateEntry(state registry.StateMap, id registry.ID) (registry.Entry, bool) {
+	if entry, ok := state[id]; ok {
+		return entry, true
+	}
+	canon := id.Canonical()
+	if entry, ok := state[canon]; ok {
+		return entry, true
+	}
+	return registry.Entry{}, false
 }
 
 func (br *BusRunner) cancelTransition(
@@ -267,6 +423,7 @@ func (br *BusRunner) cancelTransition(
 	participants []string,
 	txPath event.Path,
 	originalState, currentState registry.StateMap,
+	refreshed []registry.ID,
 	abort func(context.Context),
 	cause error,
 ) registry.StateMap {
@@ -274,7 +431,7 @@ func (br *BusRunner) cancelTransition(
 	defer cancel()
 
 	runAbort(cleanupCtx, abort)
-	rolled := br.rollback(cleanupCtx, originalState, currentState)
+	rolled := br.rollbackWithRefreshed(cleanupCtx, originalState, currentState, refreshed)
 	if err := br.dispatchTransaction(cleanupCtx, participants, registry.TxDiscard, txPath, cause); err != nil {
 		br.log.Error("failed to discard canceled transaction", zap.Error(err))
 	}
@@ -578,6 +735,14 @@ func (br *BusRunner) rollback(
 	ctx context.Context,
 	originalState, currentState registry.StateMap,
 ) registry.StateMap {
+	return br.rollbackWithRefreshed(ctx, originalState, currentState, nil)
+}
+
+func (br *BusRunner) rollbackWithRefreshed(
+	ctx context.Context,
+	originalState, currentState registry.StateMap,
+	refreshed []registry.ID,
+) registry.StateMap {
 	br.log.Debug("starting rollback")
 
 	// Convert states to registry.State format for BuildDelta
@@ -593,6 +758,7 @@ func (br *BusRunner) rollback(
 
 	br.log.Debug("rollback delta calculated", zap.Any("delta", delta))
 
+	reapplied := make(map[registry.ID]struct{}, len(delta))
 	// Apply rollback operations
 	for _, op := range delta {
 		br.log.Debug("applying rollback operation",
@@ -600,12 +766,48 @@ func (br *BusRunner) rollback(
 			zap.String("id", op.Entry.ID.String()),
 			zap.Any("meta", op.Entry.Meta))
 
+		reapplied[op.Entry.ID.Canonical()] = struct{}{}
 		newState, err := br.applyOperation(ctx, currentState, op)
 		if err != nil {
 			br.log.Error("failed to apply rollback operation",
 				zap.Any("operation", op),
 				zap.Error(err))
 			// Continue trying other operations instead of returning
+			continue
+		}
+		currentState = newState
+	}
+
+	if len(refreshed) == 0 || len(delta) == 0 {
+		return currentState
+	}
+
+	// Entries refreshed in-place during boundary 1 are identical between
+	// originalState and currentState, so BuildDelta omits them. Re-apply their
+	// original entries now that the primary delta has rolled back.
+	var restoreIDs []registry.ID
+	for _, id := range refreshed {
+		canon := id.Canonical()
+		if _, done := reapplied[canon]; done {
+			continue
+		}
+		if _, exists := lookupStateEntry(originalState, id); exists {
+			restoreIDs = append(restoreIDs, id)
+		}
+	}
+	restoreOps := buildResidentRefreshOps(originalState, restoreIDs)
+	if len(restoreOps) == 0 {
+		return currentState
+	}
+	if sorted, sortErr := br.sortRefreshOps(currentState, restoreOps); sortErr == nil {
+		restoreOps = sorted
+	}
+	for _, op := range restoreOps {
+		newState, err := br.applyOperation(ctx, currentState, op)
+		if err != nil {
+			br.log.Error("failed to restore refreshed entry during rollback",
+				zap.String("id", op.Entry.ID.String()),
+				zap.Error(err))
 			continue
 		}
 		currentState = newState

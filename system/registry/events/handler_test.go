@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ctxapi "github.com/wippyai/runtime/api/context"
+	"github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
@@ -384,4 +385,98 @@ func TestRegistryHandlerDeclaresReplyKinds(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, txHandler.HandlesKind("function.wasm"),
 		"a transaction-only handler never replies to an entry operation")
+}
+
+type stubTrackerRegistry struct {
+	env.Registry
+	forgotten []registry.ID
+}
+
+func (s *stubTrackerRegistry) Resolve(consumer env.Consumer) env.Resolution {
+	return &stubResolution{consumer: consumer}
+}
+
+func (s *stubTrackerRegistry) Forget(entry registry.ID) {
+	s.forgotten = append(s.forgotten, entry)
+}
+
+type stubResolution struct {
+	consumer  env.Consumer
+	committed bool
+}
+
+func (r *stubResolution) Get(_ context.Context, _ string) (string, error) { return "", nil }
+func (r *stubResolution) Commit()                                         { r.committed = true }
+
+type scopedListener struct {
+	onAdd    func(context.Context, registry.Entry) error
+	onUpdate func(context.Context, registry.Entry) error
+	onDelete func(context.Context, registry.Entry) error
+}
+
+func (l *scopedListener) Add(ctx context.Context, e registry.Entry) error {
+	if l.onAdd != nil {
+		return l.onAdd(ctx, e)
+	}
+	return nil
+}
+
+func (l *scopedListener) Update(ctx context.Context, e registry.Entry) error {
+	if l.onUpdate != nil {
+		return l.onUpdate(ctx, e)
+	}
+	return nil
+}
+
+func (l *scopedListener) Delete(ctx context.Context, e registry.Entry) error {
+	if l.onDelete != nil {
+		return l.onDelete(ctx, e)
+	}
+	return nil
+}
+
+func TestDispatchEntry_ScopeCommitDiscardAndForget(t *testing.T) {
+	tracker := &stubTrackerRegistry{}
+	ctx := env.WithRegistry(ctxapi.NewRootContext(), tracker)
+	id := registry.NewID("app", "svc")
+	entry := registry.Entry{ID: id, Kind: "test.svc", Data: payload.NewString("v1")}
+
+	var acceptedRes *stubResolution
+	err := DispatchEntry(ctx, registry.EntryCreate, entry, &scopedListener{
+		onAdd: func(callCtx context.Context, e registry.Entry) error {
+			scope := env.GetScope(callCtx)
+			require.NotNil(t, scope)
+			acceptedRes = &stubResolution{consumer: env.Consumer{Entry: e.ID, Config: "cfg"}}
+			scope.Add(acceptedRes)
+			assert.False(t, acceptedRes.committed, "must not commit before listener returns")
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, acceptedRes)
+	assert.True(t, acceptedRes.committed)
+
+	var rejectedRes *stubResolution
+	err = DispatchEntry(ctx, registry.EntryUpdate, entry, &scopedListener{
+		onUpdate: func(callCtx context.Context, e registry.Entry) error {
+			scope := env.GetScope(callCtx)
+			require.NotNil(t, scope)
+			rejectedRes = &stubResolution{consumer: env.Consumer{Entry: e.ID, Config: "cfg"}}
+			scope.Add(rejectedRes)
+			return errors.New("reject update")
+		},
+	})
+	require.Error(t, err)
+	require.NotNil(t, rejectedRes)
+	assert.False(t, rejectedRes.committed)
+
+	err = DispatchEntry(ctx, registry.EntryDelete, entry, &scopedListener{
+		onDelete: func(context.Context, registry.Entry) error { return errors.New("reject delete") },
+	})
+	require.Error(t, err)
+	assert.Empty(t, tracker.forgotten)
+
+	err = DispatchEntry(ctx, registry.EntryDelete, entry, &scopedListener{})
+	require.NoError(t, err)
+	assert.Equal(t, []registry.ID{id}, tracker.forgotten)
 }

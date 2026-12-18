@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ctxapi "github.com/wippyai/runtime/api/context"
+	"github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/system/eventbus"
@@ -375,4 +376,58 @@ func TestHandlerRegistryHandlesKind(t *testing.T) {
 
 		assert.True(t, reg.HandlesKind("anything.at.all"))
 	})
+}
+
+type scopeRecordingResolution struct {
+	committed bool
+}
+
+func (r *scopeRecordingResolution) Get(_ context.Context, _ string) (string, error) { return "", nil }
+func (r *scopeRecordingResolution) Commit()                                         { r.committed = true }
+
+type scopeRecordingListener struct {
+	res      *scopeRecordingResolution
+	failNext bool
+}
+
+func (l *scopeRecordingListener) Add(ctx context.Context, _ registry.Entry) error {
+	scope := env.GetScope(ctx)
+	if scope != nil {
+		l.res = &scopeRecordingResolution{}
+		scope.Add(l.res)
+	}
+	if l.failNext {
+		return assert.AnError
+	}
+	return nil
+}
+
+func (l *scopeRecordingListener) Update(ctx context.Context, e registry.Entry) error {
+	return l.Add(ctx, e)
+}
+
+func (l *scopeRecordingListener) Delete(_ context.Context, _ registry.Entry) error { return nil }
+
+func TestWrapListenerAndObserver_UseResolutionScope(t *testing.T) {
+	ctx := ctxapi.WithAppContext(context.Background(), ctxapi.NewAppContext())
+	bus := eventbus.NewBus()
+	ctx = event.WithBus(ctx, bus)
+
+	entry := registry.Entry{ID: registry.NewID("app", "svc"), Kind: "test.svc"}
+	evt := event.Event{System: registry.System, Kind: registry.EntryCreate, Data: entry}
+
+	primary := &scopeRecordingListener{}
+	require.NoError(t, wrapListener("test.*", primary).Handle(ctx, evt))
+	require.NotNil(t, primary.res)
+	assert.True(t, primary.res.committed)
+
+	primaryReject := &scopeRecordingListener{failNext: true}
+	require.NoError(t, wrapListener("test.*", primaryReject).Handle(ctx, evt))
+	require.NotNil(t, primaryReject.res)
+	assert.False(t, primaryReject.res.committed)
+
+	observer := &scopeRecordingListener{}
+	require.NoError(t, wrapObserver("test.*", observer).Handle(ctx, evt))
+	require.NotNil(t, observer.res)
+	assert.True(t, observer.res.committed)
 }

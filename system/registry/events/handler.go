@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/internal/wildcard"
@@ -68,18 +69,7 @@ func NewRegistryHandler(kinds registry.Kind, listener registry.EntryListener) ev
 				return nil
 			}
 
-			var err error
-			switch evt.Kind {
-			case registry.EntryCreate:
-				err = listener.Add(ctx, entry)
-			case registry.EntryUpdate:
-				err = listener.Update(ctx, entry)
-			case registry.EntryDelete:
-				err = listener.Delete(ctx, entry)
-			default:
-				err = NewUnknownEventKindError(evt.Kind)
-			}
-
+			err := DispatchEntry(ctx, evt.Kind, entry, listener)
 			if err != nil {
 				if errors.Is(err, ErrSkipOperation) {
 					return nil
@@ -93,6 +83,43 @@ func NewRegistryHandler(kinds registry.Kind, listener registry.EntryListener) ev
 		},
 	)
 	return &transactionAwareHandler{inner: inner, replyKinds: w, transactionParticipantID: txParticipantID}
+}
+
+// DispatchEntry invokes listener for one registry entry event inside an env
+// resolution scope. On a successful Add or Update it commits every resolution
+// opened during the call; on failure it discards them; on a successful Delete
+// it forgets the entry's records from the env tracker.
+func DispatchEntry(ctx context.Context, kind event.Kind, entry registry.Entry, listener registry.EntryListener) error {
+	switch kind {
+	case registry.EntryCreate:
+		scope := env.NewScope()
+		if err := listener.Add(env.WithScope(ctx, scope), entry); err != nil {
+			scope.Discard()
+			return err
+		}
+		scope.Commit()
+		return nil
+	case registry.EntryUpdate:
+		scope := env.NewScope()
+		if err := listener.Update(env.WithScope(ctx, scope), entry); err != nil {
+			scope.Discard()
+			return err
+		}
+		scope.Commit()
+		return nil
+	case registry.EntryDelete:
+		if err := listener.Delete(ctx, entry); err != nil {
+			return err
+		}
+		if reg := env.GetRegistry(ctx); reg != nil {
+			if tracker, ok := reg.(env.Tracker); ok {
+				tracker.Forget(entry.ID)
+			}
+		}
+		return nil
+	default:
+		return NewUnknownEventKindError(kind)
+	}
 }
 
 func accept(ctx context.Context, bus event.Bus, id registry.ID) {

@@ -1766,3 +1766,43 @@ func TestRegistry_All_WithStorageError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, result, "key")
 }
+
+func TestRegisterVariable_RepeatedDefinitionClaimsFreedNameAndRefreshesConsumer(t *testing.T) {
+	const name = "SHARED_NAME"
+	ownerID := registry.NewID("owner", "key")
+	otherID := registry.NewID("other", "key")
+	storageID := registry.NewID("app", "storage")
+
+	bus := eventbus.NewBus()
+	t.Cleanup(bus.Stop)
+	reg := NewRegistry(bus, zap.NewNop())
+	require.NoError(t, reg.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, reg.Stop()) })
+
+	reg.RegisterStorage(storageID, newMockStorage(map[string]string{name: "stored"}))
+	owner := env.Variable{ID: ownerID, Name: name, StorageID: storageID}
+	other := env.Variable{ID: otherID, Name: name, StorageID: storageID, DefaultValue: "other-default"}
+	require.NoError(t, reg.RegisterVariable(owner))
+	require.NoError(t, reg.RegisterVariable(other))
+
+	reg.UnregisterVariable(ownerID)
+	_, err := reg.Get(t.Context(), name)
+	require.ErrorIs(t, err, env.ErrVariableNotFound, "the name is free once its owner is gone")
+
+	consumer := env.Consumer{Entry: registry.NewID("app", "consumer"), Config: "test.Config"}
+	resolution := reg.Resolve(consumer)
+	_, err = resolution.Get(t.Context(), name)
+	require.ErrorIs(t, err, env.ErrVariableNotFound)
+	resolution.Commit()
+	_, err = reg.DrainStale(t.Context(), registry.StaleDrainAll)
+	require.NoError(t, err)
+
+	require.NoError(t, reg.RegisterVariable(other), "the same definition registers again")
+	value, err := reg.Get(t.Context(), name)
+	require.NoError(t, err, "a repeated registration claims the free name")
+	require.Equal(t, "stored", value)
+
+	batch, err := reg.DrainStale(t.Context(), registry.StaleDrainInTransaction)
+	require.NoError(t, err)
+	require.Equal(t, []registry.ID{consumer.Entry}, batch.Entries, "the consumer of the name is stale")
+}

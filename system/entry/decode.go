@@ -96,13 +96,31 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 	// Unmarshal the original payload when nothing was resolved so the fast path
 	// stays identical to a decode without placeholder support.
 	source := entry.Data
-	var envData map[string]any
+	var (
+		envData    map[string]any
+		getter     envGetter
+		scope      *env.Scope
+		resolution env.Resolution
+	)
 	if resolve {
+		if reg := env.GetRegistry(ctx); reg != nil {
+			getter = reg
+			// A listener dispatch carries a scope: what this decode resolves
+			// is recorded for the entry once the listener accepts it.
+			scope = env.GetScope(ctx)
+			if tracker, ok := reg.(env.Tracker); ok && scope != nil {
+				resolution = tracker.Resolve(env.Consumer{
+					Entry:  entry.ID,
+					Config: reflect.TypeFor[T]().String(),
+				})
+				getter = resolution
+			}
+		}
 		data, err := dataAsMap(dtt, entry.Data)
 		if err != nil {
 			return nil, err
 		}
-		resolved, changed, err := resolveDataMap(ctx, "", "", skipPathsForType(reflect.TypeFor[T]()), data)
+		resolved, changed, err := resolveDataMap(ctx, getter, "", "", skipPathsForType(reflect.TypeFor[T]()), data)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +165,7 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 	// Resolve legacy *_env directives from the entry data against the
 	// environment registry.
 	if resolve {
-		if err := resolveEnvFields(ctx, cfg, envData); err != nil {
+		if err := resolveEnvFields(ctx, getter, cfg, envData); err != nil {
 			return nil, err
 		}
 	}
@@ -159,6 +177,10 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 		}
 	}
 
+	if resolution != nil {
+		scope.Add(resolution)
+	}
+
 	return cfg, nil
 }
 
@@ -166,11 +188,11 @@ func decodeEntryConfig[T any](ctx context.Context, dtt payload.Transcoder, entry
 // tag is "foo" with the value of an environment variable named by a sibling
 // "foo_env" field. The walk recurses into nested structs, non-nil struct
 // pointers, and embedded fields.
-func resolveEnvFields(ctx context.Context, cfg any, data map[string]any) error {
+func resolveEnvFields(ctx context.Context, getter envGetter, cfg any, data map[string]any) error {
 	// Without an env registry in context there is nothing to resolve against.
 	// A service that supplies its registry another way (an injected dependency)
 	// resolves its own directives, so nothing is applied here.
-	if env.GetRegistry(ctx) == nil {
+	if getter == nil {
 		return nil
 	}
 
@@ -186,7 +208,7 @@ func resolveEnvFields(ctx context.Context, cfg any, data map[string]any) error {
 	}
 
 	var logged bool
-	return walkEnvStruct(ctx, v, data, &logged)
+	return walkEnvStruct(ctx, getter, v, data, &logged)
 }
 
 // walkEnvStruct applies "<field>_env" directives read from the raw entry data
@@ -195,7 +217,7 @@ func resolveEnvFields(ctx context.Context, cfg any, data map[string]any) error {
 // directive is read from the data map rather than a companion struct field, the
 // config type needs no "*Env" field. Nested structs and the data recurse
 // together so a directive like tls.cert_env reaches the nested field.
-func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, logged *bool) error {
+func walkEnvStruct(ctx context.Context, getter envGetter, v reflect.Value, data map[string]any, logged *bool) error {
 	t := v.Type()
 
 	for i := 0; i < t.NumField(); i++ {
@@ -211,12 +233,12 @@ func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, lo
 
 		switch fv.Kind() {
 		case reflect.Struct:
-			if err := walkEnvStruct(ctx, fv, childMap(data, name), logged); err != nil {
+			if err := walkEnvStruct(ctx, getter, fv, childMap(data, name), logged); err != nil {
 				return err
 			}
 		case reflect.Pointer:
 			if !fv.IsNil() && fv.Elem().Kind() == reflect.Struct {
-				if err := walkEnvStruct(ctx, fv.Elem(), childMap(data, name), logged); err != nil {
+				if err := walkEnvStruct(ctx, getter, fv.Elem(), childMap(data, name), logged); err != nil {
 					return err
 				}
 			}
@@ -224,7 +246,7 @@ func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, lo
 			// The attrs.Bag meta field uses the *_env convention for dependency
 			// references, not value resolution, so it is left untouched.
 			if field.Type != metaType {
-				if err := resolveEnvMap(ctx, fv, logged); err != nil {
+				if err := resolveEnvMap(ctx, getter, fv, logged); err != nil {
 					return err
 				}
 			}
@@ -237,7 +259,7 @@ func walkEnvStruct(ctx context.Context, v reflect.Value, data map[string]any, lo
 		if variable == "" {
 			continue
 		}
-		value, found, err := lookupEnvField(ctx, variable, logged)
+		value, found, err := lookupEnvField(ctx, getter, variable, logged)
 		if err != nil {
 			return err
 		}
@@ -280,7 +302,7 @@ func dataEnvDirective(data map[string]any, base string) string {
 // key populates its base "foo" key with the resolved variable and is removed so
 // it never leaks as a real option. Nested map[string]any values recurse, so a
 // meta options bag is covered.
-func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
+func resolveEnvMap(ctx context.Context, getter envGetter, m reflect.Value, logged *bool) error {
 	if m.IsNil() || m.Type().Key().Kind() != reflect.String {
 		return nil
 	}
@@ -295,7 +317,7 @@ func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
 		// Recurse into nested bags carried as map[string]any values.
 		if elemKind == reflect.Interface {
 			if nested, ok := val.Interface().(map[string]any); ok {
-				if err := resolveEnvMap(ctx, reflect.ValueOf(nested), logged); err != nil {
+				if err := resolveEnvMap(ctx, getter, reflect.ValueOf(nested), logged); err != nil {
 					return err
 				}
 				continue
@@ -314,7 +336,7 @@ func resolveEnvMap(ctx context.Context, m reflect.Value, logged *bool) error {
 			continue
 		}
 
-		value, found, err := lookupEnvField(ctx, variable, logged)
+		value, found, err := lookupEnvField(ctx, getter, variable, logged)
 		if err != nil {
 			return err
 		}
@@ -348,28 +370,27 @@ func envMapString(v reflect.Value) string {
 	return ""
 }
 
-// lookupEnvField resolves a legacy *_env variable against the registry in ctx.
+// lookupEnvField resolves a legacy *_env variable against getter.
 // found reports whether the name matches a registered variable: an unregistered
 // name is not a directive at all (a key that merely ends in "_env", such as an
 // import alias) so the caller preserves the original entry untouched. A
 // registered variable is a real directive; a registered-but-empty one resolves
 // to "" so the caller keeps the inline value. A registry-missing or otherwise
 // failing lookup surfaces as an error.
-func lookupEnvField(ctx context.Context, name string, logged *bool) (value string, found bool, err error) {
+func lookupEnvField(ctx context.Context, getter envGetter, name string, logged *bool) (value string, found bool, err error) {
 	if !*logged {
 		logs.GetLogger(ctx).Debug("entry uses deprecated *_env field; migrate to ${env:NAME} placeholders",
 			zap.String("variable", name))
 		*logged = true
 	}
 
-	reg := env.GetRegistry(ctx)
-	if reg == nil {
+	if getter == nil {
 		return "", false, NewEnvFieldRegistryMissingError(name)
 	}
 
 	// Get honors a variable's DefaultValue when its storage holds no value,
 	// matching the per-service resolvers this pass replaces.
-	value, err = reg.Get(ctx, name)
+	value, err = getter.Get(ctx, name)
 	if err != nil {
 		if errors.Is(err, env.ErrVariableNotFound) {
 			return "", false, nil

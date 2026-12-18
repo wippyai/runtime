@@ -199,6 +199,55 @@ type (
 		GetOverlay(string) (State, uint64, error)
 	}
 
+	// EntryRefresher applies the registration of resident entries again although
+	// the entries are unchanged, because a value their registration was built from
+	// changed outside the registry. It does not advance or appear in version history.
+	EntryRefresher interface {
+		// RefreshEntries dispatches an update for each listed entry the registry
+		// holds and returns the entries it applied. Unknown ids are skipped.
+		RefreshEntries(ctx context.Context, ids []ID) ([]ID, error)
+	}
+
+	// StaleDrainScope selects which pending dirty markers DrainStale drains.
+	StaleDrainScope uint8
+
+	// StaleBatch describes entries whose externally resolved inputs changed
+	// since they were last accepted, together with the variable names involved.
+	StaleBatch struct {
+		Entries   []ID
+		Variables []string
+	}
+
+	// StaleEntrySource reports entries whose externally resolved inputs changed
+	// since they were last accepted. DrainStale atomically clears the selected
+	// dirty markers before re-checking records so concurrent mutations remain
+	// pending for a subsequent drain.
+	StaleEntrySource interface {
+		DrainStale(ctx context.Context, scope StaleDrainScope) (StaleBatch, error)
+	}
+
+	// EntrySettler settles stale entries when the registry is idle and accepts a
+	// late-bound StaleEntrySource so boot components loaded after the registry
+	// can wire both together.
+	EntrySettler interface {
+		SetStaleEntrySource(source StaleEntrySource)
+		SettleIfIdle(ctx context.Context) ([]ID, error)
+	}
+)
+
+// StaleDrainScope values for StaleEntrySource.DrainStale.
+const (
+	// StaleDrainAll drains all pending dirty markers, including external
+	// mutations that raced an active transition.
+	StaleDrainAll StaleDrainScope = iota
+	// StaleDrainInTransaction drains only dirty markers produced by operations
+	// inside the active transition (definition/storage changes and scoped
+	// listener mutations).
+	StaleDrainInTransaction
+)
+
+type (
+
 	// StateMap is a map-based representation of registry state for efficient lookups
 	StateMap map[ID]Entry
 
