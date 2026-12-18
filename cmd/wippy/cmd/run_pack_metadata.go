@@ -88,26 +88,6 @@ func loadPackRuntimeDefaults(packPath string, logger *zap.Logger) (boot.Config, 
 	return cfg, nil
 }
 
-// loadPackRuntimeDefaultsFromFiles reads runtime defaults from the application
-// pack only. Dependency packs contribute registry entries and resources, but
-// never configure the host application.
-func loadPackRuntimeDefaultsFromFiles(packFiles []string, logger *zap.Logger) (boot.Config, error) {
-	mainPackIndex := lastWappPackIndex(packFiles)
-	if mainPackIndex < 0 {
-		return nil, nil //nolint:nilnil // no pack means no packed defaults
-	}
-	return loadPackRuntimeDefaults(packFiles[mainPackIndex], logger)
-}
-
-func lastWappPackIndex(packFiles []string) int {
-	for idx := len(packFiles) - 1; idx >= 0; idx-- {
-		if hasWappExtension(packFiles[idx]) {
-			return idx
-		}
-	}
-	return -1
-}
-
 // runtimeConfigFromPackMetadata extracts runtime.* metadata keys and builds a boot config.
 // Example supported keys: runtime.lsp.enabled=true
 //

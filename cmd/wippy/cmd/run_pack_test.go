@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/wippyai/runtime/api/boot"
 	moduleapi "github.com/wippyai/runtime/api/modules"
 	"github.com/wippyai/runtime/api/payload"
@@ -171,41 +172,46 @@ func TestRunPackEntries_RunModeUnknownCommandErrors(t *testing.T) {
 	}
 }
 
-func TestRunFromPackFiles_InvalidRequirementFailsNormalizationPipeline(t *testing.T) {
-	tmpDir := t.TempDir()
-	cfgPath := filepath.Join(tmpDir, "wippy.yaml")
-	if err := os.WriteFile(cfgPath, []byte("version: \"1.0\"\n"), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
+func TestRunLockedStart_InvalidRequirementFailsNormalizationPipeline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("src", 0o755); err != nil {
+		t.Fatalf("create src: %v", err)
 	}
+	if err := os.WriteFile("wippy.lock", []byte("directories:\n  src: ./src\n  modules: .wippy\n"), 0o600); err != nil {
+		t.Fatalf("write lock: %v", err)
+	}
+	if err := os.WriteFile("src/_index.yaml", []byte(`version: "1.0"
+namespace: test
+entries:
+  - name: broken.requirement
+    kind: ns.requirement
+    data: not-a-requirement-definition
+`), 0o600); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	setTestConfigFiles(t)
+	oldSilent := silentLogs
+	t.Cleanup(func() { silentLogs = oldSilent })
 
-	setTestConfigFiles(t, cfgPath)
+	cmd := &cobra.Command{}
+	cmd.Flags().String("exec", "", "")
+	cmd.Flags().String("host", "", "")
+	cmd.Flags().String("registry", "", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd.SetContext(ctx)
 
-	packPath := createTestPackFile(t, tmpDir, "snapshot", []wapp.Entry{
-		{
-			ID:   wapp.NewID("test", "broken.requirement"),
-			Kind: regapi.NamespaceRequirement,
-			Data: "not-a-requirement-definition",
-		},
-		{
-			ID:   wapp.NewID("app", "runner"),
-			Kind: "process.lua",
-			Meta: wapp.Metadata{
-				"command": map[string]any{"name": "run"},
-			},
-			Data: map[string]any{"source": "return {}"},
-		},
-	})
-
-	err := runFromPackFiles(nil, []string{packPath}, []string{"missing"}, defaultUseCase)
+	err := runWithUseCase(cmd, []string{"missing"}, defaultUseCase)
 	if err == nil {
-		t.Fatal("expected command lookup error")
+		t.Fatal("expected normalization pipeline error")
 	}
-	errText := err.Error()
-	if !strings.Contains(errText, "failed to execute pipeline") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(errText, "failed to decode requirement") {
-		t.Fatalf("unexpected error: %v", err)
+	for _, want := range []string{
+		"failed to load entries from paths: failed to execute pipeline: stage 'link' failed",
+		"failed to decode requirement test:broken.requirement",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q lacks %q", err, want)
+		}
 	}
 }
 
