@@ -83,6 +83,14 @@ type (
 		RootPath() string
 	}
 
+	// SupersededFS is implemented by filesystems that keep content replaced
+	// by an update readable for a bounded time. OpenSuperseded opens a regular
+	// file that the current content no longer carries. The error matches
+	// fs.ErrNotExist when no retained content has it.
+	SupersededFS interface {
+		OpenSuperseded(name string) (fs.File, error)
+	}
+
 	// Registry provides access to named filesystem instances.
 	Registry interface {
 		// GetFS retrieves a filesystem by name.
