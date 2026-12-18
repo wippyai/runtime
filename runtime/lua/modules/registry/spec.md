@@ -175,7 +175,7 @@ Creates a snapshot of the registry at a specific version.
 |-----------|------|-----------|
 | No context available | errors.INTERNAL | no |
 | Registry not in context | errors.INTERNAL | no |
-| Invalid version ID (≤ 0) | errors.INVALID | no |
+| Invalid version ID (nonpositive, fractional, nonfinite or out of range) | errors.INVALID | no |
 | History not available | errors.INTERNAL | no |
 | Get versions failed | errors.INTERNAL | no |
 | Version not found | errors.NOT_FOUND | no |
@@ -579,8 +579,11 @@ a source tree, a filesystem target) changed in between, `apply()` refuses with
 `errors.CONFLICT`. Mutating the changeset after `plan()` drops the binding;
 `apply()` then runs unbound but still fenced on the snapshot version.
 
-`plan()` is authorized exactly like `apply()`: you cannot plan what you could
-not apply.
+`plan()` accepts `registry.plan` on the registry as a whole (empty resource).
+This permission exposes expanded entry data and allows artifact downloads for
+the preview. Grant it to callers trusted to inspect registry plans. Callers
+with `registry.apply` on every requested entry can also plan those changes.
+Applying a plan always checks write permission again.
 
 **Returns:**
 
@@ -644,8 +647,8 @@ digest, so what was reviewed is what gets applied.
 | Sort operations failed | errors.INTERNAL | no |
 | Apply changes failed | errors.INTERNAL | no |
 
-**Security:** a durable `plan()` or `apply()` evaluates `registry.apply` once
-per operation with the entry ID as the resource, the way `registry.get` is
+**Security:** a durable `apply()` evaluates `registry.apply` once per
+operation with the entry ID as the resource, the way `registry.get` is
 evaluated per entry. A policy that grants `registry.apply` on every resource
 behaves as it always has; a policy scoped to a namespace pattern grants write
 authority over those entries only. One denied operation refuses the whole
@@ -706,7 +709,11 @@ Returns all available versions in the history.
 
 #### history:get_version(id: integer) → Version, error
 
-Retrieves a specific version by its ID.
+Retrieves a specific version by its ID. Both numeric lookup methods accept
+whole numbers that fit both a Lua integer and the host unsigned integer range. Pass IDs at or above
+2^53 as Lua integers to preserve their exact value. Floating-point inputs
+at or above 2^53 are rejected. Version zero is allowed here and excluded
+from the module-level `registry.snapshot_at`.
 
 | Param | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -721,7 +728,7 @@ Retrieves a specific version by its ID.
 
 | Condition | Kind | Retryable |
 |-----------|------|-----------|
-| Invalid version ID (< 0) | errors.INVALID | no |
+| Invalid version ID (negative, fractional, nonfinite or out of range) | errors.INVALID | no |
 | Get versions failed | errors.INTERNAL | no |
 | Version not found | errors.NOT_FOUND | no |
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	kvapi "github.com/wippyai/runtime/api/store/kv"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/runtime/system/crdt"
 	"go.uber.org/zap"
 )
@@ -185,11 +186,7 @@ func (e *CRDTEngine) snapshotDurable() error {
 	if err := os.MkdirAll(e.dataDir, 0o750); err != nil {
 		return err
 	}
-	tmp := e.snapPath() + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o640); err != nil {
-		return err
-	}
-	return os.Rename(tmp, e.snapPath())
+	return atomicfile.WriteFile(e.snapPath(), out, 0o640)
 }
 
 // loadDurable replays a prior snapshot into local state on startup.

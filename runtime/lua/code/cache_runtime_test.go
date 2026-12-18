@@ -126,11 +126,16 @@ func TestRuntimeFingerprintsMatchLintBuiltinSeeds(t *testing.T) {
 		{ID: lateID, Alias: "late"},
 	}))
 
+	typeHash := TypecheckConfigHash(typeCfg)
+	builtinHash := BuiltinManifestHash(map[string]*io.Manifest{
+		initial.Name: initial.Types(),
+		late.Name:    late.Types(),
+	})
 	compileFP, _, err := cm.compileFingerprint(userID)
 	require.NoError(t, err)
-	initialCompileFP := CompileFingerprint(cm.toolchainIdentity, initialID.String(), api.ModuleKind, cache.SourceHash("", ""), "", nil)
-	lateCompileFP := CompileFingerprint(cm.toolchainIdentity, lateID.String(), api.ModuleKind, cache.SourceHash("", ""), "", nil)
-	wantCompileFP := CompileFingerprint(cm.toolchainIdentity, userID.String(), api.Function, cache.SourceHash("return initial + late", "main"), "main", []cache.DepFingerprint{
+	initialCompileFP := CompileFingerprintForConfig(cm.toolchainIdentity, initialID.String(), api.ModuleKind, cache.SourceHash("", ""), "", typeHash, builtinHash, nil)
+	lateCompileFP := CompileFingerprintForConfig(cm.toolchainIdentity, lateID.String(), api.ModuleKind, cache.SourceHash("", ""), "", typeHash, builtinHash, nil)
+	wantCompileFP := CompileFingerprintForConfig(cm.toolchainIdentity, userID.String(), api.Function, cache.SourceHash("return initial + late", "main"), "main", typeHash, builtinHash, []cache.DepFingerprint{
 		{Alias: "initial", ID: initialID.String(), Fingerprint: initialCompileFP},
 		{Alias: "late", ID: lateID.String(), Fingerprint: lateCompileFP},
 	})
@@ -138,11 +143,6 @@ func TestRuntimeFingerprintsMatchLintBuiltinSeeds(t *testing.T) {
 		t.Fatalf("runtime compile fingerprint = %q, lint formula = %q", compileFP, wantCompileFP)
 	}
 
-	typeHash := TypecheckConfigHash(typeCfg)
-	builtinHash := BuiltinManifestHash(map[string]*io.Manifest{
-		initial.Name: initial.Types(),
-		late.Name:    late.Types(),
-	})
 	typeFP, _, err := cm.typecheckFingerprint(userID)
 	require.NoError(t, err)
 	initialTypeFP := TypecheckFingerprint(cm.toolchainIdentity, initialID.String(), api.ModuleKind, cache.SourceHash("", ""), "", typeHash, builtinHash, nil)
@@ -220,4 +220,38 @@ func setupFingerprintGraph(t *testing.T) (*Manager, *Node, registry.ID) {
 	require.NoError(t, cm.memGraph.AddDependency(appID, libID, "util"))
 
 	return cm, libNode, appID
+}
+
+func TestCompileCacheSeparatesRuntimeTypeSettings(t *testing.T) {
+	for _, order := range []struct {
+		name  string
+		first bool
+	}{{"typed first", true}, {"untyped first", false}} {
+		t.Run(order.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, enabled := range []bool{order.first, !order.first, order.first, !order.first} {
+				cm, err := NewCodeManager(zap.NewNop(), &testEventBus{}, Config{
+					TypeCheck: TypeCheckConfig{Enabled: enabled},
+					Cache: cache.Config{
+						Dir: dir, Enabled: true, CompileEnabled: true, TypecheckEnabled: true,
+						ToolchainIdentity: testToolchainIdentity,
+					},
+				})
+				require.NoError(t, err)
+				id := registry.NewID("app", "probe")
+				node := Node{ID: id, Kind: api.Function, Method: "main", Source: `type Decision = {allowed: boolean}
+local function probe() return type(Decision) end
+return probe()`}
+				require.NoError(t, cm.AddNode(context.Background(), node, nil))
+				compiled, err := cm.Compile(id, nil)
+				require.NoError(t, err)
+				want := "nil"
+				if enabled {
+					want = "type"
+				}
+				assert.Equal(t, want, executeCompiledString(t, compiled.Main), "iteration %d", i)
+				assert.Equal(t, i >= 2, cm.CacheStats().CompileHits > 0, "iteration %d", i)
+			}
+		})
+	}
 }

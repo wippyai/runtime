@@ -180,7 +180,7 @@ func TestDurableApplyAuthorizesEachOperation(t *testing.T) {
 		`)
 		assert.Empty(t, reg.appliedChanges)
 	})
-	t.Run("plan is held to the same authorization as apply", func(t *testing.T) {
+	t.Run("plan requires preview or write authority", func(t *testing.T) {
 		ctx, release := strictOverlayContext(t, "registry.apply\x00app:unrelated")
 		defer release()
 		reg := planTestMock()
@@ -194,6 +194,30 @@ func TestDurableApplyAuthorizesEachOperation(t *testing.T) {
 		`)
 		assert.Nil(t, reg.plannedBase, "a denied plan computes nothing")
 	})
+}
+
+func TestDurablePlanAuthorityDoesNotAllowApply(t *testing.T) {
+	ctx, release := strictOverlayContext(t, "registry.plan\x00")
+	defer release()
+	reg := planTestMock()
+	reg.snapshot = regapi.Snapshot{Version: reg.currentVersion, Entries: regapi.State{{
+		ID: regapi.NewID("app", "dependency"), Kind: "ns.dependency",
+	}}}
+	runRegistryLua(ctx, t, reg, `
+		local changes = assert(registry.snapshot()):changes()
+		assert(changes:update({ id = "app:dependency", kind = "ns.dependency",
+			data = { component = "org/module", version = "1.2.3" } }))
+		local plan, err = changes:plan()
+		assert(err == nil, tostring(err))
+		assert(plan.changes[1].entry.id == "app:dependency")
+		assert(plan.changes[1].op == "update")
+		local version, apply_err = changes:apply()
+		assert(version == nil and apply_err:kind() == errors.PERMISSION_DENIED)
+		assert(apply_err:details().action == "registry.apply")
+	`)
+	require.NotNil(t, reg.plannedBase)
+	assert.Empty(t, reg.appliedChanges)
+	assert.Nil(t, reg.appliedPlan)
 }
 
 func TestChangesPlanGrantsDependencyDownloads(t *testing.T) {

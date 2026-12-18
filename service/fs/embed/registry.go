@@ -53,24 +53,35 @@ func (p *pack) release() error {
 	return closeFile(p.file)
 }
 
+// maxSupersededPacks bounds how many replaced packs of one module stay
+// readable through OpenSuperseded. A document that loaded its entry from a
+// replaced pack can then still load the files that only that pack carries.
+const maxSupersededPacks = 2
+
 // Registry owns opened WAPPs and the active resource mapping. Resource IDs
 // are the sole filesystem identity. Activating a staged pack switches each ID
 // it carries; removing it restores the preceding active pack, if any.
 //
 // Module and version identify a pack only for dependency lifecycle cleanup.
 // They are not consulted when resolving a filesystem.
+//
+// A module update keeps the packs it replaced open, newest last, up to
+// maxSupersededPacks per module. They leave when a later update pushes them
+// out, when the module is removed, or when the registry closes.
 type Registry struct {
-	packs     map[string]*pack
-	resources map[registry.ID][]*pack
-	staged    map[registry.ID][]*pack
-	mu        sync.RWMutex
+	packs      map[string]*pack
+	resources  map[registry.ID][]*pack
+	staged     map[registry.ID][]*pack
+	superseded map[string][]*pack
+	mu         sync.RWMutex
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		packs:     make(map[string]*pack),
-		resources: make(map[registry.ID][]*pack),
-		staged:    make(map[registry.ID][]*pack),
+		packs:      make(map[string]*pack),
+		resources:  make(map[registry.ID][]*pack),
+		staged:     make(map[registry.ID][]*pack),
+		superseded: make(map[string][]*pack),
 	}
 }
 
@@ -205,19 +216,62 @@ func (r *Registry) UnregisterPack(path string) error {
 
 // UnregisterModule retires the exact module version after a successful
 // dependency transition. It does not participate in resource selection.
+//
+// When another pack of the module stays active, the retired pack was replaced
+// by an update: it stays open as a superseded pack. Otherwise the module is
+// gone, and its superseded packs close with it.
 func (r *Registry) UnregisterModule(module, version string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	var firstErr error
+	keep := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, current := range r.packs {
 		if current.module != module || current.version != version {
 			continue
 		}
-		if err := r.removePackLocked(current); err != nil && firstErr == nil {
+		if !r.hasActiveModulePackLocked(module, current) {
+			keep(r.removePackLocked(current))
+			continue
+		}
+		r.detachPackLocked(current)
+		packs := r.superseded[module]
+		packs = append(packs, current)
+		if len(packs) > maxSupersededPacks {
+			keep(packs[0].release())
+			copy(packs, packs[1:])
+			packs[len(packs)-1] = nil
+			packs = packs[:len(packs)-1]
+		}
+		r.superseded[module] = packs
+	}
+	if !r.hasActiveModulePackLocked(module, nil) {
+		keep(r.releaseSupersededLocked(module))
+	}
+	return firstErr
+}
+
+func (r *Registry) hasActiveModulePackLocked(module string, except *pack) bool {
+	for _, current := range r.packs {
+		if current != except && current.module == module && current.active.Load() {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) releaseSupersededLocked(module string) error {
+	var firstErr error
+	for _, current := range r.superseded[module] {
+		if err := current.release(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
+	delete(r.superseded, module)
 	return firstErr
 }
 
@@ -272,10 +326,36 @@ func (r *Registry) acquire(id registry.ID) (*pack, bool) {
 	return current, current.retain()
 }
 
+// acquireSuperseded retains the superseded packs that carry id, newest first,
+// into packs and returns how many it stored.
+func (r *Registry) acquireSuperseded(id registry.ID, packs *[maxSupersededPacks]*pack) int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	current := r.activePackLocked(id)
+	if current == nil {
+		return 0
+	}
+	superseded := r.superseded[current.module]
+	n := 0
+	for i := len(superseded) - 1; i >= 0; i-- {
+		if candidate := superseded[i]; candidate.owns(id) && candidate.retain() {
+			packs[n] = candidate
+			n++
+		}
+	}
+	return n
+}
+
 func (r *Registry) removePackLocked(current *pack) error {
 	if r.packs[current.path] != current {
 		return nil
 	}
+	r.detachPackLocked(current)
+	return current.release()
+}
+
+// detachPackLocked takes a pack out of every mapping and keeps its reference.
+func (r *Registry) detachPackLocked(current *pack) {
 	delete(r.packs, current.path)
 	if current.active.Load() {
 		for id := range current.resources {
@@ -299,7 +379,6 @@ func (r *Registry) removePackLocked(current *pack) error {
 		}
 	}
 	current.active.Store(false)
-	return current.release()
 }
 
 func (r *Registry) removeStagedLocked(id registry.ID, current *pack) {
@@ -325,6 +404,11 @@ func (r *Registry) Close() error {
 	var firstErr error
 	for _, current := range r.packs {
 		if err := r.removePackLocked(current); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for module := range r.superseded {
+		if err := r.releaseSupersededLocked(module); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -354,6 +438,43 @@ func (f resourceFS) Open(name string) (fs.File, error) {
 		return nil, err
 	}
 	return &retainedFile{File: file, pack: current}, nil
+}
+
+// OpenSuperseded opens a regular file from the newest superseded pack of the
+// resource that carries it. The active pack is not consulted.
+func (f resourceFS) OpenSuperseded(name string) (fs.File, error) {
+	var packs [maxSupersededPacks]*pack
+	n := f.registry.acquireSuperseded(f.id, &packs)
+	var found fs.File
+	for _, current := range packs[:n] {
+		if found == nil {
+			if file := openRegular(current, f.id, name); file != nil {
+				found = &retainedFile{File: file, pack: current}
+				continue
+			}
+		}
+		_ = current.release()
+	}
+	if found == nil {
+		return nil, fs.ErrNotExist
+	}
+	return found, nil
+}
+
+func openRegular(current *pack, id registry.ID, name string) fs.File {
+	fsys, err := current.reader.GetFS(wapp.NewID(id.NS, id.Name))
+	if err != nil {
+		return nil
+	}
+	file, err := fsys.Open(name)
+	if err != nil {
+		return nil
+	}
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil
+	}
+	return file
 }
 
 func (f resourceFS) ReadDir(name string) ([]fs.DirEntry, error) {

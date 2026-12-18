@@ -31,6 +31,19 @@ func (r *ReadOnlyFS) Open(name string) (fs.File, error) {
 	return &readOnlyFile{File: file}, nil
 }
 
+// OpenSuperseded implements SupersededFS when the adapted filesystem does.
+func (r *ReadOnlyFS) OpenSuperseded(name string) (fs.File, error) {
+	superseded, ok := r.fsys.(SupersededFS)
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	file, err := superseded.OpenSuperseded(name)
+	if err != nil {
+		return nil, err
+	}
+	return &readOnlyFile{File: file}, nil
+}
+
 // OpenFile implements WriteFS.OpenFile for read-only access.
 // Returns ErrReadOnly for write modes.
 func (r *ReadOnlyFS) OpenFile(name string, flag int, _ fs.FileMode) (File, error) {

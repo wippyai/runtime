@@ -18,29 +18,42 @@ import (
 // already using it precedes the checkpointer's turn. A new read/write
 // transaction racing that same pool's online truncate takes SQLite write
 // intent before reading, so its later upgrade cannot fail on maintenance.
-type checkpointConn struct {
+type managedConn struct {
 	*sqlite3.SQLiteConn
-	cp *checkpointer
+	cp   *checkpointer
+	inTx bool
 }
 
-func withCheckpointAdmission(conn driver.Conn, cp *checkpointer) driver.Conn {
-	return &checkpointConn{conn.(*sqlite3.SQLiteConn), cp}
+func managedConnection(conn driver.Conn, cp *checkpointer) driver.Conn {
+	return &managedConn{SQLiteConn: conn.(*sqlite3.SQLiteConn), cp: cp}
 }
 
 // PhysicalConn exposes the physical SQLite connection for observation hooks.
 func PhysicalConn(conn driver.Conn) (*sqlite3.SQLiteConn, bool) {
-	if managed, ok := conn.(*checkpointConn); ok {
+	if managed, ok := conn.(*managedConn); ok {
 		return managed.SQLiteConn, true
 	}
 	raw, ok := conn.(*sqlite3.SQLiteConn)
 	return raw, ok
 }
 
-func (c *checkpointConn) Begin() (driver.Tx, error) {
+func (c *managedConn) Begin() (driver.Tx, error) {
 	return c.BeginTx(context.Background(), driver.TxOptions{})
 }
 
-func (c *checkpointConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+func (c *managedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.begin(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	c.inTx = true
+	return &managedTx{Tx: tx, conn: c}, nil
+}
+
+func (c *managedConn) begin(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.cp == nil {
+		return c.SQLiteConn.BeginTx(ctx, opts)
+	}
 	turn := c.cp.truncating.Load()
 	if opts.ReadOnly || turn == nil {
 		return c.SQLiteConn.BeginTx(ctx, opts)
@@ -55,7 +68,7 @@ func (c *checkpointConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dr
 	return tx, err
 }
 
-func (c *checkpointConn) beginDuringTruncate(ctx context.Context, opts driver.TxOptions, turn *truncateTurn) (driver.Tx, error) {
+func (c *managedConn) beginDuringTruncate(ctx context.Context, opts driver.TxOptions, turn *truncateTurn) (driver.Tx, error) {
 	// SQLite's native busy sleep may outlive a canceled context. Try to
 	// establish write intent without sleeping. On conflict, wait for this
 	// checkpoint or the application's busy timeout, whichever comes first.
@@ -94,7 +107,7 @@ func (c *checkpointConn) beginDuringTruncate(ctx context.Context, opts driver.Tx
 	}
 }
 
-func (c *checkpointConn) busyTimeout(ctx context.Context) (int64, error) {
+func (c *managedConn) busyTimeout(ctx context.Context) (int64, error) {
 	rows, err := c.QueryContext(ctx, "PRAGMA busy_timeout", nil)
 	if err != nil {
 		return 0, err

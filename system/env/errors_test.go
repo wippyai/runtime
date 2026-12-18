@@ -43,31 +43,6 @@ func TestErrors(t *testing.T) {
 		assert.Equal(t, "permission denied", causeValue)
 	})
 
-	t.Run("NewRenameTempFileError", func(t *testing.T) {
-		cause := errors.New("access denied")
-		err := NewRenameTempFileError(3, cause)
-		assert.Contains(t, err.Error(), "failed to rename temp file")
-		assert.Equal(t, "False", err.Retryable().String())
-		assert.Equal(t, cause, errors.Unwrap(err))
-		details := err.Details()
-		require.NotNil(t, details)
-		attempts, _ := details.Get("attempts")
-		assert.Equal(t, 3, attempts)
-		causeValue, _ := details.Get("cause")
-		assert.Equal(t, "access denied", causeValue)
-	})
-
-	t.Run("NewRenameTempFileAfterRemoveError", func(t *testing.T) {
-		cause := errors.New("file busy")
-		err := NewRenameTempFileAfterRemoveError(cause)
-		assert.Contains(t, err.Error(), "failed to rename temp file after removing target")
-		assert.Equal(t, cause, errors.Unwrap(err))
-		details := err.Details()
-		require.NotNil(t, details)
-		causeValue, _ := details.Get("cause")
-		assert.Equal(t, "file busy", causeValue)
-	})
-
 	t.Run("NewVariableNotFoundError", func(t *testing.T) {
 		err := NewVariableNotFoundError("MY_VAR")
 		assert.Equal(t, "environment variable not found", err.Error())

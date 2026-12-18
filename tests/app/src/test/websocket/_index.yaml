@@ -27,6 +27,7 @@ entries:
     method: main
     modules:
       - websocket
+      - json
     imports:
       assert2: app.lib:assert
 

@@ -5,6 +5,7 @@ package retry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -618,4 +619,44 @@ func TestFirstRetryDelayCapped(t *testing.T) {
 		assert.Equal(t, 2, calls)
 		assert.Equal(t, 50*time.Millisecond, time.Since(start))
 	})
+}
+
+func TestInterceptor_ContextErrorDuringRetry(t *testing.T) {
+	for _, tc := range []struct {
+		cause    error
+		name     string
+		inResult bool
+	}{
+		{cause: context.Canceled, name: "canceled"},
+		{cause: context.DeadlineExceeded, name: "deadline in result", inResult: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				task := makeTask(runtime.Bag{"retry": map[string]any{
+					"max_attempts": 3, "initial_delay": 10, "jitter": 0,
+				}})
+				attempts := 0
+				terminal := fmt.Errorf("downstream: %w", tc.cause)
+				result, err := New().Handle(context.Background(), task, func(context.Context, runtime.Task) (*runtime.Result, error) {
+					attempts++
+					if attempts == 1 {
+						return nil, &testError{kind: apierror.Unavailable}
+					}
+					if tc.inResult {
+						return &runtime.Result{Error: terminal}, nil
+					}
+					return nil, terminal
+				})
+				require.Equal(t, 2, attempts)
+				if tc.inResult {
+					require.NoError(t, err)
+					require.NotNil(t, result)
+					require.ErrorIs(t, result.Error, tc.cause)
+				} else {
+					require.Nil(t, result)
+					require.ErrorIs(t, err, tc.cause)
+				}
+			})
+		})
+	}
 }

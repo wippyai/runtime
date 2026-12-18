@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/wippyai/runtime/cmd/internal/banner"
 	"github.com/wippyai/runtime/cmd/internal/entries"
 	"github.com/wippyai/runtime/cmd/internal/style"
+	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/runtime/internal/cachedir"
 	"github.com/wippyai/wapp"
 	"go.uber.org/zap"
@@ -294,11 +296,12 @@ func validateHubDeploymentReference(ref, root, selectedVersion, source string) e
 }
 
 // downloadHubModule resolves dependency graph for a hub reference, downloads
-// required packs into cache, updates lock metadata, and returns local pack paths.
-func downloadHubModule(ctx context.Context, ref string, registryURL string) ([]string, error) {
+// required packs into cache, updates lock metadata, and vendors the packs under
+// the lock's module directory.
+func downloadHubModule(ctx context.Context, ref string, registryURL string) error {
 	matches := hubModulePattern.FindStringSubmatch(ref)
 	if matches == nil {
-		return nil, fmt.Errorf("invalid hub module reference: %s", ref)
+		return fmt.Errorf("invalid hub module reference: %s", ref)
 	}
 
 	org := matches[1]
@@ -328,7 +331,7 @@ func downloadHubModule(ctx context.Context, ref string, registryURL string) ([]s
 		Token:   token,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create hub client for %s: %w", registryURL, err)
+		return fmt.Errorf("failed to create hub client for %s: %w", registryURL, err)
 	}
 
 	dimStyle := style.New().Foreground(8)
@@ -354,7 +357,7 @@ func downloadHubModule(ctx context.Context, ref string, registryURL string) ([]s
 		{Org: org, Name: module, Constraint: constraint},
 	}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve dependencies from %s: %w", registryURL, err)
+		return fmt.Errorf("failed to resolve dependencies from %s: %w", registryURL, err)
 	}
 
 	if len(resolved.Errors) > 0 {
@@ -362,55 +365,46 @@ func downloadHubModule(ctx context.Context, ref string, registryURL string) ([]s
 		for _, resErr := range resolved.Errors {
 			details = append(details, formatResolutionError(resErr))
 		}
-		return nil, fmt.Errorf("dependency resolution errors (%d): %s", len(resolved.Errors), strings.Join(details, "; "))
+		return fmt.Errorf("dependency resolution errors (%d): %s", len(resolved.Errors), strings.Join(details, "; "))
 	}
 
 	if len(resolved.Modules) == 0 {
-		return nil, fmt.Errorf("no modules resolved for %s/%s", org, module)
+		return fmt.Errorf("no modules resolved for %s/%s", org, module)
 	}
 
 	fmt.Printf("%s Resolved %d module(s)\n", dimStyle.Render(""), len(resolved.Modules))
 
 	cacheDir := cachedir.Dir()
-	var packPaths []string
-	var mainPackPath string
+	rootResolved := false
 
 	for _, m := range resolved.Modules {
 		moduleName := fmt.Sprintf("%s/%s", m.Org, m.Name)
 		packPath := filepath.Join(cacheDir, m.Org, fmt.Sprintf("%s-%s.wapp", m.Name, m.Version))
 
 		if err := ensureHubPackCached(downloadCtx, client, m, packPath, moduleName, registryURL); err != nil {
-			return nil, err
+			return err
 		}
 
 		isRoot := m.Org == org && m.Name == module
 		if err := updateLockFile(moduleName, m.Version, m.Digest, isRoot); err != nil {
-			return nil, err
+			return err
 		}
 
 		// A Hub reference is a deployment bootstrap, not a disposable cache run.
 		// Materialize every verified pack under the lock's vendor directory so a
 		// subsequent bare `wippy run` is fully local and uses the exact lock graph.
-		packPath, err = materializeHubRunPack(packPath, moduleName, m.Version, m.Digest, m.SizeBytes)
-		if err != nil {
-			return nil, err
+		if _, err := materializeHubRunPack(packPath, moduleName, m.Version, m.Digest, m.SizeBytes); err != nil {
+			return err
 		}
-
-		if m.Org == org && m.Name == module {
-			mainPackPath = packPath
-		} else {
-			packPaths = append(packPaths, packPath)
-		}
+		rootResolved = rootResolved || isRoot
 	}
 
-	if mainPackPath == "" {
-		return nil, fmt.Errorf("main module %s/%s not found in resolved modules", org, module)
+	if !rootResolved {
+		return fmt.Errorf("main module %s/%s not found in resolved modules", org, module)
 	}
-
-	packPaths = append(packPaths, mainPackPath)
 
 	fmt.Println()
-	return packPaths, nil
+	return nil
 }
 
 func materializeHubRunPack(sourcePath, moduleName, version, digest string, size uint64) (string, error) {
@@ -441,39 +435,34 @@ func materializeHubRunPack(sourcePath, moduleName, version, digest string, size 
 	if err != nil {
 		return "", fmt.Errorf("open cached %s@%s: %w", moduleName, version, err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(destination), ".hub-run-pack-*")
-	if err != nil {
-		_ = source.Close()
-		return "", fmt.Errorf("stage %s@%s: %w", moduleName, version, err)
-	}
-	tmpPath := tmp.Name()
-	committed := false
+	sourceClosed := false
 	defer func() {
-		_ = source.Close()
-		_ = tmp.Close()
-		if !committed {
-			_ = os.Remove(tmpPath)
+		if !sourceClosed {
+			_ = source.Close()
 		}
 	}()
-	if _, err := io.Copy(tmp, source); err != nil {
-		return "", fmt.Errorf("copy %s@%s into deployment: %w", moduleName, version, err)
-	}
-	if err := source.Close(); err != nil {
-		return "", fmt.Errorf("close cached %s@%s: %w", moduleName, version, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return "", fmt.Errorf("sync staged %s@%s: %w", moduleName, version, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close staged %s@%s: %w", moduleName, version, err)
-	}
-	if err := hub.VerifyDownloadedArtifact(tmpPath, digest, size); err != nil {
-		return "", fmt.Errorf("verify staged %s@%s: %w", moduleName, version, err)
-	}
-	if err := os.Rename(tmpPath, destination); err != nil {
+
+	err = atomicfile.Write(destination, 0o600, func(w io.Writer) error {
+		if _, err := io.Copy(w, source); err != nil {
+			return fmt.Errorf("copy %s@%s into deployment: %w", moduleName, version, err)
+		}
+		sourceClosed = true
+		if err := source.Close(); err != nil {
+			return fmt.Errorf("close cached %s@%s: %w", moduleName, version, err)
+		}
+		return nil
+	}, atomicfile.WithVerify(func(stagedPath string) error {
+		if err := hub.VerifyDownloadedArtifact(stagedPath, digest, size); err != nil {
+			return fmt.Errorf("verify staged %s@%s: %w", moduleName, version, err)
+		}
+		return nil
+	}))
+	if fileErr := (*atomicfile.Error)(nil); errors.As(err, &fileErr) {
 		return "", fmt.Errorf("install %s@%s: %w", moduleName, version, err)
 	}
-	committed = true
+	if err != nil {
+		return "", err
+	}
 	return destination, nil
 }
 
@@ -596,63 +585,6 @@ func runFromPackFile(cmd *cobra.Command, packFile string, args []string, useCase
 
 	runLogger.Info("loaded entries from pack", zap.Int("count", len(packEntries)))
 	sourcePaths, err := packSourcePaths([]string{packFile}, mainModule)
-	if err != nil {
-		return err
-	}
-	entries.ConfigureSourceLoader(ctx, sourcePaths, runLogger)
-
-	return runPackEntriesWithShutdown(ctx, loader, runLogger, packEntries, args, useCase, mainModule, commandHost(cmd), runtimeShutdown)
-}
-
-// runFromPackFiles executes runtime from multiple already resolved .wapp files.
-func runFromPackFiles(cmd *cobra.Command, packFiles []string, args []string, useCase string) (result error) {
-	memLimit := initMemoryLimit()
-
-	banner.Print(silentLogs)
-
-	logger, err := createCommandLogger()
-	if err != nil {
-		return NewCreateLoggerError(err)
-	}
-	defer func() { _ = logger.Sync() }()
-
-	logger.Info("loading pack files", zap.Strings("files", packFiles), zap.String("memory_limit", formatBytes(memLimit)))
-
-	runtimeDefaults, err := loadPackRuntimeDefaultsFromFiles(packFiles, logger)
-	if err != nil {
-		return fmt.Errorf("failed to load runtime defaults from pack metadata: %w", err)
-	}
-	if runtimeDefaults != nil {
-		logger.Info("applied runtime defaults from pack metadata", zap.Int("setting_count", len(runtimeDefaults.Keys())))
-	}
-
-	ctx, loader, runLogger, embedReg, err := bootstrapPackRuntimeWithDefaults(cmd, logger, runtimeDefaults)
-	if err != nil {
-		return err
-	}
-	defer embedReg.Close()
-	runtimeShutdown := &runShutdown{}
-	defer func() {
-		runtimeShutdown.deferCleanup(ctx, &result, loader, runLogger, silentLogs)
-	}()
-
-	mainModule := ""
-	if len(packFiles) > 0 {
-		var err error
-		mainModule, _, err = moduleIdentityFromPackFile(packFiles[len(packFiles)-1])
-		if err != nil {
-			return fmt.Errorf("failed to load main module identity from pack metadata: %w", err)
-		}
-	}
-
-	packEntries, err := loadPackEntries(packFiles, mainModule, embedReg)
-	if err != nil {
-		runLogger.Error("failed to load entries from packs", zap.Error(err))
-		return NewLoadEntriesError("pack files", err)
-	}
-
-	runLogger.Info("loaded entries from packs", zap.Int("count", len(packEntries)))
-	sourcePaths, err := packSourcePaths(packFiles, mainModule)
 	if err != nil {
 		return err
 	}

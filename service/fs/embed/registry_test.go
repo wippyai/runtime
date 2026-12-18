@@ -271,8 +271,12 @@ func TestRegistry_UnregisterModule(t *testing.T) {
 		assert.False(t, hasOld)
 		assert.True(t, hasNew)
 
-		_, err := fileOld.Read(make([]byte, 1))
-		require.Error(t, err)
+		_, err := fileOld.Stat()
+		require.NoError(t, err, "a replaced pack stays open as a superseded pack")
+
+		require.NoError(t, r.UnregisterModule("org/mod", "2.0.0"))
+		_, err = fileOld.Stat()
+		require.Error(t, err, "removing the module closes its superseded packs")
 	})
 
 	t.Run("absent module is a no-op", func(t *testing.T) {
@@ -495,4 +499,121 @@ func readerFromBytes(t *testing.T, data []byte) *wapp.Reader {
 	reader, err := wapp.NewReader(file)
 	require.NoError(t, err)
 	return reader
+}
+
+func TestRegistry_SupersededPacks(t *testing.T) {
+	id := registry.NewID("ui", "app")
+	update := func(t *testing.T, r *Registry, from, to string, files map[string]string) *os.File {
+		t.Helper()
+		reader, file := createReaderWithResourceAndFile(t, "ui", "app", files)
+		require.NoError(t, r.StagePack("mod-"+to+".wapp", "org/mod", to, reader, file))
+		require.NoError(t, r.ActivatePack("mod-"+to+".wapp"))
+		if from != "" {
+			require.NoError(t, r.UnregisterModule("org/mod", from))
+		}
+		return file
+	}
+	read := func(t *testing.T, open func(string) (fs.File, error), name string) string {
+		t.Helper()
+		file, err := open(name)
+		require.NoError(t, err)
+		defer func() { _ = file.Close() }()
+		data, err := io.ReadAll(file)
+		require.NoError(t, err)
+		return string(data)
+	}
+	closed := func(file *os.File) bool {
+		_, err := file.Stat()
+		return err != nil
+	}
+
+	t.Run("an update keeps the replaced files readable", func(t *testing.T) {
+		r := NewRegistry()
+		defer func() { _ = r.Close() }()
+		update(t, r, "", "1", map[string]string{"index.js": "entry 1", "chunk-1.js": "chunk 1", "assets/a.css": "a"})
+		update(t, r, "1", "2", map[string]string{"index.js": "entry 2", "chunk-2.js": "chunk 2"})
+
+		fsys, err := r.GetFS(id)
+		require.NoError(t, err)
+		superseded := fsys.(resourceFS)
+
+		assert.Equal(t, "entry 2", read(t, fsys.Open, "index.js"))
+		_, err = fsys.Open("chunk-1.js")
+		require.ErrorIs(t, err, fs.ErrNotExist, "the active pack is the only source of the resource itself")
+		assert.Equal(t, "chunk 1", read(t, superseded.OpenSuperseded, "chunk-1.js"))
+		assert.Equal(t, "a", read(t, superseded.OpenSuperseded, "assets/a.css"))
+
+		_, err = superseded.OpenSuperseded("assets")
+		require.ErrorIs(t, err, fs.ErrNotExist, "directories are not served from superseded packs")
+		_, err = superseded.OpenSuperseded("chunk-9.js")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("the newest superseded pack wins and the oldest leaves at the bound", func(t *testing.T) {
+		r := NewRegistry()
+		defer func() { _ = r.Close() }()
+		files := make([]*os.File, 0, maxSupersededPacks+2)
+		previous := ""
+		for i := 1; i <= maxSupersededPacks+2; i++ {
+			version := string(rune('0' + i))
+			files = append(files, update(t, r, previous, version, map[string]string{
+				"index.js":                 "entry " + version,
+				"chunk-" + version + ".js": "chunk " + version,
+				"shared.js":                "shared " + version,
+			}))
+			previous = version
+		}
+
+		fsys, err := r.GetFS(id)
+		require.NoError(t, err)
+		superseded := fsys.(resourceFS)
+
+		assert.True(t, closed(files[0]), "the pack beyond the bound is closed")
+		_, err = superseded.OpenSuperseded("chunk-1.js")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		for _, file := range files[1:] {
+			assert.False(t, closed(file))
+		}
+		assert.Equal(t, "chunk 2", read(t, superseded.OpenSuperseded, "chunk-2.js"))
+		assert.Equal(t, "shared 3", read(t, superseded.OpenSuperseded, "shared.js"))
+
+		r.mu.RLock()
+		assert.Len(t, r.superseded["org/mod"], maxSupersededPacks)
+		r.mu.RUnlock()
+	})
+
+	t.Run("an open superseded file outlives its pack", func(t *testing.T) {
+		r := NewRegistry()
+		defer func() { _ = r.Close() }()
+		first := update(t, r, "", "1", map[string]string{"chunk-1.js": "chunk 1"})
+		update(t, r, "1", "2", map[string]string{"chunk-2.js": "chunk 2"})
+
+		fsys, err := r.GetFS(id)
+		require.NoError(t, err)
+		file, err := fsys.(resourceFS).OpenSuperseded("chunk-1.js")
+		require.NoError(t, err)
+
+		require.NoError(t, r.UnregisterModule("org/mod", "2"))
+		assert.False(t, closed(first))
+		data, err := io.ReadAll(file)
+		require.NoError(t, err)
+		assert.Equal(t, "chunk 1", string(data))
+		require.NoError(t, file.Close())
+		assert.True(t, closed(first))
+
+		r.mu.RLock()
+		assert.Empty(t, r.superseded)
+		r.mu.RUnlock()
+	})
+
+	t.Run("close releases superseded packs", func(t *testing.T) {
+		r := NewRegistry()
+		defer func() { _ = r.Close() }()
+		first := update(t, r, "", "1", map[string]string{"chunk-1.js": "chunk 1"})
+		second := update(t, r, "1", "2", map[string]string{"chunk-2.js": "chunk 2"})
+
+		require.NoError(t, r.Close())
+		assert.True(t, closed(first))
+		assert.True(t, closed(second))
+	})
 }

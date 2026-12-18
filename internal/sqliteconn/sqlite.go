@@ -82,13 +82,17 @@ func (c *Connector) Attach(pool *sql.DB) {
 // Connect opens one physical connection.
 func (c *Connector) Connect(context.Context) (driver.Conn, error) {
 	conn, err := c.driver.Open(c.dsn)
-	if err == nil && c.checkpointer != nil {
-		c.checkpointer.opened.Store(true)
-		if c.adaptiveTx {
-			return withCheckpointAdmission(conn, c.checkpointer), nil
-		}
+	if err != nil {
+		return nil, err
 	}
-	return conn, err
+	if c.checkpointer != nil {
+		c.checkpointer.opened.Store(true)
+	}
+	var admission *checkpointer
+	if c.adaptiveTx {
+		admission = c.checkpointer
+	}
+	return managedConnection(conn, admission), nil
 }
 
 // Driver returns the pool-owned driver.

@@ -231,11 +231,12 @@ func runWithUseCase(cmd *cobra.Command, args []string, useCase string) (result e
 				return err
 			}
 		} else if recorded == nil {
-			packPaths, err := downloadHubModule(caller, source, registryURL)
-			if err != nil {
+			// Bootstrap writes the lock and vendors the packs; the start then
+			// continues on the locked path every later start takes.
+			if err := downloadHubModule(caller, source, registryURL); err != nil {
 				return err
 			}
-			return runFromPackFiles(cmd, packPaths, positional, useCase)
+			useLock = true
 		}
 	}
 	if useLock {

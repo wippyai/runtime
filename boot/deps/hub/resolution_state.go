@@ -263,7 +263,9 @@ func validateMaterializedDependencies(ctx context.Context, state regapi.State, m
 		}
 		version, ok := selected[definition.Component]
 		if !ok || !storedVersionSatisfies(version, definition.Version) {
-			return NewDependencyEntryInvalidError(entry.ID.String(), "selected module does not satisfy materialized declaration", definition.Component)
+			diagnostic := NewDependencyEntryInvalidError(entry.ID.String(), "selected module does not satisfy materialized declaration", definition.Component)
+			details := attrs.Bag{"reason": "materialized_declaration_mismatch"}.Merge(diagnostic.Details())
+			return apierror.WithDetails(diagnostic.Kind(), diagnostic.Error(), details)
 		}
 	}
 	return nil
