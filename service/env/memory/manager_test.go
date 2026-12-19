@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/attrs"
+	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/payload"
@@ -143,6 +144,42 @@ func TestManager_Update(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestManager_UpdatePreservesValues(t *testing.T) {
+	ctx := context.Background()
+	bus := &mockBus{}
+	dtt := &mockTranscoder{}
+	log := zap.NewNop()
+
+	mgr := NewManager(bus, dtt, log)
+
+	entry := registry.Entry{
+		ID:   registry.ID{NS: "app", Name: "memory1"},
+		Kind: envsvc.StorageMemory,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+
+	storage, ok := mgr.GetStorage(entry.ID)
+	require.True(t, ok)
+	require.NoError(t, storage.Set(ctx, "TOKEN_KEY", "secret-value"))
+
+	updated := registry.Entry{
+		ID:   entry.ID,
+		Kind: envsvc.StorageMemory,
+		Meta: attrs.NewBagFrom(map[string]any{"updated": true}),
+		Data: payload.New(nil),
+	}
+	require.NoError(t, mgr.Update(ctx, updated))
+
+	after, ok := mgr.GetStorage(entry.ID)
+	require.True(t, ok)
+	val, err := after.Get(ctx, "TOKEN_KEY")
+	require.NoError(t, err)
+	assert.Equal(t, "secret-value", val)
+}
+
 func TestManager_Delete(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		bus := &mockBus{}
@@ -230,4 +267,39 @@ func TestManager_GetStorage(t *testing.T) {
 
 	_, ok = mgr.GetStorage(registry.ID{NS: "app", Name: "nonexistent"})
 	assert.False(t, ok)
+}
+
+// recordingRegistry records the storage last registered under each id; the
+// embedded interface leaves the other methods unimplemented.
+type recordingRegistry struct {
+	env.Registry
+	storages map[registry.ID]env.Storage
+}
+
+func (r *recordingRegistry) RegisterStorage(id registry.ID, storage env.Storage) {
+	r.storages[id] = storage
+}
+
+func TestManager_UpdateRegistersTheSameStorage(t *testing.T) {
+	reg := &recordingRegistry{storages: map[registry.ID]env.Storage{}}
+	ctx := env.WithRegistry(ctxapi.NewRootContext(), reg)
+	mgr := NewManager(&mockBus{}, &mockTranscoder{}, zap.NewNop())
+	entry := registry.Entry{
+		ID:   registry.NewID("app", "memory"),
+		Kind: envsvc.StorageMemory,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+	before := reg.storages[entry.ID]
+	require.NotNil(t, before)
+	require.NoError(t, before.Set(ctx, "TOKEN_KEY", "secret-value"))
+
+	require.NoError(t, mgr.Update(ctx, entry))
+	after := reg.storages[entry.ID]
+	require.Same(t, before, after, "the registry keeps serving the storage that holds the values")
+	value, err := after.Get(ctx, "TOKEN_KEY")
+	require.NoError(t, err)
+	assert.Equal(t, "secret-value", value)
 }
