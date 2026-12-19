@@ -10,6 +10,7 @@ var (
 	ErrLoggerNotAvailable               = apierror.New(apierror.Internal, "logger not available").WithRetryable(apierror.False)
 	ErrEventBusNotAvailable             = apierror.New(apierror.Internal, "event bus not available").WithRetryable(apierror.False)
 	ErrRegistryNotAvailable             = apierror.New(apierror.Internal, "registry not available").WithRetryable(apierror.False)
+	ErrRegistryAppliesNoEnvironment     = apierror.New(apierror.Internal, "registry does not apply environment changes").WithRetryable(apierror.False)
 	ErrRelayNotAvailable                = apierror.New(apierror.Internal, "relay node not available").WithRetryable(apierror.False)
 	ErrFunctionRegistryNotAvailable     = apierror.New(apierror.Internal, "function registry not available in context").WithRetryable(apierror.False)
 	ErrEventBusNotAvailableForCluster   = apierror.New(apierror.Internal, "event bus not available for cluster").WithRetryable(apierror.False)

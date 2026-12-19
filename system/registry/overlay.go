@@ -203,6 +203,9 @@ func (r *Reg) applyOverlayLocked(ctx context.Context, owner string, expectedGene
 	if err != nil {
 		return 0, NewSortChangesError(err)
 	}
+	if sorted, err = r.withEnvironmentRefresh(snapshot, sorted); err != nil {
+		return 0, NewSortChangesError(err)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

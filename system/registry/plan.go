@@ -127,6 +127,9 @@ func (r *Reg) Plan(ctx context.Context, base registry.Version, changes registry.
 	if err := r.validateDurableTransitionAgainstOverlays(allOps); err != nil {
 		return nil, err
 	}
+	if allOps, err = r.withEnvironmentRefresh(snapshot, allOps); err != nil {
+		return nil, NewSortChangesError(err)
+	}
 	targets, digest, err := measurePlan(allOps, historyOps, resolution, effects)
 	if err != nil {
 		return nil, err
@@ -292,6 +295,14 @@ func (r *Reg) applyLocked(ctx context.Context, changes registry.ChangeSet, expec
 			planner.RollbackEffects(ctx, effects)
 		}
 		return nil, err
+	}
+	if refreshed, err := r.withEnvironmentRefresh(snapshot, allOps); err == nil {
+		allOps = refreshed
+	} else {
+		if planner != nil {
+			planner.RollbackEffects(ctx, effects)
+		}
+		return nil, NewSortChangesError(err)
 	}
 	if expect != nil {
 		if err := expect.verify(baseVersion, allOps, historyOps, resolution, effects); err != nil {

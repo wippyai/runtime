@@ -40,6 +40,28 @@ func NewApplyChangesError(err error, rollbackErr error) apierror.Error {
 		WithCause(err)
 }
 
+// NewApplyEnvironmentError creates an error when an environment change cannot
+// be applied together with the entries that resolve it. undoErr reports that the value
+// could not be restored, so the storage keeps a value its entries refused.
+func NewApplyEnvironmentError(err error, undoErr error) apierror.Error {
+	kind := apierror.Internal
+	var cause apierror.Error
+	if errors.As(err, &cause) {
+		kind = cause.Kind()
+	}
+	details := map[string]any{"cause": err.Error()}
+	message := "the environment change is not applied; it is undone"
+	if undoErr != nil {
+		kind = apierror.Internal
+		details["undo_error"] = undoErr.Error()
+		message = "the environment change is not applied and could not be undone"
+	}
+	return apierror.New(kind, message).
+		WithRetryable(apierror.False).
+		WithDetails(attrs.NewBagFrom(details)).
+		WithCause(err)
+}
+
 // NewSaveVersionError creates an error when saving a new version fails
 func NewSaveVersionError(err error, rollbackErr error) apierror.Error {
 	if rollbackErr != nil {

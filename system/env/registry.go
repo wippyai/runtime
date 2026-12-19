@@ -21,18 +21,34 @@ import (
 // as a notification for other subscribers.
 type Registry struct {
 	log             *zap.Logger
+	applier         env.Applier
 	storages        sync.Map
 	variablesByID   sync.Map
 	variablesByName sync.Map
 	variablesMu     sync.RWMutex // Keeps variable definitions and shortcuts consistent during lookups and mutations.
 }
 
+// Option configures a Registry.
+type Option func(*Registry)
+
+// WithApplier makes Set apply each value together with the registry entries
+// that resolve the variable it writes.
+func WithApplier(applier env.Applier) Option {
+	return func(r *Registry) {
+		r.applier = applier
+	}
+}
+
 // NewRegistry creates an empty registry.
-func NewRegistry(log *zap.Logger) *Registry {
+func NewRegistry(log *zap.Logger, opts ...Option) *Registry {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &Registry{log: log}
+	r := &Registry{log: log}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 func (r *Registry) getEnvName(variable *env.Variable) string {
@@ -232,11 +248,106 @@ func (r *Registry) Lookup(ctx context.Context, name string) (string, bool, error
 }
 
 func (r *Registry) Set(ctx context.Context, name string, value string) error {
-	variable, err := r.findVariable(ctx, name)
-	if err != nil {
+	if r.applier == nil {
+		_, _, err := r.write(ctx, name, value)
 		return err
 	}
-	return r.setValue(ctx, variable, value)
+	return r.applier.ApplyEnvironment(ctx, func(ctx context.Context) ([]registry.ID, func(context.Context) error, error) {
+		return r.write(ctx, name, value)
+	})
+}
+
+// write stores value for the variable name in the storage its storage writes
+// to. It returns the variables that read that key from that storage and an
+// undo restoring what the storage held, or nothing when the storage already
+// holds the value.
+func (r *Registry) write(ctx context.Context, name, value string) ([]registry.ID, func(context.Context) error, error) {
+	variable, err := r.findVariable(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if variable.ReadOnly {
+		return nil, nil, env.ErrVariableReadOnly
+	}
+	storage, err := r.GetStorage(ctx, variable.StorageID)
+	if err != nil {
+		return nil, nil, err
+	}
+	target := writeTarget(storage)
+	key := r.getEnvName(variable)
+
+	previous, err := target.Get(ctx, key)
+	held := err == nil
+	if err != nil && !errors.Is(err, env.ErrVariableNotFound) {
+		return nil, nil, err
+	}
+	if held && previous == value {
+		return nil, nil, nil
+	}
+	if err := target.Set(ctx, key, value); err != nil {
+		return nil, nil, err
+	}
+	undo := func(ctx context.Context) error {
+		if held {
+			return target.Set(ctx, key, previous)
+		}
+		return target.Delete(ctx, key)
+	}
+	return r.variablesReading(target, key), undo, nil
+}
+
+// writeTarget follows a storage chain to the storage that takes its writes.
+func writeTarget(storage env.Storage) env.Storage {
+	for {
+		chain, ok := storage.(env.StorageChain)
+		if !ok {
+			return storage
+		}
+		storages := chain.Storages()
+		if len(storages) == 0 {
+			return storage
+		}
+		storage = storages[0]
+	}
+}
+
+// readsFrom reports whether storage reads from target, itself or through a
+// storage chain.
+func readsFrom(storage, target env.Storage) bool {
+	if storage == target {
+		return true
+	}
+	chain, ok := storage.(env.StorageChain)
+	if !ok {
+		return false
+	}
+	for _, child := range chain.Storages() {
+		if readsFrom(child, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// variablesReading returns the variables that read key from target.
+func (r *Registry) variablesReading(target env.Storage, key string) []registry.ID {
+	r.variablesMu.RLock()
+	defer r.variablesMu.RUnlock()
+	var ids []registry.ID
+	r.variablesByID.Range(func(stored, _ any) bool {
+		id, _ := stored.(registry.ID)
+		variable, ok := r.loadVariable(id)
+		if !ok || r.getEnvName(variable) != key {
+			return true
+		}
+		if storage, found := r.storages.Load(variable.StorageID); found {
+			if s, ok := storage.(env.Storage); ok && readsFrom(s, target) {
+				ids = append(ids, variable.ID)
+			}
+		}
+		return true
+	})
+	return ids
 }
 
 func (r *Registry) getValue(ctx context.Context, variable *env.Variable) (string, error) {
@@ -273,20 +384,6 @@ func (r *Registry) lookupValue(ctx context.Context, variable *env.Variable) (str
 		return "", false, nil
 	}
 	return value, true, nil
-}
-
-func (r *Registry) setValue(ctx context.Context, variable *env.Variable, value string) error {
-	if variable.ReadOnly {
-		return env.ErrVariableReadOnly
-	}
-
-	storage, err := r.GetStorage(ctx, variable.StorageID)
-	if err != nil {
-		return err
-	}
-
-	envName := r.getEnvName(variable)
-	return storage.Set(ctx, envName, value)
 }
 
 func (r *Registry) All(ctx context.Context) (map[string]string, error) {

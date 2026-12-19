@@ -3,11 +3,22 @@
 package env
 
 import (
+	"context"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	lua "github.com/wippyai/go-lua"
 	ctxapi "github.com/wippyai/runtime/api/context"
+	envapi "github.com/wippyai/runtime/api/env"
+	apierror "github.com/wippyai/runtime/api/error"
+	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/security"
+	runtimelua "github.com/wippyai/runtime/runtime/lua"
+	envmem "github.com/wippyai/runtime/service/env/memory"
+	sysenv "github.com/wippyai/runtime/system/env"
+	sysreg "github.com/wippyai/runtime/system/registry"
+	"go.uber.org/zap"
 )
 
 func TestLoad(t *testing.T) {
@@ -178,4 +189,53 @@ func TestSetEmptyKey(t *testing.T) {
 	if err != nil {
 		t.Errorf("set empty key test failed: %v", err)
 	}
+}
+
+type refusingApplier struct{ undone int }
+
+func (a *refusingApplier) ApplyEnvironment(ctx context.Context, change envapi.Change) error {
+	_, undo, err := change(ctx)
+	if err != nil {
+		return err
+	}
+	if undo != nil {
+		if err := undo(ctx); err != nil {
+			return err
+		}
+		a.undone++
+	}
+	return sysreg.NewApplyEnvironmentError(apierror.New(apierror.Invalid, "address refused"), nil)
+}
+
+func TestSetReturnsTheRefusalOfAnEntryThatReadsTheVariable(t *testing.T) {
+	ctx := security.SetStrictMode(ctxapi.NewRootContext(), false)
+	applier := &refusingApplier{}
+	reg := sysenv.NewRegistry(zap.NewNop(), sysenv.WithApplier(applier))
+	storageID := registry.NewID("app", "mem")
+	reg.RegisterStorage(storageID, envmem.NewStorage(map[string]string{"PORT": "8080"}))
+	require.NoError(t, reg.RegisterVariable(envapi.Variable{ID: registry.NewID("app", "port"), Name: "PORT", StorageID: storageID}))
+	ctx = envapi.WithRegistry(ctx, reg)
+
+	lua.SetErrorMetadataExtractor(runtimelua.ErrorMetadata)
+	t.Cleanup(func() { lua.SetErrorMetadataExtractor(nil) })
+
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(ctx)
+	tbl, _ := Module.Build()
+	l.SetGlobal(Module.Name, tbl)
+	errorsTbl := l.NewTable()
+	errorsTbl.RawSetString("INVALID", lua.LString(lua.Invalid))
+	l.SetGlobal("errors", errorsTbl)
+
+	require.NoError(t, l.DoString(`
+		local ok, err = env.set("PORT", "9090")
+		assert(ok == nil, "set reports failure")
+		assert(err ~= nil, "set returns the refusal")
+		assert(err:kind() == errors.INVALID, "the refusal keeps its kind, got " .. tostring(err:kind()))
+		assert(string.find(tostring(err), "address refused", 1, true), "the message names the refusal: " .. tostring(err))
+		local val = env.get("PORT")
+		assert(val == "8080", "the value stays " .. tostring(val))
+	`))
+	assert.Equal(t, 1, applier.undone)
 }

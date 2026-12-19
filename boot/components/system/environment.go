@@ -41,7 +41,11 @@ func Environment() boot.Component {
 				}
 			}
 
-			return envapi.WithRegistry(ctx, env.NewRegistry(logger.Named("env"))), nil
+			applier, ok := reg.(envapi.Applier)
+			if !ok {
+				return ctx, ErrRegistryAppliesNoEnvironment
+			}
+			return envapi.WithRegistry(ctx, env.NewRegistry(logger.Named("env"), env.WithApplier(applier))), nil
 		},
 	})
 }

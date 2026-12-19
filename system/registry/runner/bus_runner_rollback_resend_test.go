@@ -3,15 +3,20 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/system/eventbus"
+	"go.uber.org/zap"
 )
 
 type dispatchedEntry struct {
@@ -21,8 +26,8 @@ type dispatchedEntry struct {
 }
 
 type dispatchRecorder struct {
-	mu      sync.Mutex
 	entries []dispatchedEntry
+	mu      sync.Mutex
 }
 
 func (r *dispatchRecorder) handle(evt event.Event) {
@@ -92,20 +97,87 @@ func TestBusRunner_RollbackResendsAcceptedUnchangedEntries(t *testing.T) {
 	require.Error(t, err)
 	assert.ElementsMatch(t, initial, finalState)
 
+	consumerUpdate := dispatchedEntry{kind: registry.EntryUpdate, id: consumer.ID, data: "reads-variable"}
+	restore := dispatchedEntry{kind: registry.EntryUpdate, id: variable.ID, data: "v1"}
 	var entries []dispatchedEntry
-	require.Eventually(t, func() bool {
+	var forward, restored, resent int
+	assert.Eventually(t, func() bool {
 		entries = recorder.snapshot()
-		return indexOf(entries, start, dispatchedEntry{kind: registry.EntryUpdate, id: variable.ID, data: "v1"}) >= 0
-	}, time.Second, 10*time.Millisecond)
-
-	forward := indexOf(entries, start, dispatchedEntry{kind: registry.EntryUpdate, id: consumer.ID, data: "reads-variable"})
-	require.GreaterOrEqual(t, forward, 0, "the transaction dispatches the consumer")
-	restored := indexOf(entries, start, dispatchedEntry{kind: registry.EntryUpdate, id: variable.ID, data: "v1"})
-	resent := indexOf(entries, forward+1, dispatchedEntry{kind: registry.EntryUpdate, id: consumer.ID, data: "reads-variable"})
-	require.GreaterOrEqual(t, resent, 0, "rollback dispatches the consumer again")
+		forward = indexOf(entries, start, consumerUpdate)
+		restored = indexOf(entries, start, restore)
+		resent = -1
+		if forward >= 0 {
+			resent = indexOf(entries, forward+1, consumerUpdate)
+		}
+		return forward >= 0 && restored >= 0 && resent >= 0
+	}, time.Second, 10*time.Millisecond, "the transaction dispatches the consumer, and rollback restores the variable and dispatches the consumer again")
 	assert.Greater(t, resent, restored, "the consumer is built again after the variable is restored")
 
 	value, ok := component.getConfig(variable.ID)
 	require.True(t, ok)
 	assert.Equal(t, "v1", value)
+}
+
+func TestBusRunner_RollbackAfterRefusedCommitResendsUnchangedEntries(t *testing.T) {
+	ctx, cancel := context.WithCancel(ctxapi.NewRootContext())
+	defer cancel()
+	bus := eventbus.NewBus()
+	awaitSvc := eventbus.NewAwaitService(bus)
+	require.NoError(t, awaitSvc.Start(ctx))
+	defer func() { _ = awaitSvc.Stop() }()
+	ctx = event.WithAwaitService(ctx, awaitSvc)
+
+	busRunner := NewBusRunner(bus, zap.NewNop(), newTestBuilder(nil),
+		WithDispatchPolicy(internalDispatchPolicy()),
+		WithTransactionParticipants(func() []string { return []string{"participant"} }),
+		WithEventWaitTimeout(time.Second))
+	component := newTestComponent(bus)
+	defer attachComponent(ctx, t, bus, component)()
+	recorder := &dispatchRecorder{}
+	recording, err := eventbus.NewSubscriber(ctx, bus, registry.System, "", recorder.handle)
+	require.NoError(t, err)
+	defer recording.Close()
+
+	var refuseCommit atomic.Bool
+	participant, err := eventbus.NewSubscriber(ctx, bus, registry.System, "registry.(begin|commit|discard)", func(evt event.Event) {
+		reply := event.Event{System: registry.System, Kind: registry.TxAccept, Path: evt.Path + "/participant"}
+		if evt.Kind == registry.TxCommit && refuseCommit.Load() {
+			reply.Kind = registry.TxReject
+			reply.Data = errors.New("commit refused")
+		}
+		bus.Send(ctx, reply)
+	})
+	require.NoError(t, err)
+	defer participant.Close()
+
+	variable := createEntry(registry.ParseID("component/listener/variable"), "listener", "v1")
+	consumer := createEntry(registry.ParseID("component/listener/consumer"), "listener", "reads-variable")
+	_, err = busRunner.Transition(ctx, nil, registry.ChangeSet{
+		{Kind: registry.EntryCreate, Entry: variable},
+		{Kind: registry.EntryCreate, Entry: consumer},
+	}, nil)
+	require.NoError(t, err)
+	start := len(recorder.snapshot())
+
+	refuseCommit.Store(true)
+	_, err = busRunner.Transition(ctx, registry.State{variable, consumer}, registry.ChangeSet{
+		{Kind: registry.EntryUpdate, Entry: createEntry(variable.ID, "listener", "v2")},
+		{Kind: registry.EntryUpdate, Entry: consumer},
+	}, nil)
+	require.Error(t, err)
+
+	consumerUpdate := dispatchedEntry{kind: registry.EntryUpdate, id: consumer.ID, data: "reads-variable"}
+	restore := dispatchedEntry{kind: registry.EntryUpdate, id: variable.ID, data: "v1"}
+	var restored, resent int
+	assert.Eventually(t, func() bool {
+		entries := recorder.snapshot()
+		forward := indexOf(entries, start, consumerUpdate)
+		restored = indexOf(entries, start, restore)
+		resent = -1
+		if forward >= 0 {
+			resent = indexOf(entries, forward+1, consumerUpdate)
+		}
+		return restored >= 0 && resent >= 0
+	}, time.Second, 10*time.Millisecond, "rollback restores the variable and dispatches the consumer again")
+	assert.Greater(t, resent, restored)
 }

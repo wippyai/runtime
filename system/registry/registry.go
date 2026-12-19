@@ -5,6 +5,7 @@ package registry
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -129,6 +130,73 @@ func (r *Reg) sortWithIndex(fromState registry.State, cs registry.ChangeSet) (re
 		}
 	}
 	return r.builder.SortChangeSet(fromState, cs)
+}
+
+// withEnvironmentRefresh adds to ops an update for every resident entry that
+// resolves environment values through an env definition ops creates, updates
+// or deletes, so the entry is built again against the changed environment in
+// the same transition, and orders the result. The updates leave history alone
+// and follow the definitions they read through. Caller must hold applyMu;
+// snapshot is the state ops apply to.
+func (r *Reg) withEnvironmentRefresh(snapshot registry.State, ops registry.ChangeSet) (registry.ChangeSet, error) {
+	index := r.dependencyIndex(snapshot)
+	if !index.TouchesEnvironment(ops) {
+		return ops, nil
+	}
+	stateMap := topology.NewStateMap(snapshot)
+	refresh := topology.EnvironmentRefresh(stateMap, index, ops)
+	if len(refresh) == 0 {
+		return ops, nil
+	}
+	r.log.Info("applying again the entries that read changed environment definitions", zap.Int("entries", len(refresh)))
+	combined := appendRefreshOperations(append(registry.ChangeSet(nil), ops...), stateMap, refreshIDs(refresh))
+	return r.sortWithRefresh(snapshot, combined, index, refresh)
+}
+
+// environmentRefresh returns the ordered updates for the resident entries
+// that resolve environment values through an env definition in changes, other
+// than those changes touches.
+func (r *Reg) environmentRefresh(snapshot registry.State, index *topology.DepIndex, changes registry.ChangeSet) (registry.ChangeSet, error) {
+	stateMap := topology.NewStateMap(snapshot)
+	refresh := topology.EnvironmentRefresh(stateMap, index, changes)
+	if len(refresh) == 0 {
+		return nil, nil
+	}
+	return r.sortWithRefresh(snapshot, appendRefreshOperations(nil, stateMap, refreshIDs(refresh)), index, refresh)
+}
+
+type refreshSortBuilder interface {
+	SortChangeSetWithRefresh(registry.State, registry.ChangeSet, *topology.DepIndex, map[registry.ID][]registry.ID) (registry.ChangeSet, error)
+}
+
+// sortWithRefresh orders cs, in which the updates refresh names apply
+// unchanged entries again; see topology.StateBuilder.SortChangeSetWithRefresh.
+func (r *Reg) sortWithRefresh(snapshot registry.State, cs registry.ChangeSet, index *topology.DepIndex, refresh map[registry.ID][]registry.ID) (registry.ChangeSet, error) {
+	if builder, ok := r.builder.(refreshSortBuilder); ok {
+		return builder.SortChangeSetWithRefresh(snapshot, cs, index, refresh)
+	}
+	return r.sortWithIndex(snapshot, cs)
+}
+
+func refreshIDs(refresh map[registry.ID][]registry.ID) []registry.ID {
+	ids := make([]registry.ID, 0, len(refresh))
+	for id := range refresh {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+	return ids
+}
+
+// dependencyIndex returns the inverse-dependency index of snapshot, the
+// committed state. Caller must hold applyMu.
+func (r *Reg) dependencyIndex(snapshot registry.State) *topology.DepIndex {
+	if r.depIndex == nil {
+		r.rebuildDepIndex()
+	}
+	if r.depIndex != nil {
+		return r.depIndex
+	}
+	return topology.BuildDepIndex(snapshot, r.resolver)
 }
 
 // --- EntryReader Interface Implementation ---
@@ -443,6 +511,14 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 			planner.RollbackEffects(ctx, preparedEff)
 		}
 		return preflightErr
+	}
+	if refreshed, refreshErr := r.withEnvironmentRefresh(snapshot, allOps); refreshErr == nil {
+		allOps = refreshed
+	} else {
+		if planner != nil {
+			planner.RollbackEffects(ctx, preparedEff)
+		}
+		return NewSortChangesError(refreshErr)
 	}
 
 	r.mu.Lock()
@@ -964,6 +1040,13 @@ func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abor
 
 	if len(cs) == 0 {
 		return from, nil, nil
+	}
+
+	if cs, terr = r.withEnvironmentRefresh(from, cs); terr != nil {
+		if abort != nil {
+			abort(ctx)
+		}
+		return nil, nil, NewSortChangesError(terr)
 	}
 
 	state, err := r.runner.Transition(ctx, from, cs, abort)

@@ -36,7 +36,12 @@ type DepIndex struct {
 	variableNames map[string]map[registry.ID]struct{}
 	// variableStorages holds the storage each variable reads its value from.
 	variableStorages map[registry.ID]registry.ID
-	ownDeps          map[registry.ID]entryDepKeys
+	// envDefinitions holds the env.variable and env.storage.* entries.
+	envDefinitions map[registry.ID]struct{}
+	// templatedVariables holds the variables that name their storage through
+	// an environment placeholder.
+	templatedVariables map[registry.ID]struct{}
+	ownDeps            map[registry.ID]entryDepKeys
 }
 
 type entryDepKeys struct {
@@ -152,6 +157,18 @@ func (d *DepIndex) Patch(changeSet registry.ChangeSet, resolver registry.Depende
 func (d *DepIndex) add(entry registry.Entry, resolver registry.DependencyResolver) {
 	keys := extractDepKeys(entry, resolver)
 	d.ownDeps[entry.ID] = keys
+	if isEnvDefinition(entry.Kind) {
+		if d.envDefinitions == nil {
+			d.envDefinitions = make(map[registry.ID]struct{})
+		}
+		d.envDefinitions[entry.ID] = struct{}{}
+	}
+	if envVariableStorageTemplated(entry) {
+		if d.templatedVariables == nil {
+			d.templatedVariables = make(map[registry.ID]struct{})
+		}
+		d.templatedVariables[entry.ID] = struct{}{}
+	}
 	if name := envVariableName(entry); name != "" {
 		if d.variables == nil {
 			d.variables = make(map[registry.ID]string)
@@ -191,6 +208,8 @@ func (d *DepIndex) remove(entryID registry.ID) {
 		return
 	}
 	delete(d.ownDeps, entryID)
+	delete(d.envDefinitions, entryID)
+	delete(d.templatedVariables, entryID)
 	if name, variable := d.variables[entryID]; variable {
 		delete(d.variables, entryID)
 		delete(d.variableStorages, entryID)
