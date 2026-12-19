@@ -511,6 +511,54 @@ func TestEnvironmentContractStorageEdgeStopsAtTheVariablesOwnStorage(t *testing.
 	})
 }
 
+// A consumer can name a variable by its ID instead of its variable name; the
+// runtime resolves both. The storage behind a variable referenced by ID is
+// ordered before the consumer the same way, with a relative ID resolved in the
+// consumer's namespace.
+func TestEnvironmentContractOrdersStorageBeforeConsumerOfVariableReferencedByID(t *testing.T) {
+	storage := registry.Entry{ID: registry.ParseID("cfg:static"), Kind: "env.storage.static", Data: payload.New(map[string]any{})}
+	variable := registry.Entry{ID: registry.ParseID("cfg:var"), Kind: "env.variable", Data: payload.New(map[string]any{
+		"variable": "HTTP_ADDR", "storage": "cfg:static",
+	})}
+	resolver := environmentContractResolver(t)
+	require.NoError(t, resolver.RegisterPattern(registry.DependencyPattern{Path: "data.storage"}))
+	builder := NewStateBuilder(zap.NewNop(), resolver)
+	baseline := registry.State{storage, variable}
+
+	for name, consumer := range map[string]registry.Entry{
+		"placeholder with a full ID":                      {ID: registry.ParseID("app:web"), Kind: "http.service", Data: payload.New(map[string]any{"addr": "${env:cfg:var}"})},
+		"directive with a full ID":                        {ID: registry.ParseID("app:web"), Kind: "http.service", Data: payload.New(map[string]any{"addr_env": "cfg:var"})},
+		"placeholder with an ID relative to the consumer": {ID: registry.ParseID("cfg:aaa_web"), Kind: "http.service", Data: payload.New(map[string]any{"addr": "${env:var}"})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changes := registry.ChangeSet{
+				{Kind: registry.EntryCreate, Entry: consumer},
+				{Kind: registry.EntryUpdate, Entry: storage},
+			}
+			for _, index := range []*DepIndex{nil, BuildDepIndex(baseline, resolver)} {
+				sorted, err := builder.SortChangeSetWithIndex(baseline, changes, index)
+				require.NoError(t, err)
+				require.Len(t, sorted, 2)
+				require.Equal(t, storage.ID, sorted[0].Entry.ID, "the storage is applied before the consumer of its variable")
+			}
+		})
+	}
+
+	t.Run("a relative ID resolved in another namespace adds no edge", func(t *testing.T) {
+		// app:web's ${env:var} resolves to app:var, which does not exist.
+		consumer := registry.Entry{ID: registry.ParseID("app:web"), Kind: "http.service", Data: payload.New(map[string]any{"addr": "${env:var}"})}
+		changes := registry.ChangeSet{
+			{Kind: registry.EntryUpdate, Entry: storage},
+			{Kind: registry.EntryCreate, Entry: consumer},
+		}
+		for _, index := range []*DepIndex{nil, BuildDepIndex(baseline, resolver)} {
+			sorted, err := builder.SortChangeSetWithIndex(baseline, changes, index)
+			require.NoError(t, err)
+			require.Equal(t, consumer.ID, sorted[0].Entry.ID, "with no edge the order is by id")
+		}
+	})
+}
+
 // The sort reads storage edges either from a maintained index or from the
 // state itself. While variables, their storages and their consumers are
 // created, updated, moved between storages and deleted in random change sets,
@@ -536,7 +584,11 @@ func TestEnvironmentContractSortPathsAgreeWithStorageEdges(t *testing.T) {
 			}
 			return registry.Entry{ID: id, Kind: "env.variable", Data: payload.New(data)}
 		default:
-			return registry.Entry{ID: id, Kind: "test.consumer", Data: payload.New(map[string]any{"addr": fmt.Sprintf("${env:KEY%d}", rng.Intn(3))})}
+			reference := fmt.Sprintf("KEY%d", rng.Intn(3))
+			if rng.Intn(3) == 0 {
+				reference = fmt.Sprintf("entry%d", rng.Intn(12))
+			}
+			return registry.Entry{ID: id, Kind: "test.consumer", Data: payload.New(map[string]any{"addr": "${env:" + reference + "}"})}
 		}
 	}
 	requireSameOrder := func(t *testing.T, step int, want, got registry.ChangeSet) {

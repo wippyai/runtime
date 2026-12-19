@@ -74,11 +74,14 @@ func environmentFallbackKey(namespace, name string) string {
 // providers for referenced names, not every entry's payload. Rejected candidates
 // never mutate this committed provider index.
 //
-// Each name maps to its declaring variables and to the storage each of them
-// reads from. The variable can be resident and unchanged while its storage is
-// part of the change set; the storage target orders a consumer of the name
-// after that storage. Targets outside the change set create no edge.
-func environmentVariablesForChanges(from registry.State, changes registry.ChangeSet, index *DepIndex, keys map[registry.ID]entryDepKeys) map[string][]registry.ID {
+// It also returns the storage each referenced variable reads from, keyed by the
+// variable's ID, for variables referenced by name and for references that name
+// no variable and resolve to a variable's ID. A consumer resolves its value
+// through that storage when it is applied, and the variable can be resident and
+// unchanged while its storage is part of the change set; visitDependencyKeys
+// orders the consumer after that storage. Targets outside the change set
+// create no edge.
+func environmentVariablesForChanges(from registry.State, changes registry.ChangeSet, index *DepIndex, keys map[registry.ID]entryDepKeys) (map[string][]registry.ID, map[registry.ID]registry.ID) {
 	var variables map[string][]registry.ID
 	for _, declared := range keys {
 		for _, name := range declared.env {
@@ -89,23 +92,13 @@ func environmentVariablesForChanges(from registry.State, changes registry.Change
 		}
 	}
 	if variables == nil {
-		return nil
+		return nil, nil
 	}
 	byID := make(map[registry.ID]string)
-	var storages map[registry.ID]registry.ID
-	declareStorage := func(variable registry.ID, storage registry.ID) {
-		if storages == nil {
-			storages = make(map[registry.ID]registry.ID)
-		}
-		storages[variable] = storage
-	}
 	if index != nil {
 		for name := range variables {
 			for id := range index.variableNames[name] {
 				byID[id] = name
-				if storage, declared := index.variableStorages[id]; declared {
-					declareStorage(id, storage)
-				}
 			}
 		}
 	} else {
@@ -115,40 +108,88 @@ func environmentVariablesForChanges(from registry.State, changes registry.Change
 					continue
 				}
 				byID[entry.ID] = name
-				if storage := envVariableStorage(entry); storage != (registry.ID{}) {
-					declareStorage(entry.ID, storage)
-				}
 			}
 		}
 	}
 	// Same-ID replacement input is normalized by operation kind, not execution
 	// order. Apply removals first so a replacement keeps its new declaration.
-	for _, operation := range changes {
+	changed := make(map[registry.ID]*registry.Entry, len(changes))
+	for i, operation := range changes {
 		if operation.Kind == registry.EntryDelete {
 			delete(byID, operation.Entry.ID)
-			delete(storages, operation.Entry.ID)
+			if _, replaced := changed[operation.Entry.ID]; !replaced {
+				changed[operation.Entry.ID] = nil
+			}
+			continue
 		}
+		changed[operation.Entry.ID] = &changes[i].Entry
 	}
 	for _, operation := range changes {
 		if operation.Kind == registry.EntryDelete {
 			continue
 		}
 		name := envVariableName(operation.Entry)
-		delete(storages, operation.Entry.ID)
 		if _, referenced := variables[name]; referenced {
 			byID[operation.Entry.ID] = name
-			if storage := envVariableStorage(operation.Entry); storage != (registry.ID{}) {
-				declareStorage(operation.Entry.ID, storage)
-			}
 		} else {
 			delete(byID, operation.Entry.ID)
 		}
 	}
 	for id, name := range byID {
 		variables[name] = append(variables[name], id)
-		if storage, declared := storages[id]; declared {
-			variables[name] = append(variables[name], storage)
+	}
+
+	// The variables whose storage matters: those referenced by name, and the
+	// IDs that unmatched references resolve to from each consumer.
+	wanted := make(map[registry.ID]struct{}, len(byID))
+	for id := range byID {
+		wanted[id] = struct{}{}
+	}
+	for source, declared := range keys {
+		for _, name := range declared.env {
+			if len(variables[name]) > 0 {
+				continue
+			}
+			if kind, value := parseDependency(name); kind == "direct" {
+				wanted[resolveDependencyID(source.NS, value)] = struct{}{}
+			}
 		}
 	}
-	return variables
+
+	var storages map[registry.ID]registry.ID
+	declare := func(variable, storage registry.ID) {
+		if storage == (registry.ID{}) {
+			return
+		}
+		if storages == nil {
+			storages = make(map[registry.ID]registry.ID)
+		}
+		storages[variable] = storage
+	}
+	if index != nil {
+		for id := range wanted {
+			if _, isChanged := changed[id]; isChanged {
+				continue
+			}
+			if storage, declared := index.variableStorages[id]; declared {
+				declare(id, storage)
+			}
+		}
+	} else {
+		for _, entry := range from {
+			if _, want := wanted[entry.ID]; !want {
+				continue
+			}
+			if _, isChanged := changed[entry.ID]; isChanged {
+				continue
+			}
+			declare(entry.ID, envVariableStorage(entry))
+		}
+	}
+	for id, entry := range changed {
+		if _, want := wanted[id]; want && entry != nil {
+			declare(id, envVariableStorage(*entry))
+		}
+	}
+	return variables, storages
 }

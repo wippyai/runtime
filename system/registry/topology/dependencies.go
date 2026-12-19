@@ -12,7 +12,7 @@ import (
 // adjacency list. It is the low-allocation path for validation and auditing;
 // callers that need materialized edges should use ResolveDependencies.
 func VisitDependencies(state registry.StateMap, resolver registry.DependencyResolver, visit func(source, target registry.ID) error) error {
-	return visitDependencyKeys(state, dependencyKeys(state, resolver), nil, visit)
+	return visitDependencyKeys(state, dependencyKeys(state, resolver), nil, nil, visit)
 }
 
 func dependencyKeys(state registry.StateMap, resolver registry.DependencyResolver) map[registry.ID]entryDepKeys {
@@ -45,10 +45,14 @@ func (d *DepIndex) VisitDependencies(state registry.StateMap, changes registry.C
 			delete(keys, change.Entry.ID)
 		}
 	}
-	return visitDependencyKeys(state, keys, nil, visit)
+	return visitDependencyKeys(state, keys, nil, nil, visit)
 }
 
-func visitDependencyKeys(state registry.StateMap, keysBySource map[registry.ID]entryDepKeys, variables map[string][]registry.ID, visit func(source, target registry.ID) error) error {
+// variableStorages maps a variable's ID to the storage it reads from; an edge
+// to a variable then also orders the consumer after that storage. It is nil
+// outside change set sorting, where the state holds the variable and its own
+// storage edge already.
+func visitDependencyKeys(state registry.StateMap, keysBySource map[registry.ID]entryDepKeys, variables map[string][]registry.ID, variableStorages map[registry.ID]registry.ID, visit func(source, target registry.ID) error) error {
 	var needGroups, needNamespace, needEnv bool
 	for _, keys := range keysBySource {
 		needGroups = needGroups || len(keys.groups) != 0
@@ -116,10 +120,19 @@ func visitDependencyKeys(state registry.StateMap, keysBySource map[registry.ID]e
 			seen[target] = visitMark
 			return visit(id, target)
 		}
+		addVariable := func(target registry.ID) error {
+			if err := add(target); err != nil {
+				return err
+			}
+			if storage, declared := variableStorages[target]; declared {
+				return add(storage)
+			}
+			return nil
+		}
 		for _, name := range keys.env {
 			if targets := variables[name]; len(targets) > 0 {
 				for _, target := range targets {
-					if err := add(target); err != nil {
+					if err := addVariable(target); err != nil {
 						return err
 					}
 				}
@@ -140,7 +153,7 @@ func visitDependencyKeys(state registry.StateMap, keysBySource map[registry.ID]e
 					}
 				}
 			default:
-				if err := add(resolveDependencyID(id.NS, value)); err != nil {
+				if err := addVariable(resolveDependencyID(id.NS, value)); err != nil {
 					return err
 				}
 			}
