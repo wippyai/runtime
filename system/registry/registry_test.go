@@ -965,7 +965,7 @@ func TestInMemoryRegistry_Rollback(t *testing.T) {
 		return toState, nil
 	}
 
-	err := reg.rollback(context.Background(), fromState, toState)
+	err := reg.rollback(context.Background(), fromState, toState, nil)
 	if err != nil {
 		t.Errorf("Unexpected error during rollback: %v", err)
 	}
@@ -975,7 +975,7 @@ func TestInMemoryRegistry_Rollback(t *testing.T) {
 		return nil, errors.New("rollback failed")
 	}
 
-	err = reg.rollback(context.Background(), fromState, toState)
+	err = reg.rollback(context.Background(), fromState, toState, nil)
 	if err == nil {
 		t.Fatal("Expected error during failed rollback")
 	}
@@ -1003,7 +1003,7 @@ func TestInMemoryRegistry_TransitionState(t *testing.T) {
 		return toState, nil
 	}
 
-	newState, err := reg.transitionState(context.Background(), fromState, toState, nil)
+	newState, _, err := reg.transitionState(context.Background(), fromState, toState, nil)
 	if err != nil {
 		t.Errorf("Unexpected error during transition: %v", err)
 	}
@@ -1016,7 +1016,7 @@ func TestInMemoryRegistry_TransitionState(t *testing.T) {
 		return fromState, nil
 	}
 
-	newState, err = reg.transitionState(context.Background(), fromState, fromState, nil)
+	newState, _, err = reg.transitionState(context.Background(), fromState, fromState, nil)
 	if err != nil {
 		t.Errorf("Unexpected error during transition with no changes: %v", err)
 	}
@@ -1029,7 +1029,7 @@ func TestInMemoryRegistry_TransitionState(t *testing.T) {
 		return nil, errors.New("transition failed")
 	}
 
-	_, err = reg.transitionState(context.Background(), fromState, toState, nil)
+	_, _, err = reg.transitionState(context.Background(), fromState, toState, nil)
 	if err == nil {
 		t.Fatal("Expected error during failed transition")
 	}

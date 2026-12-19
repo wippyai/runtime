@@ -459,7 +459,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	if err != nil {
 		r.log.Error("failed to apply squashed changeset", zap.Error(err))
 		if newState != nil && ctx.Err() == nil {
-			if rerr := r.rollback(ctx, newState, r.state); rerr != nil {
+			if rerr := r.rollback(ctx, newState, r.state, nil); rerr != nil {
 				return NewApplyVersionChangesError(err, rerr)
 			}
 		}
@@ -469,7 +469,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	if planner != nil {
 		if err := planner.CommitEffects(ctx, preparedEff); err != nil {
 			r.log.Error("failed to commit effects", zap.Error(err))
-			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState))
+			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, allOps))
 		}
 	}
 
@@ -483,7 +483,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	}
 	if headUpdateErr != nil {
 		headErr := NewSetHeadError(targetVersion.ID(), headUpdateErr)
-		if compensationErr := r.abortTransition(ctx, planner, preparedEff, newState); compensationErr != nil {
+		if compensationErr := r.abortTransition(ctx, planner, preparedEff, newState, allOps); compensationErr != nil {
 			return NewApplyVersionChangesError(headErr, compensationErr)
 		}
 		return headErr
@@ -756,11 +756,11 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	}
 
 	finalState := topology.StateMapToSlice(stateMap)
-	newState, err := r.transitionState(ctx, r.state, finalState, effectAbort(planner, preparedEff))
+	newState, dispatched, err := r.transitionState(ctx, r.state, finalState, effectAbort(planner, preparedEff))
 	if err != nil {
 		r.log.Error("failed to load state", zap.String("version", targetVersion.String()), zap.Error(err))
 		if newState != nil && ctx.Err() == nil {
-			if rerr := r.rollback(ctx, newState, r.state); rerr != nil {
+			if rerr := r.rollback(ctx, newState, r.state, nil); rerr != nil {
 				return NewLoadStateError(err, rerr)
 			}
 		}
@@ -770,7 +770,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	if planner != nil {
 		if err := planner.CommitEffects(ctx, preparedEff); err != nil {
 			r.log.Error("failed to commit load-state effects", zap.Error(err))
-			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState))
+			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
 		}
 	}
 
@@ -784,7 +784,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		headCheckErr = cas.CompareAndSetHead(targetVersion, targetVersion)
 	}
 	if headCheckErr != nil {
-		return NewSaveVersionError(headCheckErr, r.abortTransition(ctx, planner, preparedEff, newState))
+		return NewSaveVersionError(headCheckErr, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
 	}
 	if planner != nil {
 		if finalizeErr := planner.FinalizeEffects(ctx, preparedEff); finalizeErr != nil {
@@ -907,18 +907,35 @@ func effectAbort(planner *regexp.Planner, effects []registry.Effect) func(contex
 // abortTransition undoes a transition whose listener operations were accepted
 // but which cannot be kept: effects roll back first, for the same reason as
 // effectAbort, then listener state returns to the committed state.
-func (r *Reg) abortTransition(ctx context.Context, planner *regexp.Planner, effects []registry.Effect, newState registry.State) error {
+func (r *Reg) abortTransition(ctx context.Context, planner *regexp.Planner, effects []registry.Effect, newState registry.State, dispatched registry.ChangeSet) error {
 	if planner != nil {
 		planner.RollbackEffects(ctx, effects)
 	}
-	return r.rollback(ctx, newState, r.state)
+	return r.rollback(ctx, newState, r.state, dispatched)
 }
 
-// rollback state desync between actual state in system and state in history
-func (r *Reg) rollback(ctx context.Context, from, to registry.State) error {
+// rollback returns listeners from one state to another. Dispatched holds the
+// operations listeners accepted on the way to from; each entry among them that
+// both states hold unchanged is dispatched again after the entries it depends
+// on are restored.
+func (r *Reg) rollback(ctx context.Context, from, to registry.State, dispatched registry.ChangeSet) error {
 	r.log.Debug("attempting to rollback")
 
-	partial, err := r.transitionState(ctx, from, to, nil)
+	var ids map[registry.ID]struct{}
+	if len(dispatched) > 0 {
+		ids = make(map[registry.ID]struct{}, len(dispatched))
+		for _, op := range dispatched {
+			ids[op.Entry.ID] = struct{}{}
+		}
+	}
+	cs, err := topology.RollbackChangeSet(r.builder, from, to, ids)
+	if err != nil {
+		return NewComputeTransitionError(err)
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+	partial, err := r.runner.Transition(ctx, from, cs, nil)
 	if err == nil {
 		return nil // success
 	}
@@ -932,7 +949,9 @@ func (r *Reg) rollback(ctx context.Context, from, to registry.State) error {
 	return err
 }
 
-func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abort func(context.Context)) (registry.State, error) {
+// transitionState dispatches the delta from one state to another and returns
+// the resulting state with the operations it dispatched.
+func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abort func(context.Context)) (registry.State, registry.ChangeSet, error) {
 	r.log.Debug("transitioning state")
 
 	cs, terr := r.builder.BuildDelta(from, to)
@@ -940,14 +959,15 @@ func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abor
 		if abort != nil {
 			abort(ctx)
 		}
-		return nil, NewComputeTransitionError(terr)
+		return nil, nil, NewComputeTransitionError(terr)
 	}
 
 	if len(cs) == 0 {
-		return from, nil
+		return from, nil, nil
 	}
 
-	return r.runner.Transition(ctx, from, cs, abort)
+	state, err := r.runner.Transition(ctx, from, cs, abort)
+	return state, cs, err
 }
 
 func (r *Reg) Current() (registry.Version, error) {

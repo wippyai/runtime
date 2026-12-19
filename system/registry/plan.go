@@ -330,7 +330,7 @@ func (r *Reg) applyLocked(ctx context.Context, changes registry.ChangeSet, expec
 	if err != nil {
 		r.log.Error("failed to apply changes", zap.Error(err))
 		if newState != nil && ctx.Err() == nil {
-			if rerr := r.rollback(ctx, newState, r.state); rerr != nil {
+			if rerr := r.rollback(ctx, newState, r.state, nil); rerr != nil {
 				return nil, NewApplyChangesError(err, rerr)
 			}
 		}
@@ -340,7 +340,7 @@ func (r *Reg) applyLocked(ctx context.Context, changes registry.ChangeSet, expec
 	if planner != nil {
 		if err := planner.CommitEffects(ctx, preparedEff); err != nil {
 			r.log.Error("failed to commit effects", zap.Error(err))
-			return nil, NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState))
+			return nil, NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, allOps))
 		}
 	}
 
@@ -361,7 +361,7 @@ func (r *Reg) applyLocked(ctx context.Context, changes registry.ChangeSet, expec
 		}
 		if saveErr != nil {
 			r.log.Error("failed to save new version", zap.Error(saveErr))
-			return nil, NewSaveVersionError(saveErr, r.abortTransition(ctx, planner, preparedEff, newState))
+			return nil, NewSaveVersionError(saveErr, r.abortTransition(ctx, planner, preparedEff, newState, allOps))
 		}
 		if planner != nil {
 			if finalizeErr := planner.FinalizeEffects(ctx, preparedEff); finalizeErr != nil {

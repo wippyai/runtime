@@ -14,6 +14,7 @@ import (
 	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/registry"
+	"github.com/wippyai/runtime/system/registry/topology"
 	"go.uber.org/zap"
 )
 
@@ -21,7 +22,7 @@ import (
 type runnerBuilder interface {
 	ValidateOperation(registry.StateMap, registry.Operation) error
 	ApplyOperation(registry.StateMap, registry.Operation) (registry.StateMap, error)
-	BuildDelta(registry.State, registry.State) (registry.ChangeSet, error)
+	topology.DeltaSorter
 }
 
 // privateStateBuilder can update the runner's unshared transaction map without
@@ -137,6 +138,7 @@ func (br *BusRunner) Transition(
 ) (registry.State, error) {
 	currentState := newStateMap(initialState)
 	originalState := newStateMap(initialState) // Keep a copy of the original state for rollbacks
+	accepted := make(map[registry.ID]struct{}, len(cs))
 
 	txPath := br.nextTransactionPath()
 	txParticipants, err := br.registryTransactionParticipants()
@@ -168,8 +170,9 @@ func (br *BusRunner) Transition(
 			newState, opErr := br.applyOperation(ctx, currentState, op)
 			if opErr == nil {
 				currentState = newState
+				accepted[op.Entry.ID] = struct{}{}
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, ctxErr)
+					rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, accepted, abort, ctxErr)
 					return stateMapToSlice(rolled), ctxErr
 				}
 				progressed = true
@@ -183,7 +186,7 @@ func (br *BusRunner) Transition(
 				continue
 			}
 			if ctx.Err() != nil {
-				rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, opErr)
+				rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, accepted, abort, opErr)
 				return stateMapToSlice(rolled), opErr
 			}
 			if isDeferrable(opErr) {
@@ -204,7 +207,7 @@ func (br *BusRunner) Transition(
 		if fatalErr != nil {
 			br.log.Error("operation failed, initiating rollback", zap.Error(fatalErr))
 			runAbort(ctx, abort)
-			rolled := br.rollback(ctx, originalState, fatalState)
+			rolled := br.rollback(ctx, originalState, fatalState, accepted)
 			if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, fatalErr); discardErr != nil {
 				br.log.Error("failed to discard transaction", zap.Error(discardErr))
 			}
@@ -231,7 +234,7 @@ func (br *BusRunner) Transition(
 				zap.Strings("unresolved", idStrings(unresolved)),
 				zap.Error(finalErr))
 			runAbort(ctx, abort)
-			rolled := br.rollback(ctx, originalState, currentState)
+			rolled := br.rollback(ctx, originalState, currentState, accepted)
 			if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, finalErr); discardErr != nil {
 				br.log.Error("failed to discard transaction", zap.Error(discardErr))
 			}
@@ -242,17 +245,17 @@ func (br *BusRunner) Transition(
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, ctxErr)
+		rolled := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, accepted, abort, ctxErr)
 		return stateMapToSlice(rolled), ctxErr
 	}
 	if err := br.dispatchTransaction(ctx, txParticipants, registry.TxCommit, txPath, nil); err != nil {
 		br.log.Error("transaction commit failed, initiating rollback", zap.Error(err))
 		if ctx.Err() != nil {
-			newState := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, abort, err)
+			newState := br.cancelTransition(ctx, txParticipants, txPath, originalState, currentState, accepted, abort, err)
 			return stateMapToSlice(newState), err
 		}
 		runAbort(ctx, abort)
-		newState := br.rollback(ctx, originalState, currentState)
+		newState := br.rollback(ctx, originalState, currentState, accepted)
 		if discardErr := br.dispatchTransaction(ctx, txParticipants, registry.TxDiscard, txPath, err); discardErr != nil {
 			br.log.Error("failed to discard transaction after commit failure", zap.Error(discardErr))
 		}
@@ -267,6 +270,7 @@ func (br *BusRunner) cancelTransition(
 	participants []string,
 	txPath event.Path,
 	originalState, currentState registry.StateMap,
+	accepted map[registry.ID]struct{},
 	abort func(context.Context),
 	cause error,
 ) registry.StateMap {
@@ -274,7 +278,7 @@ func (br *BusRunner) cancelTransition(
 	defer cancel()
 
 	runAbort(cleanupCtx, abort)
-	rolled := br.rollback(cleanupCtx, originalState, currentState)
+	rolled := br.rollback(cleanupCtx, originalState, currentState, accepted)
 	if err := br.dispatchTransaction(cleanupCtx, participants, registry.TxDiscard, txPath, cause); err != nil {
 		br.log.Error("failed to discard canceled transaction", zap.Error(err))
 	}
@@ -574,18 +578,19 @@ func (br *BusRunner) applyPrivateStateOperation(state registry.StateMap, op regi
 	return br.builder.ApplyOperation(state, op)
 }
 
+// rollback returns listeners to originalState. Besides the entries whose data
+// differs, every accepted entry that the transaction left unchanged is
+// dispatched again: its listener built it against the transaction's changes
+// and builds it again after the entries it depends on are restored.
 func (br *BusRunner) rollback(
 	ctx context.Context,
 	originalState, currentState registry.StateMap,
+	accepted map[registry.ID]struct{},
 ) registry.StateMap {
 	br.log.Debug("starting rollback")
 
-	// Convert states to registry.State format for BuildDelta
 	fromState := stateMapToSlice(currentState)
-	toState := stateMapToSlice(originalState)
-
-	// Use BuildDelta to generate ordered operations
-	delta, err := br.builder.BuildDelta(fromState, toState)
+	delta, err := topology.RollbackChangeSet(br.builder, fromState, stateMapToSlice(originalState), accepted)
 	if err != nil {
 		br.log.Error("failed to build rollback delta", zap.Error(err))
 		return currentState
