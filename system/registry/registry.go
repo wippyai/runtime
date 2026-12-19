@@ -5,6 +5,7 @@ package registry
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -129,6 +130,73 @@ func (r *Reg) sortWithIndex(fromState registry.State, cs registry.ChangeSet) (re
 		}
 	}
 	return r.builder.SortChangeSet(fromState, cs)
+}
+
+// withEnvironmentRefresh adds to ops an update for every resident entry that
+// resolves environment values through an env definition ops creates, updates
+// or deletes, so the entry is built again against the changed environment in
+// the same transition, and orders the result. The updates leave history alone
+// and follow the definitions they read through. Caller must hold applyMu;
+// snapshot is the state ops apply to.
+func (r *Reg) withEnvironmentRefresh(snapshot registry.State, ops registry.ChangeSet) (registry.ChangeSet, error) {
+	index := r.dependencyIndex(snapshot)
+	if !index.TouchesEnvironment(ops) {
+		return ops, nil
+	}
+	stateMap := topology.NewStateMap(snapshot)
+	refresh := topology.EnvironmentRefresh(stateMap, index, ops)
+	if len(refresh) == 0 {
+		return ops, nil
+	}
+	r.log.Info("applying again the entries that read changed environment definitions", zap.Int("entries", len(refresh)))
+	combined := appendRefreshOperations(append(registry.ChangeSet(nil), ops...), stateMap, refreshIDs(refresh))
+	return r.sortWithRefresh(snapshot, combined, index, refresh)
+}
+
+// environmentRefresh returns the ordered updates for the resident entries
+// that resolve environment values through an env definition in changes, other
+// than those changes touches.
+func (r *Reg) environmentRefresh(snapshot registry.State, index *topology.DepIndex, changes registry.ChangeSet) (registry.ChangeSet, error) {
+	stateMap := topology.NewStateMap(snapshot)
+	refresh := topology.EnvironmentRefresh(stateMap, index, changes)
+	if len(refresh) == 0 {
+		return nil, nil
+	}
+	return r.sortWithRefresh(snapshot, appendRefreshOperations(nil, stateMap, refreshIDs(refresh)), index, refresh)
+}
+
+type refreshSortBuilder interface {
+	SortChangeSetWithRefresh(registry.State, registry.ChangeSet, *topology.DepIndex, map[registry.ID][]registry.ID) (registry.ChangeSet, error)
+}
+
+// sortWithRefresh orders cs, in which the updates refresh names apply
+// unchanged entries again; see topology.StateBuilder.SortChangeSetWithRefresh.
+func (r *Reg) sortWithRefresh(snapshot registry.State, cs registry.ChangeSet, index *topology.DepIndex, refresh map[registry.ID][]registry.ID) (registry.ChangeSet, error) {
+	if builder, ok := r.builder.(refreshSortBuilder); ok {
+		return builder.SortChangeSetWithRefresh(snapshot, cs, index, refresh)
+	}
+	return r.sortWithIndex(snapshot, cs)
+}
+
+func refreshIDs(refresh map[registry.ID][]registry.ID) []registry.ID {
+	ids := make([]registry.ID, 0, len(refresh))
+	for id := range refresh {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+	return ids
+}
+
+// dependencyIndex returns the inverse-dependency index of snapshot, the
+// committed state. Caller must hold applyMu.
+func (r *Reg) dependencyIndex(snapshot registry.State) *topology.DepIndex {
+	if r.depIndex == nil {
+		r.rebuildDepIndex()
+	}
+	if r.depIndex != nil {
+		return r.depIndex
+	}
+	return topology.BuildDepIndex(snapshot, r.resolver)
 }
 
 // --- EntryReader Interface Implementation ---
@@ -444,6 +512,14 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 		}
 		return preflightErr
 	}
+	if refreshed, refreshErr := r.withEnvironmentRefresh(snapshot, allOps); refreshErr == nil {
+		allOps = refreshed
+	} else {
+		if planner != nil {
+			planner.RollbackEffects(ctx, preparedEff)
+		}
+		return NewSortChangesError(refreshErr)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -459,7 +535,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	if err != nil {
 		r.log.Error("failed to apply squashed changeset", zap.Error(err))
 		if newState != nil && ctx.Err() == nil {
-			if rerr := r.rollback(ctx, newState, r.state); rerr != nil {
+			if rerr := r.rollback(ctx, newState, r.state, nil); rerr != nil {
 				return NewApplyVersionChangesError(err, rerr)
 			}
 		}
@@ -469,7 +545,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	if planner != nil {
 		if err := planner.CommitEffects(ctx, preparedEff); err != nil {
 			r.log.Error("failed to commit effects", zap.Error(err))
-			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState))
+			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, allOps))
 		}
 	}
 
@@ -483,7 +559,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	}
 	if headUpdateErr != nil {
 		headErr := NewSetHeadError(targetVersion.ID(), headUpdateErr)
-		if compensationErr := r.abortTransition(ctx, planner, preparedEff, newState); compensationErr != nil {
+		if compensationErr := r.abortTransition(ctx, planner, preparedEff, newState, allOps); compensationErr != nil {
 			return NewApplyVersionChangesError(headErr, compensationErr)
 		}
 		return headErr
@@ -756,11 +832,11 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	}
 
 	finalState := topology.StateMapToSlice(stateMap)
-	newState, err := r.transitionState(ctx, r.state, finalState, effectAbort(planner, preparedEff))
+	newState, dispatched, err := r.transitionState(ctx, r.state, finalState, effectAbort(planner, preparedEff))
 	if err != nil {
 		r.log.Error("failed to load state", zap.String("version", targetVersion.String()), zap.Error(err))
 		if newState != nil && ctx.Err() == nil {
-			if rerr := r.rollback(ctx, newState, r.state); rerr != nil {
+			if rerr := r.rollback(ctx, newState, r.state, nil); rerr != nil {
 				return NewLoadStateError(err, rerr)
 			}
 		}
@@ -770,7 +846,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	if planner != nil {
 		if err := planner.CommitEffects(ctx, preparedEff); err != nil {
 			r.log.Error("failed to commit load-state effects", zap.Error(err))
-			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState))
+			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
 		}
 	}
 
@@ -784,7 +860,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		headCheckErr = cas.CompareAndSetHead(targetVersion, targetVersion)
 	}
 	if headCheckErr != nil {
-		return NewSaveVersionError(headCheckErr, r.abortTransition(ctx, planner, preparedEff, newState))
+		return NewSaveVersionError(headCheckErr, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
 	}
 	if planner != nil {
 		if finalizeErr := planner.FinalizeEffects(ctx, preparedEff); finalizeErr != nil {
@@ -907,18 +983,35 @@ func effectAbort(planner *regexp.Planner, effects []registry.Effect) func(contex
 // abortTransition undoes a transition whose listener operations were accepted
 // but which cannot be kept: effects roll back first, for the same reason as
 // effectAbort, then listener state returns to the committed state.
-func (r *Reg) abortTransition(ctx context.Context, planner *regexp.Planner, effects []registry.Effect, newState registry.State) error {
+func (r *Reg) abortTransition(ctx context.Context, planner *regexp.Planner, effects []registry.Effect, newState registry.State, dispatched registry.ChangeSet) error {
 	if planner != nil {
 		planner.RollbackEffects(ctx, effects)
 	}
-	return r.rollback(ctx, newState, r.state)
+	return r.rollback(ctx, newState, r.state, dispatched)
 }
 
-// rollback state desync between actual state in system and state in history
-func (r *Reg) rollback(ctx context.Context, from, to registry.State) error {
+// rollback returns listeners from one state to another. Dispatched holds the
+// operations listeners accepted on the way to from; each entry among them that
+// both states hold unchanged is dispatched again after the entries it depends
+// on are restored.
+func (r *Reg) rollback(ctx context.Context, from, to registry.State, dispatched registry.ChangeSet) error {
 	r.log.Debug("attempting to rollback")
 
-	partial, err := r.transitionState(ctx, from, to, nil)
+	var ids map[registry.ID]struct{}
+	if len(dispatched) > 0 {
+		ids = make(map[registry.ID]struct{}, len(dispatched))
+		for _, op := range dispatched {
+			ids[op.Entry.ID] = struct{}{}
+		}
+	}
+	cs, err := topology.RollbackChangeSet(r.builder, from, to, ids)
+	if err != nil {
+		return NewComputeTransitionError(err)
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+	partial, err := r.runner.Transition(ctx, from, cs, nil)
 	if err == nil {
 		return nil // success
 	}
@@ -932,7 +1025,9 @@ func (r *Reg) rollback(ctx context.Context, from, to registry.State) error {
 	return err
 }
 
-func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abort func(context.Context)) (registry.State, error) {
+// transitionState dispatches the delta from one state to another and returns
+// the resulting state with the operations it dispatched.
+func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abort func(context.Context)) (registry.State, registry.ChangeSet, error) {
 	r.log.Debug("transitioning state")
 
 	cs, terr := r.builder.BuildDelta(from, to)
@@ -940,14 +1035,22 @@ func (r *Reg) transitionState(ctx context.Context, from, to registry.State, abor
 		if abort != nil {
 			abort(ctx)
 		}
-		return nil, NewComputeTransitionError(terr)
+		return nil, nil, NewComputeTransitionError(terr)
 	}
 
 	if len(cs) == 0 {
-		return from, nil
+		return from, nil, nil
 	}
 
-	return r.runner.Transition(ctx, from, cs, abort)
+	if cs, terr = r.withEnvironmentRefresh(from, cs); terr != nil {
+		if abort != nil {
+			abort(ctx)
+		}
+		return nil, nil, NewSortChangesError(terr)
+	}
+
+	state, err := r.runner.Transition(ctx, from, cs, abort)
+	return state, cs, err
 }
 
 func (r *Reg) Current() (registry.Version, error) {

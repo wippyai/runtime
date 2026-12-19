@@ -43,8 +43,31 @@ func (b *StateBuilder) SortChangeSet(fromState registry.State, changeSet registr
 // the changeset has no delete operations, because source-side constraints
 // only apply to deletes.
 func (b *StateBuilder) SortChangeSetWithIndex(fromState registry.State, changeSet registry.ChangeSet, depIdx *DepIndex) (registry.ChangeSet, error) {
+	return b.SortChangeSetWithRefresh(fromState, changeSet, depIdx, nil)
+}
+
+// SortChangeSetWithRefresh sorts a changeset in which some updates apply an
+// unchanged entry again because entries it reads through change. refresh maps
+// the ID of each such update to the IDs whose operations it reads through.
+//
+// A refresh update keeps its dependency on the entries it reads: it never
+// lets go of a dependency, so the rule that runs live dependents before a
+// deleted dependency leaves it out. It runs after each listed operation, so
+// it is built against the change, unless that operation depends on it.
+// A nil depIdx is built from fromState when the changeset deletes entries.
+func (b *StateBuilder) SortChangeSetWithRefresh(fromState registry.State, changeSet registry.ChangeSet, depIdx *DepIndex, refresh map[registry.ID][]registry.ID) (registry.ChangeSet, error) {
 	if len(changeSet) == 0 {
 		return changeSet, nil
+	}
+	if depIdx == nil && hasDeleteOp(changeSet) {
+		depIdx = BuildDepIndex(fromState, b.resolver)
+	}
+	isRefresh := func(op registry.Operation) bool {
+		if op.Kind != registry.EntryUpdate {
+			return false
+		}
+		_, ok := refresh[op.Entry.ID]
+		return ok
 	}
 
 	// Defense in depth: operate on a copy normalized to a stable lexicographic
@@ -155,6 +178,11 @@ func (b *StateBuilder) SortChangeSetWithIndex(fromState registry.State, changeSe
 					if kind != registry.EntryUpdate && kind != registry.EntryDelete {
 						continue
 					}
+					if isRefresh(changeSet[dependentIndex]) {
+						// It runs after the delete through its cause edge.
+						hasDependentMutation = true
+						continue
+					}
 					hasDependentMutation = true
 					for _, deleteIndex := range deleteIndexes {
 						addConstraint(dependentIndex, deleteIndex)
@@ -174,6 +202,35 @@ func (b *StateBuilder) SortChangeSetWithIndex(fromState registry.State, changeSe
 			ids = append(ids, id)
 		}
 		return nil, NewReplacementDependencyCycleError(ids)
+	}
+
+	// Refresh updates follow the operations they read through. A cause that
+	// depends on the refreshed entry keeps its order before it. Every edge is
+	// decided against the constraints above, so the result does not depend on
+	// the order the edges are considered in.
+	var causeEdges [][2]int
+	for i, operation := range changeSet {
+		if !isRefresh(operation) {
+			continue
+		}
+		var reachable map[int]struct{}
+		for _, causeID := range refresh[operation.Entry.ID] {
+			for _, causeIndex := range opIndexesByID[causeID] {
+				if causeIndex == i {
+					continue
+				}
+				if reachable == nil {
+					reachable = reachableFrom(constraints, i)
+				}
+				if _, dependsOnRefresh := reachable[causeIndex]; dependsOnRefresh {
+					continue
+				}
+				causeEdges = append(causeEdges, [2]int{causeIndex, i})
+			}
+		}
+	}
+	for _, edge := range causeEdges {
+		addConstraint(edge[0], edge[1])
 	}
 
 	order, ok := stableTopologicalOrder(len(changeSet), constraints)
@@ -227,6 +284,23 @@ func unsatisfiableReplacementCycleIDs(
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
 	return ids
+}
+
+// reachableFrom returns the operations that must follow from under constraints.
+func reachableFrom(constraints map[int]map[int]struct{}, from int) map[int]struct{} {
+	seen := map[int]struct{}{from: {}}
+	stack := []int{from}
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for next := range constraints[current] {
+			if _, ok := seen[next]; !ok {
+				seen[next] = struct{}{}
+				stack = append(stack, next)
+			}
+		}
+	}
+	return seen
 }
 
 func hasConstraintPath(constraints map[int]map[int]struct{}, from, target int, seen map[int]struct{}) bool {

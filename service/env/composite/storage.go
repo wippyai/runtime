@@ -16,8 +16,11 @@ type Storage struct {
 	storages []env.Storage
 }
 
-// Verify Storage implements env.Storage
-var _ env.Storage = (*Storage)(nil)
+// Verify Storage implements env.Storage and env.StorageChain
+var (
+	_ env.Storage      = (*Storage)(nil)
+	_ env.StorageChain = (*Storage)(nil)
+)
 
 // NewStorage creates a composite storage from multiple underlying storages.
 // At least one storage must be provided.
@@ -32,6 +35,11 @@ func NewStorage(storages []env.Storage) (*Storage, error) {
 	return &Storage{
 		storages: copied,
 	}, nil
+}
+
+// Storages returns the storages it reads from, in order; writes go to the first.
+func (s *Storage) Storages() []env.Storage {
+	return append([]env.Storage(nil), s.storages...)
 }
 
 // Get retrieves a value by searching storages in order.

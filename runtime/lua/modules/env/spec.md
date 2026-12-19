@@ -55,11 +55,14 @@ Sets the value of an environment variable.
 | Permission denied | errors.PERMISSION_DENIED | no |
 | No context | errors.INTERNAL | no |
 | Registry not found | errors.INTERNAL | no |
+| A registry entry that reads the variable refuses the value | kind of the refusal, usually errors.INVALID | no |
+| The refused value could not be removed from storage | errors.INTERNAL | no |
 
 **Notes:**
 - Subject to security policy restrictions
 - May write to runtime-managed storage, not OS environment
 - Overwrites existing values
+- Registry entries that read the variable are applied again with the value before `set` returns; when one refuses it, the value is not stored, the entries keep their previous values, and `set` returns the error
 
 ### get_all() → table, error
 

@@ -12,7 +12,7 @@ import (
 // Duplicate names retain runtime's first-registrant policy; static topology
 // conservatively orders consumers after all declarants, not an invented winner.
 func envVariableName(entry registry.Entry) string {
-	if entry.Kind != "env.variable" {
+	if entry.Kind != envVariableKind {
 		return ""
 	}
 	if entry.Data != nil {
@@ -38,7 +38,7 @@ func envVariableName(entry registry.Entry) string {
 // the zero ID when the entry declares none. A consumer of the variable resolves
 // its value through that storage when it is applied.
 func envVariableStorage(entry registry.Entry) registry.ID {
-	if entry.Kind != "env.variable" || entry.Data == nil {
+	if entry.Kind != envVariableKind || entry.Data == nil {
 		return registry.ID{}
 	}
 	switch data := entry.Data.Data().(type) {

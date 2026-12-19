@@ -1097,15 +1097,29 @@ func (b *testBuilder) BuildDelta(from, to registry.State) (registry.ChangeSet, e
 		}
 	}
 
-	// Sort deletes by reverse dependency order (dependents first)
-	if b.resolver != nil && len(deleteOps) > 0 {
-		deleteOps = b.sortDeletesByDependency(deleteOps)
-	}
-
 	result := make(registry.ChangeSet, 0, len(deleteOps)+len(otherOps))
 	result = append(result, deleteOps...)
 	result = append(result, otherOps...)
+	return b.SortChangeSet(from, result)
+}
 
+// SortChangeSet puts deletes first, in reverse dependency order when a
+// resolver is set, and keeps creates and updates in their given order.
+func (b *testBuilder) SortChangeSet(_ registry.State, cs registry.ChangeSet) (registry.ChangeSet, error) {
+	var deleteOps, otherOps []registry.Operation
+	for _, op := range cs {
+		if op.Kind == registry.EntryDelete {
+			deleteOps = append(deleteOps, op)
+		} else {
+			otherOps = append(otherOps, op)
+		}
+	}
+	if b.resolver != nil && len(deleteOps) > 0 {
+		deleteOps = b.sortDeletesByDependency(deleteOps)
+	}
+	result := make(registry.ChangeSet, 0, len(cs))
+	result = append(result, deleteOps...)
+	result = append(result, otherOps...)
 	return result, nil
 }
 
