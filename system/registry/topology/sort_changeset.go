@@ -277,9 +277,9 @@ func dependencyUniverse(entries []registry.Entry, resolver registry.DependencyRe
 		state[entry.ID] = entry
 	}
 	keys := dependencyKeys(state, resolver)
-	variables := environmentVariablesForChanges(from, changes, index, keys)
+	variables, storages := environmentVariablesForChanges(from, changes, index, keys)
 	result := make(map[registry.ID][]registry.ID, len(state))
-	_ = visitDependencyKeys(state, keys, variables, func(source, target registry.ID) error {
+	_ = visitDependencyKeys(state, keys, variables, storages, func(source, target registry.ID) error {
 		result[source] = append(result[source], target)
 		return nil
 	})
