@@ -4,12 +4,15 @@ package composite
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wippyai/runtime/api/env"
+	"github.com/wippyai/runtime/service/env/file"
 	"github.com/wippyai/runtime/service/env/memory"
 	envos "github.com/wippyai/runtime/service/env/os"
 )
@@ -196,22 +199,50 @@ func TestStorage_ListPriorityOrder(t *testing.T) {
 	assert.Equal(t, "first_value", values["SHARED_VAR"])
 }
 
-func TestStorage_CachesValues(t *testing.T) {
-	memStorage := memory.NewStorage(map[string]string{"CACHED_VAR": "cached_value"})
+func TestStorage_GetReadsChildStoragesOnEveryCall(t *testing.T) {
+	ctx := context.Background()
+	primary := memory.NewStorage(nil)
+	fallback := memory.NewStorage(map[string]string{"VAR": "fallback_value"})
 
-	storage, err := NewStorage([]env.Storage{memStorage})
+	storage, err := NewStorage([]env.Storage{primary, fallback})
 	require.NoError(t, err)
 
-	value1, err := storage.Get(context.Background(), "CACHED_VAR")
+	value, err := storage.Get(ctx, "VAR")
 	require.NoError(t, err)
-	assert.Equal(t, "cached_value", value1)
+	assert.Equal(t, "fallback_value", value)
 
-	err = memStorage.Set(context.Background(), "CACHED_VAR", "updated_value")
+	require.NoError(t, fallback.Set(ctx, "VAR", "updated_fallback"))
+	value, err = storage.Get(ctx, "VAR")
+	require.NoError(t, err)
+	assert.Equal(t, "updated_fallback", value)
+
+	require.NoError(t, primary.Set(ctx, "VAR", "primary_value"))
+	value, err = storage.Get(ctx, "VAR")
+	require.NoError(t, err)
+	assert.Equal(t, "primary_value", value)
+
+	require.NoError(t, primary.Delete(ctx, "VAR"))
+	require.NoError(t, fallback.Delete(ctx, "VAR"))
+	_, err = storage.Get(ctx, "VAR")
+	require.ErrorIs(t, err, env.ErrVariableNotFound)
+}
+
+func TestStorage_GetReadsFileChanges(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), ".env")
+	require.NoError(t, os.WriteFile(path, []byte("VAR=first\n"), 0o600))
+
+	storage, err := NewStorage([]env.Storage{file.NewStorage(path, false, 0, 0)})
 	require.NoError(t, err)
 
-	value2, err := storage.Get(context.Background(), "CACHED_VAR")
+	value, err := storage.Get(ctx, "VAR")
 	require.NoError(t, err)
-	assert.Equal(t, "cached_value", value2)
+	assert.Equal(t, "first", value)
+
+	require.NoError(t, os.WriteFile(path, []byte("VAR=second\n"), 0o600))
+	value, err = storage.Get(ctx, "VAR")
+	require.NoError(t, err)
+	assert.Equal(t, "second", value)
 }
 
 func TestStorage_Concurrent(t *testing.T) {
@@ -250,19 +281,6 @@ func BenchmarkStorage_Get(b *testing.B) {
 	mem := memory.NewStorage(map[string]string{"KEY": "value"})
 	storage, _ := NewStorage([]env.Storage{mem})
 	ctx := context.Background()
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_, _ = storage.Get(ctx, "KEY")
-	}
-}
-
-func BenchmarkStorage_GetCached(b *testing.B) {
-	mem := memory.NewStorage(map[string]string{"KEY": "value"})
-	storage, _ := NewStorage([]env.Storage{mem})
-	ctx := context.Background()
-
-	_, _ = storage.Get(ctx, "KEY")
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
