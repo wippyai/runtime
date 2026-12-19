@@ -1292,7 +1292,3 @@ func TestRegistry_All_WithStorageError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, result, "key")
 }
-
-// The registry does not subscribe to the event bus; definitions change only
-// through direct registration calls. Publishing env events on the bus must not
-// alter or remove definitions set directly.

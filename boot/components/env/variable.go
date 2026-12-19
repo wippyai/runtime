@@ -12,6 +12,7 @@ import (
 	regapi "github.com/wippyai/runtime/api/registry"
 	bootpkg "github.com/wippyai/runtime/boot"
 	bootcore "github.com/wippyai/runtime/boot/components/core"
+	bootsys "github.com/wippyai/runtime/boot/components/system"
 	envsvc "github.com/wippyai/runtime/service/env"
 	"go.uber.org/zap"
 )
@@ -19,7 +20,7 @@ import (
 func Variable() boot.Component {
 	return boot.New(boot.P{
 		Name:      VariableName,
-		DependsOn: []boot.Name{bootcore.RegistryName},
+		DependsOn: []boot.Name{bootsys.EnvironmentName, bootcore.RegistryName},
 		Load: func(ctx context.Context) (context.Context, error) {
 			logger := logapi.GetLogger(ctx)
 			dtt := payload.GetTranscoder(ctx)

@@ -362,3 +362,27 @@ func TestVariableManager_Delete(t *testing.T) {
 		assert.Contains(t, err.Error(), "unsupported entry kind")
 	})
 }
+
+func TestVariableManager_Update_ChangesRegistryBeforeReturning(t *testing.T) {
+	log := zap.NewNop()
+	reg := sysenv.NewRegistry(log)
+	storageID := registry.ParseID("app:storage")
+	reg.RegisterStorage(storageID, &mockStorage{data: map[string]string{}})
+	ctx := newSyncTestContext(reg)
+
+	entry := registry.Entry{
+		ID:   registry.ParseID("app:my_var"),
+		Kind: envsvc.Variable,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+	original := &env.Variable{ID: entry.ID, Name: "MY_VAR", StorageID: storageID, DefaultValue: "original"}
+	require.NoError(t, NewVariableManager(&mockBus{}, &mockTranscoder{variable: original}, log).Add(ctx, entry))
+
+	updated := &env.Variable{ID: entry.ID, Name: "MY_VAR", StorageID: storageID, DefaultValue: "updated"}
+	require.NoError(t, NewVariableManager(&mockBus{}, &mockTranscoder{variable: updated}, log).Update(ctx, entry))
+
+	value, err := reg.Get(ctx, "MY_VAR")
+	require.NoError(t, err)
+	assert.Equal(t, "updated", value)
+}
