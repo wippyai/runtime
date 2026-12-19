@@ -31,7 +31,7 @@ func TestTokenStoreBootEnvSigningMatchesUpdate(t *testing.T) {
 	ctx := ctxapi.NewRootContext()
 	bus := eventbus.NewBus()
 	t.Cleanup(bus.Stop)
-	envreg := sysenv.NewRegistry(bus, zap.NewNop())
+	envreg := sysenv.NewRegistry(zap.NewNop())
 	ctx = envapi.WithRegistry(ctx, envreg)
 	dtt := &jsonTranscoder{}
 	resources := newTestResourceRegistry()

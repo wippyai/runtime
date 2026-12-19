@@ -4,25 +4,22 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/env"
-	"github.com/wippyai/runtime/api/event"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/registry"
-	relayapi "github.com/wippyai/runtime/api/relay"
-	"github.com/wippyai/runtime/system/eventbus"
-	"github.com/wippyai/runtime/system/relay"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
 
-// mockStorage implements env.Storage for testing with thread safety
+// mockStorage implements env.Storage for testing with thread safety.
 type mockStorage struct {
 	data  map[string]string
 	mutex sync.RWMutex
@@ -65,53 +62,34 @@ func (m *mockStorage) List(_ context.Context) (map[string]string, error) {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 
-	result := make(map[string]string)
+	result := make(map[string]string, len(m.data))
 	for k, v := range m.data {
 		result[k] = v
 	}
 	return result, nil
 }
 
-func setupTestRegistry() (*Registry, event.Bus, context.Context) {
-	logger := zap.NewNop()
-	bus := eventbus.NewBus()
-	reg := NewRegistry(bus, logger)
+func setupTestRegistry() (*Registry, context.Context) {
+	reg := NewRegistry(zap.NewNop())
 	ctx := ctxapi.NewRootContext()
-	ctx = relayapi.WithNode(ctx, relay.NewNode("test"))
-	return reg, bus, ctx
-}
-
-// safeStop safely stops the registry and logs any errors
-func safeStop(t *testing.T, reg *Registry) {
-	if err := reg.Stop(); err != nil {
-		t.Logf("failed to stop registry: %v", err)
-	}
+	return reg, ctx
 }
 
 func TestRegistry_Get_VariableWithName(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer func() {
-		if err := reg.Stop(); err != nil {
-			t.Logf("failed to stop registry: %v", err)
-		}
-	}()
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage
 	storage := newMockStorage(map[string]string{
 		"test_var": "test_value",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable with Name
 	variable := env.Variable{
 		ID:        registry.ParseID("app:my_var"),
 		Name:      "test_var", // getEnvName() will return this
 		StorageID: storageID,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("test_var", variable.ID) // Stored under Name
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	// Can access by Name
 	value, err := reg.Get(ctx, "test_var")
@@ -125,29 +103,20 @@ func TestRegistry_Get_VariableWithName(t *testing.T) {
 }
 
 func TestRegistry_Get_VariableWithoutName(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer func() {
-		if err := reg.Stop(); err != nil {
-			t.Logf("failed to stop registry: %v", err)
-		}
-	}()
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage
 	storage := newMockStorage(map[string]string{
 		"app:my_var": "id_value", // Storage key is full ID string
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable without Name
 	variable := env.Variable{
 		ID:        registry.ParseID("app:my_var"),
 		Name:      "", // Empty name - getEnvName() will return ID.String()
 		StorageID: storageID,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("app:my_var", variable.ID) // Stored under full ID string
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	// Can access by full ID string
 	value, err := reg.Get(ctx, "app:my_var")
@@ -156,35 +125,25 @@ func TestRegistry_Get_VariableWithoutName(t *testing.T) {
 
 	// Cannot access by short name (not registered)
 	_, err = reg.Get(ctx, "my_var")
-	require.Error(t, err)
-	assert.Equal(t, env.ErrVariableNotFound, err)
+	require.ErrorIs(t, err, env.ErrVariableNotFound)
 }
 
 func TestRegistry_Set_VariableWithName(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer func() {
-		if err := reg.Stop(); err != nil {
-			t.Logf("failed to stop registry: %v", err)
-		}
-	}()
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage
 	storage := newMockStorage(map[string]string{
 		"test_var": "initial_value",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable with Name
 	variable := env.Variable{
 		ID:        registry.ParseID("app:my_var"),
 		Name:      "test_var",
 		StorageID: storageID,
 		ReadOnly:  false,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("test_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	// Can set by Name
 	err := reg.Set(ctx, "test_var", "new_value")
@@ -206,25 +165,21 @@ func TestRegistry_Set_VariableWithName(t *testing.T) {
 }
 
 func TestRegistry_Set_VariableWithoutName(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage
 	storage := newMockStorage(map[string]string{
 		"app:my_var": "initial_value",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable without Name
 	variable := env.Variable{
+		ID:        registry.ParseID("app:my_var"),
 		Name:      "",
 		StorageID: storageID,
 		ReadOnly:  false,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("app:my_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	// Can set by full ID string
 	err := reg.Set(ctx, "app:my_var", "new_value")
@@ -237,25 +192,21 @@ func TestRegistry_Set_VariableWithoutName(t *testing.T) {
 }
 
 func TestRegistry_ReadOnlyVariable(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage
 	storage := newMockStorage(map[string]string{
 		"readonly_var": "readonly_value",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register read-only variable
 	variable := env.Variable{
+		ID:        registry.ParseID("app:readonly_var"),
 		Name:      "readonly_var",
 		StorageID: storageID,
 		ReadOnly:  true,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("readonly_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	// Can read
 	value, err := reg.Get(ctx, "readonly_var")
@@ -264,28 +215,23 @@ func TestRegistry_ReadOnlyVariable(t *testing.T) {
 
 	// Cannot write
 	err = reg.Set(ctx, "readonly_var", "new_value")
-	require.Error(t, err)
-	assert.Equal(t, env.ErrVariableReadOnly, err)
+	require.ErrorIs(t, err, env.ErrVariableReadOnly)
 }
 
 func TestRegistry_DefaultValue(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage without the variable
 	storage := newMockStorage(map[string]string{})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable with default value
 	variable := env.Variable{
+		ID:           registry.ParseID("app:default_var"),
 		Name:         "default_var",
 		StorageID:    storageID,
 		DefaultValue: "default_value",
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("default_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	// Should return default value when not in storage
 	value, err := reg.Get(ctx, "default_var")
@@ -301,43 +247,32 @@ func TestRegistry_DefaultValue(t *testing.T) {
 }
 
 func TestRegistry_Lookup(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{
 		"existing_var": "existing_value",
 		"empty_var":    "",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variables with unique IDs
-	existingVar := env.Variable{
+	require.NoError(t, reg.RegisterVariable(env.Variable{
 		ID:        registry.ParseID("app:existing_var"),
 		Name:      "existing_var",
 		StorageID: storageID,
-	}
-	reg.variablesByID.Store(existingVar.ID, existingVar)
-	reg.variablesByName.Store("existing_var", existingVar.ID)
-
-	emptyVar := env.Variable{
+	}))
+	require.NoError(t, reg.RegisterVariable(env.Variable{
 		ID:           registry.ParseID("app:empty_var"),
 		Name:         "empty_var",
 		StorageID:    storageID,
 		DefaultValue: "should_not_use",
-	}
-	reg.variablesByID.Store(emptyVar.ID, emptyVar)
-	reg.variablesByName.Store("empty_var", emptyVar.ID)
-
-	missingVar := env.Variable{
+	}))
+	require.NoError(t, reg.RegisterVariable(env.Variable{
 		ID:           registry.ParseID("app:missing_var"),
 		Name:         "missing_var",
 		StorageID:    storageID,
 		DefaultValue: "default_for_missing",
-	}
-	reg.variablesByID.Store(missingVar.ID, missingVar)
-	reg.variablesByName.Store("missing_var", missingVar.ID)
+	}))
 
 	t.Run("found with value", func(t *testing.T) {
 		value, found, err := reg.Lookup(ctx, "existing_var")
@@ -361,7 +296,6 @@ func TestRegistry_Lookup(t *testing.T) {
 	})
 
 	t.Run("Get uses default for missing", func(t *testing.T) {
-		// Get should return default when not found
 		value, err := reg.Get(ctx, "missing_var")
 		require.NoError(t, err)
 		assert.Equal(t, "default_for_missing", value)
@@ -369,52 +303,43 @@ func TestRegistry_Lookup(t *testing.T) {
 
 	t.Run("variable not registered", func(t *testing.T) {
 		_, found, err := reg.Lookup(ctx, "unregistered")
-		require.Error(t, err)
-		assert.Equal(t, env.ErrVariableNotFound, err)
+		require.ErrorIs(t, err, env.ErrVariableNotFound)
 		assert.False(t, found)
 	})
 }
 
 func TestRegistry_ErrorCases(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	t.Run("VariableNotFound", func(t *testing.T) {
 		_, err := reg.Get(ctx, "nonexistent")
-		require.Error(t, err)
-		assert.Equal(t, env.ErrVariableNotFound, err)
+		require.ErrorIs(t, err, env.ErrVariableNotFound)
 
 		err = reg.Set(ctx, "nonexistent", "value")
-		require.Error(t, err)
-		assert.Equal(t, env.ErrVariableNotFound, err)
+		require.ErrorIs(t, err, env.ErrVariableNotFound)
 	})
 
 	t.Run("StorageNotFound", func(t *testing.T) {
-		// Register variable pointing to nonexistent storage
-		variable := env.Variable{
+		storageID := registry.ParseID("app:ephemeral")
+		reg.RegisterStorage(storageID, newMockStorage(nil))
+		require.NoError(t, reg.RegisterVariable(env.Variable{
+			ID:        registry.ParseID("app:test_var"),
 			Name:      "test_var",
-			StorageID: registry.ParseID("app:nonexistent"),
-		}
-		reg.variablesByID.Store(variable.ID, variable)
-		reg.variablesByName.Store("test_var", variable.ID)
+			StorageID: storageID,
+		}))
+		reg.UnregisterStorage(storageID)
 
 		_, err := reg.Get(ctx, "test_var")
-		require.Error(t, err)
-		assert.Equal(t, env.ErrStorageNotFound, err)
+		require.ErrorIs(t, err, env.ErrStorageNotFound)
 
 		err = reg.Set(ctx, "test_var", "value")
-		require.Error(t, err)
-		assert.Equal(t, env.ErrStorageNotFound, err)
+		require.ErrorIs(t, err, env.ErrStorageNotFound)
 	})
 }
 
 func TestRegistry_All(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup multiple storages
 	storage1 := newMockStorage(map[string]string{
 		"var1": "value1",
 		"var2": "value2",
@@ -423,10 +348,9 @@ func TestRegistry_All(t *testing.T) {
 		"var3": "value3",
 	})
 
-	reg.storages.Store(registry.ParseID("app:storage1"), storage1)
-	reg.storages.Store(registry.ParseID("app:storage2"), storage2)
+	reg.RegisterStorage(registry.ParseID("app:storage1"), storage1)
+	reg.RegisterStorage(registry.ParseID("app:storage2"), storage2)
 
-	// All() returns all variables from all storages
 	all, err := reg.All(ctx)
 	require.NoError(t, err)
 
@@ -515,301 +439,134 @@ func TestRegistry_Variable_Validation(t *testing.T) {
 	}
 }
 
-func TestRegistry_EventHandling_StorageRegister(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
-
-	// Setup event listener for responses
-	var responses []event.Event
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
-	sub, err := eventbus.NewSubscriber(ctx, bus, env.System, "(accept|reject)", func(evt event.Event) {
-		if evt.Kind == env.EnvAccept || evt.Kind == env.EnvReject {
-			mu.Lock()
-			responses = append(responses, evt)
-			mu.Unlock()
-			wg.Done()
-		}
-	})
-	require.NoError(t, err)
-	defer bus.Unsubscribe(ctx, sub.ID())
+func TestRegistry_RegisterStorage(t *testing.T) {
+	reg, ctx := setupTestRegistry()
 
 	t.Run("ValidStorage", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
 		storage := newMockStorage(nil)
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.StorageRegister,
-			Path:   "app:test-storage",
-			Data:   storage,
-		}
+		storageID := registry.ParseID("app:test-storage")
 
-		bus.Send(ctx, evt)
+		reg.RegisterStorage(storageID, storage)
 
-		// Wait for response
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
-
-		// Verify storage was registered
-		stored, exists := reg.storages.Load(registry.ParseID("app:test-storage"))
+		stored, exists := reg.storages.Load(storageID)
 		assert.True(t, exists)
 		assert.Equal(t, storage, stored)
 
-		// Verify accept event was sent
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvAccept, responses[0].Kind)
-		assert.Equal(t, evt.Path, responses[0].Path)
-		mu.Unlock()
-	})
-
-	t.Run("InvalidStorage", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.StorageRegister,
-			Path:   "app:invalid-storage",
-			Data:   "invalid-storage", // Wrong type
-		}
-
-		bus.Send(ctx, evt)
-
-		// Wait for response
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
-
-		// Verify storage was not registered
-		_, exists := reg.storages.Load(registry.ParseID("app:invalid-storage"))
-		assert.False(t, exists)
-
-		// Verify reject event was sent
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvReject, responses[0].Kind)
-		assert.Equal(t, evt.Path, responses[0].Path)
-		assert.Contains(t, responses[0].Data.(string), "invalid storage data type")
-		mu.Unlock()
+		retrieved, err := reg.GetStorage(ctx, storageID)
+		require.NoError(t, err)
+		assert.Same(t, storage, retrieved)
 	})
 }
 
-func TestRegistry_EventHandling_VariableRegister(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+func TestRegistry_RegisterStorage_ReplacesExisting(t *testing.T) {
+	reg, ctx := setupTestRegistry()
 
-	// Setup event listener for responses
-	var responses []event.Event
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	storageID := registry.ParseID("app:replaceable")
+	first := newMockStorage(map[string]string{"KEY": "first"})
+	second := newMockStorage(map[string]string{"KEY": "second"})
 
-	sub, err := eventbus.NewSubscriber(ctx, bus, env.System, "(accept|reject)", func(evt event.Event) {
-		if evt.Kind == env.EnvAccept || evt.Kind == env.EnvReject {
-			mu.Lock()
-			responses = append(responses, evt)
-			mu.Unlock()
-			wg.Done()
-		}
-	})
+	reg.RegisterStorage(storageID, first)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("app:key"),
+		Name:      "KEY",
+		StorageID: storageID,
+	}))
+
+	got, err := reg.GetStorage(ctx, storageID)
 	require.NoError(t, err)
-	defer bus.Unsubscribe(ctx, sub.ID())
+	assert.Same(t, first, got)
 
-	// First register storage
+	val, err := reg.Get(ctx, "KEY")
+	require.NoError(t, err)
+	assert.Equal(t, "first", val)
+
+	reg.RegisterStorage(storageID, second)
+
+	got, err = reg.GetStorage(ctx, storageID)
+	require.NoError(t, err)
+	assert.Same(t, second, got)
+
+	val, err = reg.Get(ctx, "KEY")
+	require.NoError(t, err)
+	assert.Equal(t, "second", val)
+}
+
+func TestRegistry_RegisterVariable(t *testing.T) {
+	reg, _ := setupTestRegistry()
+
 	storage := newMockStorage(nil)
-	reg.storages.Store(registry.ParseID("app:storage"), storage)
+	storageID := registry.ParseID("app:storage")
+	reg.RegisterStorage(storageID, storage)
 
 	t.Run("ValidVariable", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
 		variable := env.Variable{
+			ID:        registry.ParseID("app:test_var"),
 			Name:      "test_var",
-			StorageID: registry.ParseID("app:storage"),
-		}
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.VariableRegister,
-			Path:   "app:test_var",
-			Data:   variable,
+			StorageID: storageID,
 		}
 
-		bus.Send(ctx, evt)
+		require.NoError(t, reg.RegisterVariable(variable))
 
-		// Wait for response
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
-
-		// Verify variable was registered by ID
 		stored, exists := reg.variablesByID.Load(variable.ID)
 		assert.True(t, exists)
 		assert.Equal(t, variable, stored)
 
-		// Verify variable was registered by name
 		_, exists = reg.variablesByName.Load("test_var")
 		assert.True(t, exists)
-
-		// Verify accept event was sent
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvAccept, responses[0].Kind)
-		mu.Unlock()
 	})
 
 	t.Run("InvalidVariable", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
 		variable := env.Variable{
 			ID:        registry.ParseID("app:invalid"),
 			Name:      "invalid-name", // Invalid name with dash
-			StorageID: registry.ParseID("app:storage"),
-		}
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.VariableRegister,
-			Path:   "app:invalid",
-			Data:   variable,
+			StorageID: storageID,
 		}
 
-		bus.Send(ctx, evt)
+		err := reg.RegisterVariable(variable)
+		require.Error(t, err)
+		require.ErrorIs(t, err, NewInvalidVariableError(errors.New("")))
+		var apiErr apierror.Error
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, apierror.Invalid, apiErr.Kind())
+		assert.Contains(t, err.Error(), "invalid variable")
 
-		// Wait for response
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
-
-		// Verify variable was not registered
 		_, exists := reg.variablesByID.Load(variable.ID)
 		assert.False(t, exists)
-
-		// Verify reject event was sent
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvReject, responses[0].Kind)
-		assert.Contains(t, responses[0].Data.(string), "invalid variable")
-		mu.Unlock()
 	})
 
 	t.Run("StorageNotFound", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
 		variable := env.Variable{
 			ID:        registry.ParseID("app:test_var2"),
 			Name:      "test_var2",
-			StorageID: registry.ParseID("app:nonexistent"), // Storage doesn't exist
-		}
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.VariableRegister,
-			Path:   "app:test_var2",
-			Data:   variable,
+			StorageID: registry.ParseID("app:nonexistent"),
 		}
 
-		bus.Send(ctx, evt)
+		err := reg.RegisterVariable(variable)
+		require.Error(t, err)
+		require.ErrorIs(t, err, NewReferencedStorageNotFoundError("app:nonexistent"))
+		var apiErr apierror.Error
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, apierror.NotFound, apiErr.Kind())
+		assert.Contains(t, err.Error(), "referenced storage not found")
 
-		// Wait for response
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
-
-		// Verify variable was not registered
 		_, exists := reg.variablesByID.Load(variable.ID)
 		assert.False(t, exists)
-
-		// Verify reject event was sent
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvReject, responses[0].Kind)
-		assert.Contains(t, responses[0].Data.(string), "referenced storage not found")
-		mu.Unlock()
 	})
 
 	t.Run("DuplicateVariableName", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
 		variable1 := env.Variable{
 			ID:        registry.ParseID("app:var1"),
 			Name:      "same_name",
-			StorageID: registry.ParseID("app:storage"),
+			StorageID: storageID,
 		}
-		reg.variablesByID.Store(variable1.ID, variable1)
-		reg.variablesByName.Store("same_name", variable1.ID)
+		require.NoError(t, reg.RegisterVariable(variable1))
 
 		variable2 := env.Variable{
 			ID:        registry.ParseID("app:var2"),
 			Name:      "same_name",
-			StorageID: registry.ParseID("app:storage"),
+			StorageID: storageID,
 		}
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.VariableRegister,
-			Path:   "app:var2",
-			Data:   variable2,
-		}
-
-		bus.Send(ctx, evt)
-
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
+		require.NoError(t, reg.RegisterVariable(variable2))
 
 		stored, exists := reg.variablesByID.Load(variable2.ID)
 		assert.True(t, exists)
@@ -818,224 +575,146 @@ func TestRegistry_EventHandling_VariableRegister(t *testing.T) {
 		shortcut, ok := reg.variablesByName.Load("same_name")
 		require.True(t, ok)
 		assert.Equal(t, variable1.ID, shortcut)
-
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvAccept, responses[0].Kind)
-		mu.Unlock()
 	})
 }
 
-func TestRegistry_EventHandling_VariableUpdate(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+func TestRegistry_UpdateVariable(t *testing.T) {
+	reg, ctx := setupTestRegistry()
 
-	// Setup event listener for responses
-	var responses []event.Event
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	storage1 := newMockStorage(map[string]string{"test_var": "from_storage1"})
+	storage2 := newMockStorage(map[string]string{"test_var": "from_storage2"})
+	reg.RegisterStorage(registry.ParseID("app:storage1"), storage1)
+	reg.RegisterStorage(registry.ParseID("app:storage2"), storage2)
 
-	sub, err := eventbus.NewSubscriber(ctx, bus, env.System, "(accept|reject)", func(evt event.Event) {
-		if evt.Kind == env.EnvAccept || evt.Kind == env.EnvReject {
-			mu.Lock()
-			responses = append(responses, evt)
-			mu.Unlock()
-			wg.Done()
-		}
-	})
-	require.NoError(t, err)
-	defer bus.Unsubscribe(ctx, sub.ID())
-
-	// Register storages
-	storage1 := newMockStorage(nil)
-	storage2 := newMockStorage(nil)
-	reg.storages.Store(registry.ParseID("app:storage1"), storage1)
-	reg.storages.Store(registry.ParseID("app:storage2"), storage2)
-
-	// Register initial variable
 	variable := env.Variable{
+		ID:        registry.ParseID("app:test_var"),
 		Name:      "test_var",
 		StorageID: registry.ParseID("app:storage1"),
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("test_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	t.Run("ValidUpdate", func(t *testing.T) {
-		responses = nil
-		wg.Add(1)
-
-		// Update variable to use different storage
 		updatedVariable := env.Variable{
+			ID:        variable.ID,
 			Name:      "test_var",
-			StorageID: registry.ParseID("app:storage2"), // Different storage
-		}
-		evt := event.Event{
-			System: env.System,
-			Kind:   env.VariableUpdate,
-			Path:   "app:test_var",
-			Data:   updatedVariable,
+			StorageID: registry.ParseID("app:storage2"),
 		}
 
-		bus.Send(ctx, evt)
+		require.NoError(t, reg.RegisterVariable(updatedVariable))
 
-		// Wait for response
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for response")
-		}
-
-		// Verify variable was updated
 		stored, exists := reg.variablesByID.Load(variable.ID)
 		require.True(t, exists)
 		assert.Equal(t, updatedVariable, stored)
 
-		// Verify accept event was sent
-		mu.Lock()
-		require.Len(t, responses, 1)
-		assert.Equal(t, env.EnvAccept, responses[0].Kind)
-		mu.Unlock()
+		value, err := reg.Get(ctx, "test_var")
+		require.NoError(t, err)
+		assert.Equal(t, "from_storage2", value)
 	})
 }
 
-func TestRegistry_EventHandling_VariableDelete(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+func TestRegistry_UnregisterVariable(t *testing.T) {
+	reg, ctx := setupTestRegistry()
 
-	// Setup event listener for responses
-	var responses []event.Event
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	storageID := registry.ParseID("app:storage")
+	reg.RegisterStorage(storageID, newMockStorage(map[string]string{"test_var": "value"}))
 
-	sub, err := eventbus.NewSubscriber(ctx, bus, env.System, "(accept|reject)", func(evt event.Event) {
-		if evt.Kind == env.EnvAccept || evt.Kind == env.EnvReject {
-			mu.Lock()
-			responses = append(responses, evt)
-			mu.Unlock()
-			wg.Done()
-		}
-	})
-	require.NoError(t, err)
-	defer bus.Unsubscribe(ctx, sub.ID())
-
-	// Register variable
 	variable := env.Variable{
 		ID:        registry.ParseID("app:test_var"),
 		Name:      "test_var",
-		StorageID: registry.ParseID("app:storage"),
+		StorageID: storageID,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("test_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
-	responses = nil
-	wg.Add(1)
+	reg.UnregisterVariable(variable.ID)
 
-	evt := event.Event{
-		System: env.System,
-		Kind:   env.VariableDelete,
-		Path:   "app:test_var",
-	}
-
-	bus.Send(ctx, evt)
-
-	// Wait for response
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("timeout waiting for response")
-	}
-
-	// Verify variable was deleted
 	_, exists := reg.variablesByID.Load(variable.ID)
 	assert.False(t, exists)
 
 	_, exists = reg.variablesByName.Load("test_var")
 	assert.False(t, exists)
 
-	// Verify accept event was sent
-	mu.Lock()
-	require.Len(t, responses, 1)
-	assert.Equal(t, env.EnvAccept, responses[0].Kind)
-	mu.Unlock()
+	_, err := reg.Get(ctx, "test_var")
+	assert.ErrorIs(t, err, env.ErrVariableNotFound)
 }
 
-func TestRegistry_EventHandling_StorageDelete(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+func TestRegistry_UnregisterStorage(t *testing.T) {
+	reg, ctx := setupTestRegistry()
 
-	// Setup event listener for responses
-	var responses []event.Event
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
-	sub, err := eventbus.NewSubscriber(ctx, bus, env.System, "(accept|reject)", func(evt event.Event) {
-		if evt.Kind == env.EnvAccept || evt.Kind == env.EnvReject {
-			mu.Lock()
-			responses = append(responses, evt)
-			mu.Unlock()
-			wg.Done()
-		}
-	})
-	require.NoError(t, err)
-	defer bus.Unsubscribe(ctx, sub.ID())
-
-	// Register storage
 	storage := newMockStorage(nil)
 	storageID := registry.ParseID("app:test-storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	responses = nil
-	wg.Add(1)
+	reg.UnregisterStorage(storageID)
 
-	evt := event.Event{
-		System: env.System,
-		Kind:   env.StorageDelete,
-		Path:   "app:test-storage",
-	}
-
-	bus.Send(ctx, evt)
-
-	// Wait for response
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("timeout waiting for response")
-	}
-
-	// Verify storage was deleted
 	_, exists := reg.storages.Load(storageID)
 	assert.False(t, exists)
 
-	// Verify accept event was sent
-	mu.Lock()
-	require.Len(t, responses, 1)
-	assert.Equal(t, env.EnvAccept, responses[0].Kind)
-	mu.Unlock()
+	_, err := reg.GetStorage(ctx, storageID)
+	assert.ErrorIs(t, err, env.ErrStorageNotFound)
+}
+
+func TestRegistry_UnregisterStorage_VariableGetReturnsStorageNotFound(t *testing.T) {
+	reg, ctx := setupTestRegistry()
+
+	storageID := registry.ParseID("app:storage")
+	reg.RegisterStorage(storageID, newMockStorage(map[string]string{"MY_VAR": "value"}))
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("app:my_var"),
+		Name:      "MY_VAR",
+		StorageID: storageID,
+	}))
+
+	val, err := reg.Get(ctx, "MY_VAR")
+	require.NoError(t, err)
+	assert.Equal(t, "value", val)
+
+	reg.UnregisterStorage(storageID)
+
+	_, err = reg.GetStorage(ctx, storageID)
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
+
+	_, err = reg.Get(ctx, "MY_VAR")
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
+
+	_, found, err := reg.Lookup(ctx, "MY_VAR")
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
+	assert.False(t, found)
+
+	err = reg.Set(ctx, "MY_VAR", "updated")
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
+}
+
+func TestRegistry_UnregisterUnknown_NoOp(t *testing.T) {
+	reg, ctx := setupTestRegistry()
+
+	// Unregistering from an empty registry is a no-op.
+	reg.UnregisterStorage(registry.ParseID("app:missing_storage"))
+	reg.UnregisterVariable(registry.ParseID("app:missing_var"))
+
+	// Unregistering unknown IDs leaves registered entries intact.
+	storageID := registry.ParseID("app:known_storage")
+	storage := newMockStorage(map[string]string{"KNOWN": "value"})
+	reg.RegisterStorage(storageID, storage)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("app:known_var"),
+		Name:      "KNOWN",
+		StorageID: storageID,
+	}))
+
+	reg.UnregisterStorage(registry.ParseID("app:other_storage"))
+	reg.UnregisterVariable(registry.ParseID("app:other_var"))
+
+	gotStorage, err := reg.GetStorage(ctx, storageID)
+	require.NoError(t, err)
+	assert.Same(t, storage, gotStorage)
+
+	val, err := reg.Get(ctx, "KNOWN")
+	require.NoError(t, err)
+	assert.Equal(t, "value", val)
 }
 
 func TestRegistry_GetBaseName(t *testing.T) {
-	reg, _, _ := setupTestRegistry()
+	reg, _ := setupTestRegistry()
 
 	t.Run("WithName", func(t *testing.T) {
 		variable := &env.Variable{
@@ -1056,42 +735,35 @@ func TestRegistry_GetBaseName(t *testing.T) {
 }
 
 func TestRegistry_ConcurrentAccess(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage with thread-safe implementation
 	storage := newMockStorage(map[string]string{
 		"concurrent_var": "initial_value",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable
 	variable := env.Variable{
+		ID:        registry.ParseID("app:concurrent_var"),
 		Name:      "concurrent_var",
 		StorageID: storageID,
 		ReadOnly:  false,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("concurrent_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
 	const numGoroutines = 10
 	var wg sync.WaitGroup
 	wg.Add(numGoroutines * 2) // Both read and write operations
 
-	// Concurrent reads and writes
 	for i := 0; i < numGoroutines; i++ {
-		go func(_ int) {
+		go func() {
 			defer wg.Done()
-			// Read operation
 			_, err := reg.Get(ctx, "concurrent_var")
 			assert.NoError(t, err)
-		}(i)
+		}()
 
 		go func(idx int) {
 			defer wg.Done()
-			// Write operation
 			err := reg.Set(ctx, "concurrent_var", fmt.Sprintf("value_%d", idx))
 			assert.NoError(t, err)
 		}(i)
@@ -1099,40 +771,32 @@ func TestRegistry_ConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// Verify final state is consistent
 	value, err := reg.Get(ctx, "concurrent_var")
 	require.NoError(t, err)
 	assert.NotEmpty(t, value)
 }
 
 func TestRegistry_Get_EmptyStringTreatedAsNotSet(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage with empty string value
 	storage := newMockStorage(map[string]string{
 		"empty_var": "",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable with default value
 	variable := env.Variable{
 		ID:           registry.ParseID("app:empty_var"),
 		Name:         "empty_var",
 		StorageID:    storageID,
 		DefaultValue: "default_value",
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("empty_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
-	// Empty string should be treated as not set, so default value should be returned
 	value, err := reg.Get(ctx, "empty_var")
 	require.NoError(t, err)
 	assert.Equal(t, "default_value", value, "empty string should be treated as not set, returning default value")
 
-	// Lookup should also report not found
 	value, found, err := reg.Lookup(ctx, "empty_var")
 	require.NoError(t, err)
 	assert.False(t, found, "empty string should be treated as not found")
@@ -1140,202 +804,157 @@ func TestRegistry_Get_EmptyStringTreatedAsNotSet(t *testing.T) {
 }
 
 func TestRegistry_Get_EmptyStringNoDefault(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Setup storage with empty string value
 	storage := newMockStorage(map[string]string{
 		"empty_var": "",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable without default value
 	variable := env.Variable{
 		ID:        registry.ParseID("app:empty_var"),
 		Name:      "empty_var",
 		StorageID: storageID,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("empty_var", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
-	// Empty string with no default should return ErrVariableNotFound
 	_, err := reg.Get(ctx, "empty_var")
 	assert.ErrorIs(t, err, env.ErrVariableNotFound, "empty string with no default should return not found error")
 }
 
 func TestRegistry_RegisterStorageDirect(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{"key": "value"})
 	storageID := registry.ParseID("app:direct-storage")
 
-	// Direct registration without events
 	reg.RegisterStorage(storageID, storage)
 
-	// Verify storage is accessible
 	retrieved, err := reg.GetStorage(ctx, storageID)
 	require.NoError(t, err)
 	assert.Equal(t, storage, retrieved)
 }
 
 func TestRegistry_UpdateVariable_NameChange(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{
 		"old_name": "value1",
 		"new_name": "value2",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
 	varID := registry.ParseID("app:myvar")
 
-	// Register variable with old name
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   varID.String(),
-		Data: env.Variable{
-			ID:        varID,
-			Name:      "old_name",
-			StorageID: storageID,
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        varID,
+		Name:      "old_name",
+		StorageID: storageID,
+	}))
 
-	// Update variable with new name
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableUpdate,
-		Path:   varID.String(),
-		Data: env.Variable{
-			ID:        varID,
-			Name:      "new_name",
-			StorageID: storageID,
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        varID,
+		Name:      "new_name",
+		StorageID: storageID,
+	}))
 
-	// Old name should not work
 	_, err := reg.Get(ctx, "old_name")
 	assert.ErrorIs(t, err, env.ErrVariableNotFound)
 
-	// New name should work
 	value, err := reg.Get(ctx, "new_name")
 	require.NoError(t, err)
 	assert.Equal(t, "value2", value)
 }
 
-func TestRegistry_UpdateVariable_InvalidPayload(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
-
-	// Send update with invalid payload
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableUpdate,
-		Path:   "app:var",
-		Data:   "invalid",
-	})
-	time.Sleep(10 * time.Millisecond)
-	// Should not panic, just log error
-}
-
 func TestRegistry_UpdateVariable_InvalidVariable(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Send update with invalid variable (missing storage ID)
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableUpdate,
-		Path:   "app:var",
-		Data: env.Variable{
-			ID:   registry.ParseID("app:var"),
-			Name: "test",
-		},
+	storageID := registry.ParseID("app:storage")
+	reg.RegisterStorage(storageID, newMockStorage(map[string]string{"test": "original"}))
+	varID := registry.ParseID("app:var")
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        varID,
+		Name:      "test",
+		StorageID: storageID,
+	}))
+
+	// Attempt to update with an invalid variable (missing storage ID)
+	err := reg.RegisterVariable(env.Variable{
+		ID:   varID,
+		Name: "test",
 	})
-	time.Sleep(10 * time.Millisecond)
-	// Should not panic, just log error
+	require.Error(t, err)
+	require.ErrorIs(t, err, NewInvalidVariableError(env.ErrInvalidStorageID))
+	require.ErrorIs(t, err, env.ErrInvalidStorageID)
+	var apiErr apierror.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, apierror.Invalid, apiErr.Kind())
+
+	// Existing definition must remain intact
+	value, err := reg.Get(ctx, "test")
+	require.NoError(t, err)
+	assert.Equal(t, "original", value)
 }
 
 func TestRegistry_UpdateVariable_StorageNotFound(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Send update referencing non-existent storage
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableUpdate,
-		Path:   "app:var",
-		Data: env.Variable{
-			ID:        registry.ParseID("app:var"),
-			Name:      "test",
-			StorageID: registry.ParseID("app:nonexistent"),
-		},
+	storageID := registry.ParseID("app:storage")
+	reg.RegisterStorage(storageID, newMockStorage(map[string]string{"test": "original"}))
+	varID := registry.ParseID("app:var")
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        varID,
+		Name:      "test",
+		StorageID: storageID,
+	}))
+
+	// Attempt to update referencing non-existent storage
+	err := reg.RegisterVariable(env.Variable{
+		ID:        varID,
+		Name:      "test",
+		StorageID: registry.ParseID("app:nonexistent"),
 	})
-	time.Sleep(10 * time.Millisecond)
-	// Should not panic, just log error
+	require.Error(t, err)
+	require.ErrorIs(t, err, NewReferencedStorageNotFoundError("app:nonexistent"))
+	var apiErr apierror.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, apierror.NotFound, apiErr.Kind())
+
+	// Existing definition must remain intact
+	value, err := reg.Get(ctx, "test")
+	require.NoError(t, err)
+	assert.Equal(t, "original", value)
 }
 
 func TestRegistry_UpdateVariable_NameConflict(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{
 		"shared_name": "value1",
 		"other_name":  "value2",
 	})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register first variable
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   "app:var1",
-		Data: env.Variable{
-			ID:        registry.ParseID("app:var1"),
-			Name:      "shared_name",
-			StorageID: storageID,
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("app:var1"),
+		Name:      "shared_name",
+		StorageID: storageID,
+	}))
 
-	// Register second variable with different name
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   "app:var2",
-		Data: env.Variable{
-			ID:        registry.ParseID("app:var2"),
-			Name:      "other_name",
-			StorageID: storageID,
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("app:var2"),
+		Name:      "other_name",
+		StorageID: storageID,
+	}))
 
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableUpdate,
-		Path:   "app:var2",
-		Data: env.Variable{
-			ID:        registry.ParseID("app:var2"),
-			Name:      "shared_name",
-			StorageID: storageID,
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("app:var2"),
+		Name:      "shared_name",
+		StorageID: storageID,
+	}))
 
 	_, err := reg.Get(ctx, "other_name")
 	assert.ErrorIs(t, err, env.ErrVariableNotFound)
@@ -1350,9 +969,7 @@ func TestRegistry_UpdateVariable_NameConflict(t *testing.T) {
 }
 
 func TestRegistry_RegisterVariableDirect(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{"test_var": "test_value"})
 	storageID := registry.ParseID("app:storage")
@@ -1365,7 +982,6 @@ func TestRegistry_RegisterVariableDirect(t *testing.T) {
 	}
 	require.NoError(t, reg.RegisterVariable(variable))
 
-	// Resolvable immediately without any bus round-trip.
 	value, found, err := reg.Lookup(ctx, "test_var")
 	require.NoError(t, err)
 	assert.True(t, found)
@@ -1377,9 +993,7 @@ func TestRegistry_RegisterVariableDirect(t *testing.T) {
 }
 
 func TestRegistry_RegisterVariableDirect_InvalidVariable(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, _ := setupTestRegistry()
 
 	storageID := registry.ParseID("app:storage")
 	reg.RegisterStorage(storageID, newMockStorage(nil))
@@ -1390,6 +1004,10 @@ func TestRegistry_RegisterVariableDirect_InvalidVariable(t *testing.T) {
 		StorageID: storageID,
 	})
 	require.Error(t, err)
+	require.ErrorIs(t, err, NewInvalidVariableError(errors.New("")))
+	var apiErr apierror.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, apierror.Invalid, apiErr.Kind())
 	assert.Contains(t, err.Error(), "invalid variable")
 
 	_, exists := reg.variablesByID.Load(registry.ParseID("app:bad"))
@@ -1397,9 +1015,7 @@ func TestRegistry_RegisterVariableDirect_InvalidVariable(t *testing.T) {
 }
 
 func TestRegistry_RegisterVariableDirect_StorageNotFound(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, _ := setupTestRegistry()
 
 	err := reg.RegisterVariable(env.Variable{
 		ID:        registry.ParseID("app:my_var"),
@@ -1407,53 +1023,15 @@ func TestRegistry_RegisterVariableDirect_StorageNotFound(t *testing.T) {
 		StorageID: registry.ParseID("app:nonexistent"),
 	})
 	require.Error(t, err)
+	require.ErrorIs(t, err, NewReferencedStorageNotFoundError("app:nonexistent"))
+	var apiErr apierror.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, apierror.NotFound, apiErr.Kind())
 	assert.Contains(t, err.Error(), "referenced storage not found")
 }
 
-func TestRegistry_RegisterVariableDirect_BusIdempotent(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
-
-	storage := newMockStorage(map[string]string{"test_var": "test_value"})
-	storageID := registry.ParseID("app:storage")
-	reg.RegisterStorage(storageID, storage)
-
-	variable := env.Variable{
-		ID:        registry.ParseID("app:my_var"),
-		Name:      "test_var",
-		StorageID: storageID,
-	}
-
-	// Synchronous registration followed by the bus event for the same variable
-	// must not error or corrupt the index.
-	require.NoError(t, reg.RegisterVariable(variable))
-
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   variable.ID.String(),
-		Data:   variable,
-	})
-	time.Sleep(10 * time.Millisecond)
-
-	stored, exists := reg.variablesByID.Load(variable.ID)
-	require.True(t, exists)
-	assert.Equal(t, variable, stored)
-
-	shortcut, ok := reg.variablesByName.Load("test_var")
-	require.True(t, ok)
-	assert.Equal(t, variable.ID, shortcut)
-
-	value, err := reg.Get(ctx, "test_var")
-	require.NoError(t, err)
-	assert.Equal(t, "test_value", value)
-}
-
 func TestRegistry_RegisterVariableDirect_NameConflictKeepsOwner(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{"shared_name": "owner_value"})
 	storageID := registry.ParseID("app:storage")
@@ -1504,21 +1082,16 @@ func TestRegistry_DuplicateVariableNameDiagnostic(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			core, logs := observer.New(zap.WarnLevel)
-			bus := eventbus.NewBus()
-			t.Cleanup(bus.Stop)
-			reg := NewRegistry(bus, zap.New(core))
-			require.NoError(t, reg.Start(t.Context()))
-			t.Cleanup(func() { safeStop(t, reg) })
+			reg := NewRegistry(zap.New(core))
 			reg.RegisterStorage(storageID, newMockStorage(nil))
 			require.NoError(t, reg.RegisterVariable(env.Variable{ID: ownerID, Name: baseName, StorageID: storageID}))
 
-			kind := env.VariableRegister
 			for _, name := range tc.otherNames {
 				variable := env.Variable{ID: otherID, Name: name, StorageID: storageID}
 				require.NoError(t, reg.RegisterVariable(variable))
-				// The variable manager follows direct registration with a bus event.
-				reg.handleEvent(event.Event{System: env.System, Kind: kind, Path: otherID.String(), Data: variable})
-				kind = env.VariableUpdate
+				// Updating the same variable without changing its name repeats the existing claim.
+				variable.DefaultValue = "updated"
+				require.NoError(t, reg.RegisterVariable(variable))
 			}
 
 			entries := logs.All()
@@ -1528,7 +1101,7 @@ func TestRegistry_DuplicateVariableNameDiagnostic(t *testing.T) {
 			}
 
 			require.NotEmpty(t, entries)
-			assert.Len(t, entries, 1, "the bus replay must not report the same claim again")
+			assert.Len(t, entries, 1, "a same-name update must not report the same claim again")
 			entry := entries[0]
 			require.Equal(t, zap.ErrorLevel.String(), entry.Level.String())
 			assert.Contains(t, entry.Message, "duplicate env variable names are invalid")
@@ -1543,9 +1116,7 @@ func TestRegistry_DuplicateVariableNameDiagnostic(t *testing.T) {
 }
 
 func TestRegistry_RegisterVariableDirect_UpdateRenameCleansOldName(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{
 		"old_name": "value1",
@@ -1576,9 +1147,7 @@ func TestRegistry_RegisterVariableDirect_UpdateRenameCleansOldName(t *testing.T)
 }
 
 func TestRegistry_UnregisterVariableDirect(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{"test_var": "test_value"})
 	storageID := registry.ParseID("app:storage")
@@ -1597,81 +1166,62 @@ func TestRegistry_UnregisterVariableDirect(t *testing.T) {
 	assert.False(t, exists)
 	_, exists = reg.variablesByName.Load("test_var")
 	assert.False(t, exists)
-
 	_, err := reg.Get(ctx, "test_var")
 	assert.ErrorIs(t, err, env.ErrVariableNotFound)
 }
 
 func TestRegistry_GetStorage_InvalidType(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Store invalid type in storages map
 	storageID := registry.ParseID("app:invalid")
 	reg.storages.Store(storageID, "not a storage")
 
 	_, err := reg.GetStorage(ctx, storageID)
-	assert.Error(t, err)
+	require.Error(t, err)
+	require.ErrorIs(t, err, NewInvalidStorageTypeError("app:invalid"))
+	var apiErr apierror.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, apierror.Internal, apiErr.Kind())
 }
 
 func TestRegistry_FindVariable_ByFullID(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storage := newMockStorage(map[string]string{"myvar": "value"})
 	storageID := registry.ParseID("testns:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
-	// Register variable with namespace
 	variable := env.Variable{
 		ID:        registry.ParseID("testns:myvar"),
 		Name:      "myvar",
 		StorageID: storageID,
 	}
-	reg.variablesByID.Store(variable.ID, variable)
-	reg.variablesByName.Store("myvar", variable.ID)
+	require.NoError(t, reg.RegisterVariable(variable))
 
-	// Test finding by full ID string
 	value, err := reg.Get(ctx, "testns:myvar")
 	require.NoError(t, err)
 	assert.Equal(t, "value", value)
 }
 
 func TestRegistry_CrossNamespaceSameName_CoexistByID(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storageA := newMockStorage(map[string]string{"DB_USER": "alice"})
 	storageB := newMockStorage(map[string]string{"DB_USER": "bob"})
-	reg.storages.Store(registry.ParseID("a:storage"), storageA)
-	reg.storages.Store(registry.ParseID("b:storage"), storageB)
+	reg.RegisterStorage(registry.ParseID("a:storage"), storageA)
+	reg.RegisterStorage(registry.ParseID("b:storage"), storageB)
 
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   "a:db_user",
-		Data: env.Variable{
-			ID:        registry.ParseID("a:db_user"),
-			Name:      "DB_USER",
-			StorageID: registry.ParseID("a:storage"),
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("a:db_user"),
+		Name:      "DB_USER",
+		StorageID: registry.ParseID("a:storage"),
+	}))
 
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   "b:db_user",
-		Data: env.Variable{
-			ID:        registry.ParseID("b:db_user"),
-			Name:      "DB_USER",
-			StorageID: registry.ParseID("b:storage"),
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("b:db_user"),
+		Name:      "DB_USER",
+		StorageID: registry.ParseID("b:storage"),
+	}))
 
 	valueA, err := reg.Get(ctx, "a:db_user")
 	require.NoError(t, err)
@@ -1687,45 +1237,26 @@ func TestRegistry_CrossNamespaceSameName_CoexistByID(t *testing.T) {
 }
 
 func TestRegistry_DeleteNonOwner_KeepsOwnerShortcut(t *testing.T) {
-	reg, bus, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
 	storageA := newMockStorage(map[string]string{"DB_USER": "alice"})
 	storageB := newMockStorage(map[string]string{"DB_USER": "bob"})
-	reg.storages.Store(registry.ParseID("a:storage"), storageA)
-	reg.storages.Store(registry.ParseID("b:storage"), storageB)
+	reg.RegisterStorage(registry.ParseID("a:storage"), storageA)
+	reg.RegisterStorage(registry.ParseID("b:storage"), storageB)
 
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   "a:db_user",
-		Data: env.Variable{
-			ID:        registry.ParseID("a:db_user"),
-			Name:      "DB_USER",
-			StorageID: registry.ParseID("a:storage"),
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("a:db_user"),
+		Name:      "DB_USER",
+		StorageID: registry.ParseID("a:storage"),
+	}))
 
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableRegister,
-		Path:   "b:db_user",
-		Data: env.Variable{
-			ID:        registry.ParseID("b:db_user"),
-			Name:      "DB_USER",
-			StorageID: registry.ParseID("b:storage"),
-		},
-	})
-	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, reg.RegisterVariable(env.Variable{
+		ID:        registry.ParseID("b:db_user"),
+		Name:      "DB_USER",
+		StorageID: registry.ParseID("b:storage"),
+	}))
 
-	bus.Send(ctx, event.Event{
-		System: env.System,
-		Kind:   env.VariableDelete,
-		Path:   "b:db_user",
-	})
-	time.Sleep(10 * time.Millisecond)
+	reg.UnregisterVariable(registry.ParseID("b:db_user"))
 
 	shortcut, ok := reg.variablesByName.Load("DB_USER")
 	require.True(t, ok)
@@ -1740,28 +1271,23 @@ func TestRegistry_DeleteNonOwner_KeepsOwnerShortcut(t *testing.T) {
 }
 
 func TestRegistry_NsFromCtx_NilContext(t *testing.T) {
-	reg, _, _ := setupTestRegistry()
+	reg, _ := setupTestRegistry()
 
-	// Test nil context directly via findVariable which calls nsFromCtx
-	//lint:ignore SA1012 deliberately testing nil context handling
+	// Deliberately testing nil context handling.
 	_, err := reg.findVariable(nil, "test")
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, env.ErrVariableNotFound)
 }
 
 func TestRegistry_All_WithStorageError(t *testing.T) {
-	reg, _, ctx := setupTestRegistry()
-	require.NoError(t, reg.Start(ctx))
-	defer safeStop(t, reg)
+	reg, ctx := setupTestRegistry()
 
-	// Store a valid storage
 	storage := newMockStorage(map[string]string{"key": "value"})
 	storageID := registry.ParseID("app:storage")
-	reg.storages.Store(storageID, storage)
+	reg.RegisterStorage(storageID, storage)
 
 	// Store invalid type that will fail type assertion
 	reg.storages.Store(registry.ParseID("app:invalid"), "not a storage")
 
-	// All should still return results from valid storages
 	result, err := reg.All(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, result, "key")

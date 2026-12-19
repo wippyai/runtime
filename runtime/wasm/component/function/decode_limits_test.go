@@ -40,6 +40,7 @@ func (limitsDecodeEnvRegistry) GetStorage(context.Context, registry.ID) (envapi.
 	return nil, envapi.ErrStorageNotFound
 }
 func (limitsDecodeEnvRegistry) RegisterStorage(registry.ID, envapi.Storage) {}
+func (limitsDecodeEnvRegistry) UnregisterStorage(registry.ID)               {}
 func (limitsDecodeEnvRegistry) RegisterVariable(envapi.Variable) error      { return nil }
 func (limitsDecodeEnvRegistry) UnregisterVariable(registry.ID)              {}
 

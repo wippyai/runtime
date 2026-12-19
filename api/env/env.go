@@ -15,7 +15,8 @@ import (
 // System identifies the env system in the event bus.
 const System event.System = "env"
 
-// Event kinds for storage operations.
+// Event kinds the env entry managers send as notifications when a storage
+// or variable definition changes.
 const (
 	StorageRegister event.Kind = "storage.register"
 	StorageDelete   event.Kind = "storage.delete"
@@ -27,12 +28,6 @@ const (
 	VariableRegister event.Kind = "variable.register"
 	VariableDelete   event.Kind = "variable.delete"
 	VariableUpdate   event.Kind = "variable.update"
-)
-
-// Event kinds for acceptance.
-const (
-	EnvAccept event.Kind = "accept"
-	EnvReject event.Kind = "reject"
 )
 
 type (
@@ -73,6 +68,9 @@ type (
 
 		// RegisterStorage registers a storage backend directly (synchronous).
 		RegisterStorage(id registry.ID, storage Storage)
+
+		// UnregisterStorage removes a storage backend directly (synchronous).
+		UnregisterStorage(id registry.ID)
 
 		// RegisterVariable registers or updates a variable definition directly (synchronous).
 		RegisterVariable(variable Variable) error

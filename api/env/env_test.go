@@ -32,8 +32,6 @@ func TestEventConstants(t *testing.T) {
 		{"variable register", "", VariableRegister, "variable.register"},
 		{"variable delete", "", VariableDelete, "variable.delete"},
 		{"variable update", "", VariableUpdate, "variable.update"},
-		{"accepted", "", EnvAccept, "accept"},
-		{"rejected", "", EnvReject, "reject"},
 	}
 
 	for _, tt := range tests {

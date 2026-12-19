@@ -15,6 +15,7 @@ import (
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/registry"
 	envsvc "github.com/wippyai/runtime/api/service/env"
+	sysenv "github.com/wippyai/runtime/system/env"
 	"go.uber.org/zap"
 )
 
@@ -132,6 +133,9 @@ func (m *mockRegistry) GetStorage(_ context.Context, id registry.ID) (env.Storag
 
 func (m *mockRegistry) RegisterStorage(id registry.ID, storage env.Storage) {
 	m.storages[id] = storage
+}
+func (m *mockRegistry) UnregisterStorage(id registry.ID) {
+	delete(m.storages, id)
 }
 
 func (m *mockRegistry) RegisterVariable(env.Variable) error {
@@ -420,4 +424,29 @@ func TestManager_FindStorage_FromLocalCache(t *testing.T) {
 
 	err := mgr.Add(ctx, entry)
 	require.NoError(t, err)
+}
+
+func TestManager_DeleteUnregistersStorageBeforeReturning(t *testing.T) {
+	reg := sysenv.NewRegistry(zap.NewNop())
+	ctx := env.WithRegistry(ctxapi.NewRootContext(), reg)
+	childID := registry.ParseID("app:child")
+	reg.RegisterStorage(childID, newMockStorage(map[string]string{"KEY": "value"}))
+
+	mgr := NewManager(&mockBus{}, &mockTranscoder{config: &envsvc.RouterStorageConfig{Storages: []string{childID.String()}}}, zap.NewNop())
+	entry := registry.Entry{
+		ID:   registry.NewID("app", "router"),
+		Kind: envsvc.StorageRouter,
+		Meta: attrs.NewBag(),
+		Data: payload.New(nil),
+	}
+
+	require.NoError(t, mgr.Add(ctx, entry))
+	_, err := reg.GetStorage(ctx, entry.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.Delete(ctx, entry))
+	_, err = reg.GetStorage(ctx, entry.ID)
+	require.ErrorIs(t, err, env.ErrStorageNotFound)
+	_, err = reg.GetStorage(ctx, childID)
+	require.NoError(t, err, "deleting the router leaves the storages it routes to")
 }

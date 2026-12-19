@@ -79,6 +79,7 @@ func (f *fakeEnvRegistry) GetStorage(context.Context, registry.ID) (env.Storage,
 }
 
 func (f *fakeEnvRegistry) RegisterStorage(registry.ID, env.Storage) {}
+func (*fakeEnvRegistry) UnregisterStorage(registry.ID)              {}
 
 func (f *fakeEnvRegistry) RegisterVariable(env.Variable) error { return nil }
 

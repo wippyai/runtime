@@ -92,6 +92,7 @@ func (m *mockEnvRegistry) GetStorage(_ context.Context, _ registry.ID) (env.Stor
 
 func (m *mockEnvRegistry) RegisterStorage(_ registry.ID, _ env.Storage) {
 }
+func (*mockEnvRegistry) UnregisterStorage(registry.ID) {}
 
 func (m *mockEnvRegistry) RegisterVariable(_ env.Variable) error { return nil }
 

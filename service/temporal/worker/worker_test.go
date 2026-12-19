@@ -110,6 +110,7 @@ func (m *mapEnvRegistry) GetStorage(_ context.Context, _ registry.ID) (env.Stora
 	return nil, nil
 }
 func (m *mapEnvRegistry) RegisterStorage(_ registry.ID, _ env.Storage) {}
+func (*mapEnvRegistry) UnregisterStorage(registry.ID)                  {}
 func (m *mapEnvRegistry) RegisterVariable(_ env.Variable) error        { return nil }
 func (m *mapEnvRegistry) UnregisterVariable(_ registry.ID)             {}
 
@@ -185,6 +186,7 @@ func (m *mockEnvRegistry) GetStorage(_ context.Context, _ registry.ID) (env.Stor
 }
 
 func (m *mockEnvRegistry) RegisterStorage(_ registry.ID, _ env.Storage) {}
+func (*mockEnvRegistry) UnregisterStorage(registry.ID)                  {}
 func (m *mockEnvRegistry) RegisterVariable(_ env.Variable) error        { return nil }
 func (m *mockEnvRegistry) UnregisterVariable(_ registry.ID)             {}
 
