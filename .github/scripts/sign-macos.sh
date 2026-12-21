@@ -4,7 +4,7 @@
 set -euo pipefail
 
 binary="$1"
-for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_NOTARY_KEY MACOS_NOTARY_KEY_ID; do
+for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_APPLE_ID MACOS_APPLE_ID_PASSWORD MACOS_TEAM_ID; do
   if [ -z "${!name:-}" ]; then
     printf 'secret %s is not set\n' "$name" >&2
     exit 1
@@ -25,8 +25,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$work/certificate.p12"
-printf '%s' "$MACOS_NOTARY_KEY" | base64 --decode > "$work/notary.p8"
+printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$work/certificate.p12"
 
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings "$keychain"
@@ -37,7 +36,7 @@ security list-keychains -d user -s "$keychain" "${keychains[@]}"
 
 identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
 if [ -z "$identity" ]; then
-  printf 'MACOS_CERTIFICATE_P12 has no Developer ID Application identity\n' >&2
+  printf 'MACOS_CERTIFICATE_P12_BASE64 has no Developer ID Application identity\n' >&2
   exit 1
 fi
 
@@ -48,10 +47,7 @@ codesign --force --timestamp --options runtime \
 codesign --verify --strict --verbose=2 "$binary"
 
 ditto -c -k --keepParent "$binary" "$work/notarize.zip"
-credentials=(--key "$work/notary.p8" --key-id "$MACOS_NOTARY_KEY_ID")
-if [ -n "${MACOS_NOTARY_ISSUER_ID:-}" ]; then
-  credentials+=(--issuer "$MACOS_NOTARY_ISSUER_ID")
-fi
+credentials=(--apple-id "$MACOS_APPLE_ID" --password "$MACOS_APPLE_ID_PASSWORD" --team-id "$MACOS_TEAM_ID")
 xcrun notarytool submit "$work/notarize.zip" "${credentials[@]}" \
   --wait --timeout 20m --output-format plist > "$work/result.plist"
 id="$(plutil -extract id raw "$work/result.plist")"
