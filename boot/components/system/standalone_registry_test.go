@@ -5,6 +5,7 @@ package system
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/wippyai/runtime/api/boot"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/pid"
+	processapi "github.com/wippyai/runtime/api/process"
 	relayapi "github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/runtime"
 	"github.com/wippyai/runtime/api/security"
@@ -197,6 +199,72 @@ func TestStandaloneNames_ProcessExitReapsGlobalNames(t *testing.T) {
 		res, lookupErr := reg.Lookup(ctx, "", globalapi.ByPID(p))
 		return lookupErr == nil && len(res.NamesForPID) == 0
 	}, time.Second, time.Millisecond)
+}
+
+type standaloneReceiverFunc func(*relayapi.Package) error
+
+func (f standaloneReceiverFunc) Send(pkg *relayapi.Package) error { return f(pkg) }
+
+func TestStandaloneNames_LifecycleOnCompleteReleasesBeforeExit(t *testing.T) {
+	ctx, node := startStandaloneNames(t, boot.NewConfig())
+	ctx, err := Lifecycle().Load(ctx)
+	require.NoError(t, err)
+
+	topo := topology.GetTopology(ctx)
+	reg := globalapi.GetRegistry(ctx)
+	lc := processapi.GetLifecycleRegistry(ctx)
+	require.NotNil(t, lc)
+
+	watcher := pid.PID{Node: node.ID(), Host: "watcher", UniqID: "w1"}
+	require.NoError(t, topo.Register(watcher))
+
+	var onExit func(pid.PID)
+	require.NoError(t, node.RegisterHost("watcher", standaloneReceiverFunc(func(pkg *relayapi.Package) error {
+		defer relayapi.ReleasePackage(pkg)
+		for _, msg := range pkg.Messages {
+			if msg.Topic != topology.TopicEvents {
+				continue
+			}
+			for _, p := range msg.Payloads {
+				if ev, ok := p.Data().(*topology.ExitEvent); ok && ev.Kind == topology.Exit && onExit != nil {
+					onExit(ev.From)
+				}
+			}
+		}
+		return nil
+	})))
+
+	for i := range 32 {
+		cName := fmt.Sprintf("boot-consistent-%d", i)
+		sName := fmt.Sprintf("boot-strong-%d", i)
+		owner := pid.PID{Node: node.ID(), Host: "app", UniqID: fmt.Sprintf("owner-%d", i)}
+		successor := pid.PID{Node: node.ID(), Host: "app", UniqID: fmt.Sprintf("next-%d", i)}
+
+		require.NoError(t, topo.Register(owner))
+		require.NoError(t, topo.Monitor(watcher, owner))
+		_, err = reg.RegisterScope(ctx, cName, owner, globalapi.Consistent)
+		require.NoError(t, err)
+		_, err = reg.RegisterScope(ctx, sName, owner, globalapi.Strong)
+		require.NoError(t, err)
+
+		var cErr, sErr error
+		onExit = func(_ pid.PID) {
+			_, cErr = reg.RegisterScope(ctx, cName, successor, globalapi.Consistent)
+			_, sErr = reg.RegisterScope(ctx, sName, successor, globalapi.Strong)
+		}
+
+		lc.OnComplete(ctx, owner, &runtime.Result{})
+		require.NoError(t, cErr, "trial %d: CONSISTENT name still bound on EXIT", i)
+		require.NoError(t, sErr, "trial %d: STRONG name still bound on EXIT", i)
+
+		for _, name := range []string{cName, sName} {
+			res, lookupErr := reg.Lookup(ctx, name)
+			require.NoError(t, lookupErr)
+			require.True(t, res.Found, "trial %d: %s lost after EXIT fanout", i, name)
+			require.True(t, successor.Equal(res.PID), "trial %d: %s owner mismatch", i, name)
+		}
+		topology.GetRegistry(ctx).Remove(successor)
+	}
 }
 
 func TestStandaloneNames_StopBeforeStart(t *testing.T) {

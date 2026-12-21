@@ -18,6 +18,24 @@ const RegistryHostID pid.HostID = "sysreg"
 // SetTopology wires the topology used to monitor registered PIDs for exit.
 func (s *Service) SetTopology(topo topology.Topology) { s.topo = topo }
 
+// ReleasePID synchronously releases global names held by a local process p
+// when backed by a local (non-replicated) KV engine. Replicated Raft engines
+// leave exit reaping to the topology watcher path so process completion does
+// not block on consensus.
+func (s *Service) ReleasePID(p pid.PID) {
+	if !s.localOnly() {
+		return
+	}
+	if p.Node != "" && p.Node != s.selfNode {
+		return
+	}
+	s.reap(pidIndexBase(p))
+}
+
+func (s *Service) localOnly() bool {
+	return s.leaderRead == nil && s.barrier == nil && (s.nonMember == nil || !s.nonMember())
+}
+
 // monitor asks topology to deliver an exit event for p so its names are reaped
 // when the process dies. Deduped; nil topology disables process-exit reaping.
 func (s *Service) monitor(p pid.PID) {
