@@ -39,6 +39,8 @@ type ctrlOp struct {
 	ctx      context.Context
 	retry    context.Context
 	result   chan error
+	stopWait chan (<-chan struct{})
+	stopDone <-chan struct{}
 	kind     ctrlKind
 	attempt  int32
 	graceful bool
@@ -59,12 +61,14 @@ type Controller struct {
 	completionCancel context.CancelFunc
 	state            *internalState
 	startAttempt     *startupAttempt
+	stopDone         <-chan struct{} // lifecycle goroutine only
 	runStart         time.Time
 	config           supervisor.LifecycleConfig
 	startMu          sync.Mutex
 	startWG          sync.WaitGroup
 	startupCompleted atomic.Bool
 	startStopped     bool
+	stopTimedOut     bool // lifecycle goroutine only
 }
 
 // NewController creates a new service lifecycle controller with the specified configuration.
@@ -311,6 +315,7 @@ func (c *Controller) runCommand(op ctrlOp) error {
 func (c *Controller) supervise() {
 	var startCh chan<- error
 	var exitCh chan any
+	var pendingRestart <-chan struct{}
 	var ctx context.Context
 	var cancel context.CancelFunc
 	var retryCancel context.CancelFunc
@@ -381,6 +386,7 @@ func (c *Controller) supervise() {
 				}
 			case ctrlStop:
 				cancelRetry()
+				pendingRestart = nil
 				if ctx == nil {
 					break
 				}
@@ -405,15 +411,31 @@ func (c *Controller) supervise() {
 				respondAndCancel(context.Canceled)
 
 			case ctrlExit, ctrlRestart:
+				if op.stopDone != nil {
+					if op.stopDone != pendingRestart {
+						break
+					}
+					pendingRestart, c.stopFailure, c.startAttempt = nil, nil, nil
+				}
 				cancelRetry()
 				if op.kind == ctrlRestart && op.graceful && ctx != nil {
 					err = c.tryStop(context.WithoutCancel(ctx))
 					c.stopFailure = err
 					if err != nil {
+						var stopDone <-chan struct{}
+						if c.stopTimedOut && c.state.getDesiredStatus() == supervisor.StatusRunning {
+							stopDone, pendingRestart = c.stopDone, c.stopDone
+						}
 						c.updateState(supervisor.StatusFailed, err)
+						if op.stopWait != nil {
+							op.stopWait <- stopDone
+						}
 						respondAndCancel(err)
 						break
 					}
+				}
+				if op.stopWait != nil {
+					close(op.stopWait)
 				}
 				c.updateState(supervisor.StatusExited, nil)
 				respondAndCancel(context.Canceled)
@@ -543,6 +565,7 @@ func (c *Controller) supervise() {
 					scheduleRetry(attempt)
 					break
 				}
+				pendingRestart = nil
 				exitCh = make(chan any, 1)
 				go c.monitor(ctx, exitCh, detailsCh)
 				respondStart(nil)
@@ -559,7 +582,11 @@ func (c *Controller) supervise() {
 }
 
 func (c *Controller) monitor(ctx context.Context, exitCh chan<- any, detailsCh <-chan any) {
-	defer close(exitCh)
+	defer func() {
+		if exitCh != nil {
+			close(exitCh)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -575,9 +602,49 @@ func (c *Controller) monitor(ctx context.Context, exitCh chan<- any, detailsCh <
 				return
 			}
 			if restart, ok := details.(supervisor.Restart); ok {
+				var stopWait chan (<-chan struct{})
+				if restart.Graceful {
+					stopWait = make(chan (<-chan struct{}), 1)
+				}
 				select {
-				case c.ops <- ctrlOp{kind: ctrlRestart, graceful: restart.Graceful}:
+				case c.ops <- ctrlOp{kind: ctrlRestart, graceful: restart.Graceful, stopWait: stopWait}:
 				case <-ctx.Done():
+					return
+				}
+				if stopWait == nil {
+					return
+				}
+				var stopDone <-chan struct{}
+				select {
+				case stopDone = <-stopWait:
+				case <-ctx.Done():
+					select {
+					case stopDone = <-stopWait:
+					default:
+						return
+					}
+				}
+				if stopDone == nil {
+					return
+				}
+				close(exitCh)
+				exitCh = nil
+				// Keep watching detailsCh until the old incarnation ends and Stop returns.
+				for ok := true; ok; {
+					select {
+					case _, ok = <-detailsCh:
+					case <-c.ctx.Done():
+						return
+					}
+				}
+				select {
+				case <-stopDone:
+				case <-c.ctx.Done():
+					return
+				}
+				select {
+				case c.ops <- ctrlOp{kind: ctrlRestart, stopDone: stopDone}:
+				case <-c.ctx.Done():
 				}
 				return
 			}
@@ -671,16 +738,20 @@ func boundControllerStopContext(parent, bound context.Context) (context.Context,
 }
 
 func (c *Controller) tryStop(ctx context.Context) error {
+	c.stopTimedOut = false
 	status := c.state.getCurrentStatus()
 	if status == supervisor.StatusStopped || status == supervisor.StatusExited {
 		return nil
 	}
 	c.updateState(supervisor.StatusStopping, nil)
 	resultCh := make(chan error, 1)
+	done := make(chan struct{})
+	c.stopDone = done
 	stopCtx, cancel := context.WithTimeout(ctx, c.config.StopTimeout)
 	defer cancel()
 	pending := c.startAttempt
 	go func() {
+		defer close(done)
 		var err error
 		if pending != nil && !pending.admitted {
 			select {
@@ -725,6 +796,7 @@ func (c *Controller) tryStop(ctx context.Context) error {
 			c.updateState(supervisor.StatusFailed, ctxErr)
 			return ctxErr
 		}
+		c.stopTimedOut = true
 		c.updateState(supervisor.StatusFailed, "stop timeout after "+c.config.StopTimeout.String())
 		return NewStopTimeoutError(c.config.StopTimeout)
 	}
