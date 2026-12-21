@@ -4,6 +4,7 @@ package bootconfig
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -99,23 +100,47 @@ func ResolveVariablesIn(cfg boot.Config, sectionNames ...string) (boot.Config, e
 }
 
 // resolveSectionVariables resolves every section when selected is nil and only
-// the selected sections otherwise.
+// the selected sections otherwise. Variable references inside vars resolve in
+// dependency order and reject cycles.
 func resolveSectionVariables(cfg boot.Config, selected map[string]struct{}) (boot.Config, error) {
 	sections := sectionsFromConfig(cfg)
-	vars := sections[sectionVars]
-	for section, values := range sections {
+	resolver := newVarResolver(sections[sectionVars])
+
+	_, varsSelected := selected[sectionVars]
+	resolveVars := selected == nil || varsSelected
+	if resolveVars {
+		if values := sections[sectionVars]; values != nil {
+			out := make(map[string]any, len(values))
+			for _, key := range slices.Sorted(maps.Keys(values)) {
+				resolved, err := resolver.resolve(key)
+				if err != nil {
+					return nil, fmt.Errorf("resolve %s.%s: %w", sectionVars, key, err)
+				}
+				out[key] = resolved
+			}
+			sections[sectionVars] = out
+		}
+	}
+
+	for _, section := range slices.Sorted(maps.Keys(sections)) {
+		if section == sectionVars && resolveVars {
+			continue
+		}
 		if selected != nil {
 			if _, ok := selected[section]; !ok {
 				continue
 			}
 		}
-		for key, value := range values {
-			resolved, err := resolveValue(value, vars)
+		values := sections[section]
+		out := make(map[string]any, len(values))
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			resolved, err := resolveValue(values[key], resolver)
 			if err != nil {
 				return nil, fmt.Errorf("resolve %s.%s: %w", section, key, err)
 			}
-			values[key] = resolved
+			out[key] = resolved
 		}
+		sections[section] = out
 	}
 
 	return configFromSections(sections), nil
@@ -280,14 +305,14 @@ func stringSliceValue(value any) ([]string, error) {
 	}
 }
 
-func resolveValue(value any, vars map[string]any) (any, error) {
+func resolveValue(value any, resolver *varResolver) (any, error) {
 	switch typed := value.(type) {
 	case string:
-		return resolveString(typed, vars)
+		return resolveString(typed, resolver)
 	case []string:
 		out := make([]string, len(typed))
 		for i, item := range typed {
-			resolved, err := resolveString(item, vars)
+			resolved, err := resolveString(item, resolver)
 			if err != nil {
 				return nil, err
 			}
@@ -301,7 +326,7 @@ func resolveValue(value any, vars map[string]any) (any, error) {
 	case []any:
 		out := make([]any, len(typed))
 		for i, item := range typed {
-			resolved, err := resolveValue(item, vars)
+			resolved, err := resolveValue(item, resolver)
 			if err != nil {
 				return nil, err
 			}
@@ -311,7 +336,7 @@ func resolveValue(value any, vars map[string]any) (any, error) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
-			resolved, err := resolveValue(item, vars)
+			resolved, err := resolveValue(item, resolver)
 			if err != nil {
 				return nil, err
 			}
@@ -323,7 +348,7 @@ func resolveValue(value any, vars map[string]any) (any, error) {
 	}
 }
 
-func resolveString(value string, vars map[string]any) (any, error) {
+func resolveString(value string, resolver *varResolver) (any, error) {
 	matches := varRefPattern.FindAllStringSubmatchIndex(value, -1)
 	if len(matches) == 0 {
 		return value, nil
@@ -331,7 +356,7 @@ func resolveString(value string, vars map[string]any) (any, error) {
 
 	if len(matches) == 1 && matches[0][0] == 0 && matches[0][1] == len(value) {
 		name := value[matches[0][2]:matches[0][3]]
-		return lookupVariable(name, vars)
+		return resolver.lookup(name)
 	}
 
 	var b strings.Builder
@@ -339,7 +364,7 @@ func resolveString(value string, vars map[string]any) (any, error) {
 	for _, match := range matches {
 		b.WriteString(value[last:match[0]])
 		name := value[match[2]:match[3]]
-		replacement, err := lookupVariable(name, vars)
+		replacement, err := resolver.lookup(name)
 		if err != nil {
 			return nil, err
 		}
@@ -351,7 +376,28 @@ func resolveString(value string, vars map[string]any) (any, error) {
 	return b.String(), nil
 }
 
-func lookupVariable(name string, vars map[string]any) (any, error) {
+const (
+	varUnvisited uint8 = iota
+	varVisiting
+	varDone
+)
+
+type varResolver struct {
+	raw      map[string]any
+	resolved map[string]any
+	state    map[string]uint8
+	stack    []string
+}
+
+func newVarResolver(raw map[string]any) *varResolver {
+	return &varResolver{
+		raw:      raw,
+		resolved: make(map[string]any, len(raw)),
+		state:    make(map[string]uint8, len(raw)),
+	}
+}
+
+func (r *varResolver) lookup(name string) (any, error) {
 	name = strings.TrimSpace(name)
 	if strings.HasPrefix(name, "env.") {
 		return nil, fmt.Errorf("OS environment interpolation %q is not supported; declare an env.variable entry and reference it by ID", name)
@@ -360,8 +406,32 @@ func lookupVariable(name string, vars map[string]any) (any, error) {
 	if name == "" {
 		return nil, fmt.Errorf("empty variable reference")
 	}
-	if value, ok := vars[name]; ok {
-		return value, nil
+	return r.resolve(name)
+}
+
+func (r *varResolver) resolve(name string) (any, error) {
+	raw, ok := r.raw[name]
+	if !ok {
+		return nil, fmt.Errorf("variable %q not found", name)
 	}
-	return nil, fmt.Errorf("variable %q not found", name)
+	switch r.state[name] {
+	case varDone:
+		return r.resolved[name], nil
+	case varVisiting:
+		start := slices.Index(r.stack, name)
+		cycle := append(slices.Clone(r.stack[start:]), name)
+		return nil, fmt.Errorf("circular variable reference: %s", strings.Join(cycle, " -> "))
+	}
+
+	r.state[name] = varVisiting
+	r.stack = append(r.stack, name)
+	resolved, err := resolveValue(raw, r)
+	r.stack = r.stack[:len(r.stack)-1]
+	if err != nil {
+		delete(r.state, name)
+		return nil, err
+	}
+	r.state[name] = varDone
+	r.resolved[name] = resolved
+	return resolved, nil
 }

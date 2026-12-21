@@ -295,3 +295,38 @@ modules:
 	cmd.SetContext(ctx)
 	require.NoError(t, runWithUseCase(cmd, cmd.Flags().Args(), defaultUseCase))
 }
+
+func TestLoadRuntimeConfigSetOverridesVarReferencedByOtherVars(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".wippy.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`version: "1.0"
+vars:
+  local_port: 8085
+  local_public_api_url: "http://localhost:${local_port}"
+  health_url: "${local_public_api_url}/health"
+override:
+  "app:api_url": "${local_public_api_url}"
+  "app:health_url": "${health_url}"
+`), 0o600))
+	setTestConfigFiles(t, cfgPath)
+	resetRuntimeFlagGlobals(t)
+
+	cmd := runtimeConfigCommand(t, nil, []string{"vars.local_port=9090"})
+	cfg, err := loadRuntimeConfigWithDefaults(cmd, zap.NewNop(), nil)
+	require.NoError(t, err)
+	require.Equal(t, "http://localhost:9090", cfg.GetString("vars.local_public_api_url", ""))
+	require.Equal(t, "http://localhost:9090/health", cfg.GetString("vars.health_url", ""))
+	require.Equal(t, "http://localhost:9090", cfg.GetString("override.app:api_url", ""))
+	require.Equal(t, "http://localhost:9090/health", cfg.GetString("override.app:health_url", ""))
+
+	overrideCmd := runtimeConfigCommand(t, nil, []string{
+		"vars.local_port=9090",
+		"vars.local_public_api_url=https://custom.example",
+	})
+	overrideCfg, err := loadRuntimeConfigWithDefaults(overrideCmd, zap.NewNop(), nil)
+	require.NoError(t, err)
+	require.Equal(t, "https://custom.example", overrideCfg.GetString("vars.local_public_api_url", ""))
+	require.Equal(t, "https://custom.example/health", overrideCfg.GetString("vars.health_url", ""))
+	require.Equal(t, "https://custom.example", overrideCfg.GetString("override.app:api_url", ""))
+	require.Equal(t, "https://custom.example/health", overrideCfg.GetString("override.app:health_url", ""))
+}
