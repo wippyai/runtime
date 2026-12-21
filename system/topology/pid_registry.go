@@ -284,8 +284,12 @@ func (r *PIDRegistry) LookupLocal(name string) (pid.PID, bool) {
 }
 
 // Remove releases every name held for p: local names here, eventual names in
-// the eventual registry, and whatever the parent holds.
+// the eventual registry, local global-registry names when supported without
+// consensus, and whatever the parent holds.
 func (r *PIDRegistry) Remove(p pid.PID) {
+	if gr, ok := r.loadGlobalReg().(interface{ ReleasePID(pid.PID) }); ok {
+		gr.ReleasePID(p)
+	}
 	if er := r.loadEventualReg(); er != nil {
 		er.ReleasePID(p)
 	}

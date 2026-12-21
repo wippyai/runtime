@@ -462,3 +462,33 @@ func TestPIDRegistry_RemoveNonExistentWithParent(t *testing.T) {
 	_, found := child.Lookup("nonexistent")
 	assert.False(t, found)
 }
+
+type releasableGlobalRegistry struct {
+	fakeGlobalRegistry
+	released []pidapi.PID
+}
+
+func (f *releasableGlobalRegistry) ReleasePID(p pidapi.PID) {
+	f.released = append(f.released, p)
+	for name, bound := range f.active {
+		if bound.Equal(p) {
+			delete(f.active, name)
+		}
+	}
+}
+
+func TestPIDRegistry_RemoveReleasesReleasableGlobalRegistry(t *testing.T) {
+	p := pidapi.PID{Node: "node1", Host: "host1", UniqID: "global-only"}
+	gr := &releasableGlobalRegistry{
+		fakeGlobalRegistry: fakeGlobalRegistry{
+			active: map[string]pidapi.PID{"svc.global": p},
+		},
+	}
+	reg := NewPIDRegistry(WithGlobalRegistry(gr))
+
+	reg.Remove(p)
+
+	require.Equal(t, []pidapi.PID{p}, gr.released)
+	_, found := reg.Lookup("svc.global")
+	assert.False(t, found)
+}
