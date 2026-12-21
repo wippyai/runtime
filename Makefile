@@ -138,14 +138,14 @@ build-wippy-local:
 		digest="$$(shasum -a 256 "$$helper" | cut -d ' ' -f 1)"; \
 		cdhash="$$(codesign -d --verbose=4 "$$helper" 2>&1 | sed -n 's/^CDHash=//p')"; \
 		test -n "$$cdhash" || exit 1; \
-		ldflags="$$ldflags -X github.com/wippyai/runtime/service/exec/native.darwinHelperSHA256=$$digest -X github.com/wippyai/runtime/service/exec/native.darwinHelperCDHash=$$cdhash"; \
+		ldflags="$$ldflags -X github.com/wippyai/runtime/service/exec/native.darwinHelperSHA256=$$digest -X github.com/wippyai/runtime/service/exec/native.darwinHelperCDHash=$$cdhash -linkmode=external -extldflags=-Wl,-sectcreate,__WIPPY,__confine,$$helper"; \
 	fi; \
 	CGO_ENABLED=1 go build --tags "$(WIPPY_BUILD_TAGS)" \
 		-ldflags="$$ldflags" \
 		-trimpath \
 		-o ./dist/wippy-$(shell go env GOOS)-$(shell go env GOARCH) \
 		./cmd/wippy/ || exit; \
-	if [ -n "$$helper" ]; then \
+	if [ "$$(go env GOOS)" = linux ]; then \
 		go run ./tools/packhelper ./dist/wippy-$$(go env GOOS)-$$(go env GOARCH) "$$helper" "$$digest"; \
 	fi
 
@@ -186,11 +186,10 @@ build-wippy-darwin-amd64:
 	cdhash="$$(codesign -d --verbose=4 ./dist/confine-darwin-amd64 2>&1 | sed -n 's/^CDHash=//p')"; \
 	test -n "$$cdhash" && \
 	CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build --tags "$(WIPPY_BUILD_TAGS)" \
-		-ldflags="$(WIPPY_LDFLAGS) -X github.com/wippyai/runtime/service/exec/native.darwinHelperSHA256=$$digest -X github.com/wippyai/runtime/service/exec/native.darwinHelperCDHash=$$cdhash" \
+		-ldflags="$(WIPPY_LDFLAGS) -X github.com/wippyai/runtime/service/exec/native.darwinHelperSHA256=$$digest -X github.com/wippyai/runtime/service/exec/native.darwinHelperCDHash=$$cdhash -linkmode=external -extldflags=-Wl,-sectcreate,__WIPPY,__confine,./dist/confine-darwin-amd64" \
 		-trimpath \
 		-o ./dist/wippy-darwin-amd64 \
-		./cmd/wippy/ && \
-	go run ./tools/packhelper ./dist/wippy-darwin-amd64 ./dist/confine-darwin-amd64 "$$digest"
+		./cmd/wippy/
 
 .PHONY: build-wippy-darwin-arm64
 build-wippy-darwin-arm64:
@@ -201,11 +200,10 @@ build-wippy-darwin-arm64:
 	cdhash="$$(codesign -d --verbose=4 ./dist/confine-darwin-arm64 2>&1 | sed -n 's/^CDHash=//p')"; \
 	test -n "$$cdhash" && \
 	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build --tags "$(WIPPY_BUILD_TAGS)" \
-		-ldflags="$(WIPPY_LDFLAGS) -X github.com/wippyai/runtime/service/exec/native.darwinHelperSHA256=$$digest -X github.com/wippyai/runtime/service/exec/native.darwinHelperCDHash=$$cdhash" \
+		-ldflags="$(WIPPY_LDFLAGS) -X github.com/wippyai/runtime/service/exec/native.darwinHelperSHA256=$$digest -X github.com/wippyai/runtime/service/exec/native.darwinHelperCDHash=$$cdhash -linkmode=external -extldflags=-Wl,-sectcreate,__WIPPY,__confine,./dist/confine-darwin-arm64" \
 		-trimpath \
 		-o ./dist/wippy-darwin-arm64 \
-		./cmd/wippy/ && \
-	go run ./tools/packhelper ./dist/wippy-darwin-arm64 ./dist/confine-darwin-arm64 "$$digest"
+		./cmd/wippy/
 
 .PHONY: build-wippy-windows-amd64
 build-wippy-windows-amd64:

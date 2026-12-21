@@ -7,6 +7,7 @@ package native
 import (
 	"bufio"
 	"crypto/sha256"
+	"debug/macho"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -120,19 +121,16 @@ func materializeDarwinHelper() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	runtimeFile, err := os.Open(runtimePath)
+	runtimeFile, err := macho.Open(runtimePath)
 	if err != nil {
 		return "", err
 	}
 	defer runtimeFile.Close()
-	info, err := runtimeFile.Stat()
-	if err != nil {
-		return "", err
+	section := runtimeFile.Section("__confine")
+	if section == nil || section.Seg != "__WIPPY" || section.Size == 0 || section.Size > helperimage.MaxBytes {
+		return "", errors.New("runtime has no embedded confinement helper")
 	}
-	image, err := helperimage.Locate(runtimeFile, info.Size())
-	if err != nil {
-		return "", err
-	}
+	image := section.Open()
 	directory, err := os.MkdirTemp("", "wippy-confine-helper-")
 	if err != nil {
 		return "", err
