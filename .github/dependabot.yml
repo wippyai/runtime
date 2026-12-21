@@ -11,6 +11,21 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: daily
+    groups:
+      # These modules must move off go-metrics/compat together.
+      hashicorp-raft-metrics:
+        patterns:
+          - "github.com/hashicorp/raft"
+          - "github.com/hashicorp/raft-wal"
+          - "github.com/hashicorp/raft-boltdb/v2"
+          - "github.com/hashicorp/memberlist"
+          - "github.com/hashicorp/go-metrics"
+      # The service modules share SDK and Smithy version constraints.
+      aws-sdk-go-v2:
+        patterns:
+          - "github.com/aws/aws-sdk-go-v2"
+          - "github.com/aws/aws-sdk-go-v2/*"
+          - "github.com/aws/smithy-go"
     reviewers:
       - "wolfy-j"
     assignees:
