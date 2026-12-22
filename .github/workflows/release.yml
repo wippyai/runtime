@@ -146,6 +146,16 @@ jobs:
           make build-wippy-local WIPPY_VERSION="$VERSION" WIPPY_COMMIT="$SHORT_SHA" WIPPY_DATE="$BUILD_DATE"
           mv dist/wippy-windows-amd64 dist/wippy-windows-amd64.exe
 
+      - name: Sign and notarize (macOS)
+        if: matrix.goos == 'darwin'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          MACOS_APPLE_ID_PASSWORD: ${{ secrets.MACOS_APPLE_ID_PASSWORD }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: bash .github/scripts/sign-macos.sh dist/wippy-darwin-${{ matrix.goarch }}
+
       - name: Smoke check
         if: matrix.goos != 'windows'
         shell: bash
