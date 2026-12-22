@@ -33,7 +33,7 @@ func ModuleTypes() *io.Manifest {
 	moduleMethodsType := typ.NewInterface("os", []typ.Method{
 		{
 			Name: "time",
-			Type: typ.Func().OptParam("table", typ.Any).Returns(typ.Number).Build(),
+			Type: typ.Func().OptParam("table", typ.Any).Returns(typ.Integer).Build(),
 		},
 		{
 			Name: "date",
