@@ -262,11 +262,41 @@ func (cm *Manager) compileFingerprintMemo(memGraph *MemoryGraph, id registry.ID,
 			CompileFingerprint: fp,
 		})
 	}
-	fp := CompileFingerprintForConfig(cm.toolchainIdentity, node.ID.String(), node.Kind, nodeContentHash(node), node.Method, cm.typeCfgHash, cm.builtinHash, depFPs)
+	fp := cm.nodeCompileFingerprint(node, depFPs)
 	shared.put(compileStage, node, context, fp, depMeta)
 	memo[id] = fp
 	meta[id] = depMeta
 	return fp, nil
+}
+
+func (cm *Manager) nodeCompileFingerprint(node *Node, deps []cache.DepFingerprint) string {
+	return CompileFingerprintForConfig(cm.toolchainIdentity, node.ID.String(), node.Kind, nodeContentHash(node), node.Method, cm.typeCfgHash, cm.builtinHash, deps)
+}
+
+// sourceCompiledBefore reports whether the cache holds a compile artifact of
+// a node that is not in the graph yet, with these dependencies. The source of
+// such a node parsed before with the same parser.
+func (cm *Manager) sourceCompiledBefore(node *Node, deps []Import) bool {
+	if cm.cacheStore == nil || !cm.cacheConfig().CompileEnabled || !cm.cacheAllowsRead() {
+		return false
+	}
+	cm.mutMu.RLock()
+	defer cm.mutMu.RUnlock()
+	memo := make(map[registry.ID]string)
+	meta := make(map[registry.ID][]cache.DepMeta)
+	depFPs := make([]cache.DepFingerprint, 0, len(deps))
+	for _, dep := range deps {
+		fingerprint, err := cm.compileFingerprintMemo(cm.memGraph, dep.ID, memo, meta)
+		if err != nil {
+			return false
+		}
+		alias := dep.Alias
+		if alias == "" {
+			alias = dep.ID.Name
+		}
+		depFPs = append(depFPs, cache.DepFingerprint{Alias: alias, ID: dep.ID.String(), Fingerprint: fingerprint})
+	}
+	return cm.compiledBefore(node.ID, cm.nodeCompileFingerprint(node, depFPs))
 }
 
 func (cm *Manager) typecheckFingerprint(id registry.ID) (string, []cache.DepMeta, error) {

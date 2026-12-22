@@ -546,7 +546,7 @@ func (cm *Manager) AddNode(_ context.Context, node Node, deps []Import) error {
 
 	// Eager compilation check: validate source code before adding to graph
 	// This catches parse errors and type errors at registration time
-	if node.Source != "" && node.Kind != api.ModuleKind {
+	if node.Source != "" && node.Kind != api.ModuleKind && !cm.sourceCompiledBefore(nodePtr, deps) {
 		_, err := parse.Parse(strings.NewReader(node.Source), node.ID.String())
 		if err != nil {
 			return NewParseError(err, node.Source)
