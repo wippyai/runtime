@@ -165,14 +165,13 @@ func TestSlowStopRestart_RecoversAfterExit(t *testing.T) {
 
 	svc.sendStatus(supervisor.Restart{Graceful: true})
 
-	awaitCondition(t, "stop timeout visible in status", func() bool {
+	// tryStop publishes StatusFailed before the restart handler attaches the
+	// timeout error and logs it. Keep the old instance blocked until both are visible.
+	awaitCondition(t, "stop timeout visible in status and logs", func() bool {
 		state, err := h.sup.GetState(id)
-		return err == nil && state.Status == supervisor.StatusFailed
+		return err == nil && state.Status == supervisor.StatusFailed &&
+			strings.Contains(fmt.Sprint(state.Details), "timed out") && h.logsContain("timed out")
 	})
-	state, err := h.sup.GetState(id)
-	require.NoError(t, err)
-	require.Contains(t, fmt.Sprintf("%v", state.Details), "timed out")
-	require.True(t, h.logsContain("timed out"), "stop timeout must be logged while waiting")
 	require.Equal(t, int32(1), svc.starts.Load(), "second incarnation must not start before first exits")
 	require.Equal(t, int32(1), tracker.current.Load())
 
