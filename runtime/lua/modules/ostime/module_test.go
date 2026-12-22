@@ -69,7 +69,7 @@ func TestOsTimeNoArgs(t *testing.T) {
 
 	after := time.Now().Unix()
 
-	result := int64(l.GetGlobal("result").(lua.LNumber))
+	result := int64(l.GetGlobal("result").(lua.LInteger))
 	if result < before || result > after {
 		t.Errorf("os.time() returned %d, expected between %d and %d", result, before, after)
 	}
@@ -88,7 +88,7 @@ func TestOsTimeWithTable(t *testing.T) {
 		t.Fatalf("os.time(table) failed: %v", err)
 	}
 
-	result := int64(l.GetGlobal("result").(lua.LNumber))
+	result := int64(l.GetGlobal("result").(lua.LInteger))
 	expected := time.Date(2024, 6, 15, 12, 30, 45, 0, time.Local).Unix()
 	if result != expected {
 		t.Errorf("os.time(table) returned %d, expected %d", result, expected)
@@ -108,7 +108,7 @@ func TestOsTimePartialTable(t *testing.T) {
 		t.Fatalf("os.time(partial table) failed: %v", err)
 	}
 
-	result := int64(l.GetGlobal("result").(lua.LNumber))
+	result := int64(l.GetGlobal("result").(lua.LInteger))
 	expected := time.Date(2024, 1, 1, 0, 0, 0, 0, time.Local).Unix()
 	if result != expected {
 		t.Errorf("os.time(partial table) returned %d, expected %d", result, expected)
