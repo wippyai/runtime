@@ -177,12 +177,19 @@ func (cm *Manager) loadCompileCache(id registry.ID, fingerprint string) (*glua.F
 }
 
 // compiledBefore reports whether the cache holds a compile artifact for the
-// fingerprint. The cache keeps an artifact only after a successful compile.
+// fingerprint. The cache keeps an artifact only after a successful compile,
+// so a fingerprint stays proven after the store drops the artifact. The
+// manager keeps the last proven fingerprint of each node.
 func (cm *Manager) compiledBefore(id registry.ID, fingerprint string) bool {
-	if _, ok := cm.compileBytes.get(compileBytesKey{id: id, fingerprint: fingerprint}); ok {
+	if proven, ok := cm.provenFingerprints.Load(id); ok && proven == fingerprint {
 		return true
 	}
-	return cache.Has(cm.cacheStore, cm.compileCacheKey(fingerprint))
+	_, inMemory := cm.compileBytes.get(compileBytesKey{id: id, fingerprint: fingerprint})
+	if !inMemory && !cache.Has(cm.cacheStore, cm.compileCacheKey(fingerprint)) {
+		return false
+	}
+	cm.provenFingerprints.Store(id, fingerprint)
+	return true
 }
 
 func (cm *Manager) saveCompileCache(node *Node, fingerprint string, deps []cache.DepMeta, proto *glua.FunctionProto) {

@@ -109,6 +109,7 @@ type (
 		toolchainIdentity       string
 		cacheCfg                cache.Config
 		cacheWriteWarning       sync.Once
+		provenFingerprints      sync.Map
 		compileCacheHits        atomic.Uint64
 		compileCacheMisses      atomic.Uint64
 		typecheckCacheHits      atomic.Uint64
@@ -660,6 +661,7 @@ func (cm *Manager) DeleteNode(_ context.Context, id registry.ID) error {
 	if err := cm.memGraph.RemoveNode(id); err != nil {
 		return NewRemoveNodeError(err)
 	}
+	cm.provenFingerprints.Delete(id)
 
 	if depErr != nil {
 		cm.log.Warn("failed to get dependents for transaction invalidation",

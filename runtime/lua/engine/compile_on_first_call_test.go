@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -16,8 +17,10 @@ import (
 )
 
 type countingCacheReader struct {
-	store *cache.DiskStore
-	gets  atomic.Int32
+	store  *cache.DiskStore
+	probes map[string]int
+	gets   atomic.Int32
+	mu     sync.Mutex
 }
 
 func (r *countingCacheReader) Get(key string) (*cache.Entry, bool, error) {
@@ -26,6 +29,9 @@ func (r *countingCacheReader) Get(key string) (*cache.Entry, bool, error) {
 }
 
 func (r *countingCacheReader) Has(key string) bool {
+	r.mu.Lock()
+	r.probes[key]++
+	r.mu.Unlock()
 	_, ok, err := r.store.Get(key)
 	return err == nil && ok
 }
@@ -33,6 +39,7 @@ func (r *countingCacheReader) Has(key string) bool {
 var (
 	firstCallLibID   = registry.NewID("test", "lib")
 	firstCallEntryID = registry.NewID("test", "entry")
+	firstCallOtherID = registry.NewID("test", "other")
 )
 
 func firstCallCodeManager(t *testing.T, dir string, embedded cache.Reader) *code.Manager {
@@ -53,6 +60,10 @@ func firstCallCodeManager(t *testing.T, dir string, embedded cache.Reader) *code
 		ID: firstCallEntryID, Kind: luaapi.Function, Method: "main",
 		Source: `return { main = function() return lib.value end }`,
 	}, []code.Import{{ID: firstCallLibID, Alias: "lib"}}))
+	require.NoError(t, cm.AddNode(ctx, code.Node{
+		ID: firstCallOtherID, Kind: luaapi.Function, Method: "main",
+		Source: `return { main = function() return lib.value * 2 end }`,
+	}, []code.Import{{ID: firstCallLibID, Alias: "lib"}}))
 	return cm
 }
 
@@ -60,9 +71,11 @@ func compiledCacheReader(t *testing.T) *countingCacheReader {
 	t.Helper()
 	dir := t.TempDir()
 	producer := firstCallCodeManager(t, dir, nil)
-	_, err := NewProcessFactory(producer).CreateFactory(firstCallEntryID)
-	require.NoError(t, err)
-	return &countingCacheReader{store: cache.NewDiskStore(dir)}
+	for _, id := range []registry.ID{firstCallEntryID, firstCallOtherID} {
+		_, err := NewProcessFactory(producer).CreateFactory(id)
+		require.NoError(t, err)
+	}
+	return &countingCacheReader{store: cache.NewDiskStore(dir), probes: map[string]int{}}
 }
 
 func TestCreateFactory_CompilesCachedEntryOnFirstCall(t *testing.T) {
@@ -105,4 +118,19 @@ func TestCreateFactory_RejectsDeniedCachedEntryAtRegistration(t *testing.T) {
 
 	_, err := NewProcessFactory(cm).CreateFactory(firstCallEntryID, WithMode(code.AllowListed))
 	require.Error(t, err, "build options must reject a cached entry at registration")
+}
+
+func TestCreateFactory_ProbesEachArtifactOnce(t *testing.T) {
+	reader := compiledCacheReader(t)
+	cm := firstCallCodeManager(t, t.TempDir(), reader)
+
+	for _, id := range []registry.ID{firstCallEntryID, firstCallOtherID} {
+		_, err := NewProcessFactory(cm).CreateFactory(id)
+		require.NoError(t, err)
+	}
+	require.Zero(t, reader.gets.Load())
+	require.NotEmpty(t, reader.probes)
+	for key, probes := range reader.probes {
+		require.Equal(t, 1, probes, "entries that share a library must not probe its artifact again: %s", key)
+	}
 }
