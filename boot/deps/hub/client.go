@@ -26,6 +26,7 @@ const (
 )
 
 var sharedTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
 	TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS12,
 	},

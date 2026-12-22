@@ -51,6 +51,7 @@ func NewClient(baseURL string) (*Client, error) {
 		http: &http.Client{
 			Timeout: clientTimeout,
 			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
 				TLSClientConfig: &tls.Config{
 					MinVersion: tls.VersionTLS12,
 				},
