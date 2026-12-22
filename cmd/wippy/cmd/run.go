@@ -275,6 +275,7 @@ func runWithUseCase(cmd *cobra.Command, args []string, useCase string) (result e
 
 	logger = logapi.GetLogger(ctx).Named("run")
 	logger.Info("infrastructure initialized")
+	ctx = entries.WithSourceScan(ctx)
 	if err := prepareRunDependencies(ctx, cfg, registryURL, logger.Named("dependencies")); err != nil {
 		logger.Error("dependency preparation failed", zap.Error(err))
 		return err

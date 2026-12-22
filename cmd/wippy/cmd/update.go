@@ -19,6 +19,7 @@ import (
 	"github.com/wippyai/runtime/boot/deps/hub"
 	"github.com/wippyai/runtime/boot/deps/lock"
 	appinit "github.com/wippyai/runtime/cmd/internal/app"
+	entryloader "github.com/wippyai/runtime/cmd/internal/entries"
 	"go.uber.org/zap"
 )
 
@@ -560,6 +561,9 @@ func loadDependencyScanEntries(ctx context.Context, ldr boot.Loader, srcDir stri
 		loaded, err := ldr.LoadFS(ctx, sourceFS)
 		if err != nil {
 			return nil, fmt.Errorf("%s path %s: %w", scanPath.label, absPath, err)
+		}
+		if cfg == nil || len(cfg.SourceExcludes()) == 0 {
+			entryloader.RememberSourceScan(ctx, absPath, loaded)
 		}
 		entries = append(entries, loaded...)
 	}
