@@ -64,3 +64,28 @@ func TestMemoryGraphBuildAllocationBudget(t *testing.T) {
 		t.Fatalf("shared closure allocated %d bytes; budget is 450000", got)
 	}
 }
+
+func TestMemoryGraphCycleCheckSkipsUnreachableClosure(t *testing.T) {
+	g, root := buildSharedGraph(t)
+	entry := createTestNode("entry")
+	if err := g.AddNode(entry); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(10, func() {
+		if g.hasCycle(entry.ID, root) {
+			t.Fatal("a new entry cannot be reached from its dependency")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("the cycle check of a new entry walked the dependency closure: %.0f allocations", allocs)
+	}
+	if !g.hasCycle(registry.ID{Name: "leaf000"}, root) {
+		t.Fatal("an edge from a leaf back to the root must be a cycle")
+	}
+	if !g.hasCycle(registry.ID{Name: "parent0"}, root) {
+		t.Fatal("an edge from a parent back to the root must be a cycle")
+	}
+	if g.hasCycle(registry.ID{Name: "parent0"}, registry.ID{Name: "parent1"}) {
+		t.Fatal("two parents do not reach each other")
+	}
+}
