@@ -348,3 +348,27 @@ func TestApplyTypeSystemFlags_StrictAnyOverridesConfig(t *testing.T) {
 		t.Fatal("--strict-any selects strict any")
 	}
 }
+
+func TestLintOneEntry_UndefinedNames(t *testing.T) {
+	entry := makeLuaEntry(registry.NewID("ns.test", "entry"), nil)
+	data := entryData{
+		Imports: map[string]registry.ID{
+			"native": registry.NewID("", "native"),
+			"store":  registry.NewID("ns.dep", "store"),
+		},
+		Source: "local function kept() return native.open(store) end\nreturn { kept = kept, gone = gone }",
+	}
+	lintWith := func(rules *lint.Registry) []Diagnostic {
+		checker := code.NewTypeChecker(code.TypeCheckConfig{Enabled: true}, nil)
+		result := lintOneEntry(entry, data, lint.New(checker, rules), nil, severityHint, lintCache{}, lintFingerprints{})
+		return result.diagnostics
+	}
+
+	found := lintWith(lint.DefaultRegistry.Clone())
+	if len(found) != 1 || found[0].Code != "W0008" || found[0].Line != 2 || found[0].Message != "undefined name 'gone'" {
+		t.Fatalf("diagnostics = %+v, want one undefined name 'gone' on line 2", found)
+	}
+	if found := lintWith(lint.NewRegistry()); len(found) != 0 {
+		t.Fatalf("diagnostics without rules = %+v, want none", found)
+	}
+}
