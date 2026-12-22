@@ -253,11 +253,14 @@ func newStaticContentHandler(fsys fs.FS, cfg *config.StaticConfig) http.Handler 
 	if superseded, ok := fsys.(fs.SupersededFS); ok {
 		fsys = supersededFallbackFS{FS: fsys, superseded: superseded}
 	}
+	fsys = noListingFS{fsys}
 	if cfg.StaticOptions.SPA {
-		return NewSPAHandler(fsys, cfg.StaticOptions.IndexFile)
+		// The index answers every path that has no file.
+		return allowReadMethods(NewSPAHandler(fsys, cfg.StaticOptions.IndexFile), nil)
 	}
 
-	handler := http.FileServer(http.FS(fsys))
+	files := http.FS(fsys)
+	handler := allowReadMethods(http.FileServer(files), files)
 	if cfg.Path != "" && cfg.Path != "/" {
 		handler = http.StripPrefix(cfg.Path, handler)
 	}
@@ -285,6 +288,54 @@ func (f supersededFallbackFS) Open(name string) (iofs.File, error) {
 	return nil, err
 }
 
+// noListingFS opens a directory only if it has an index.html to serve.
+// http.FileServer renders the file list of any other directory it can open.
+type noListingFS struct {
+	fs.FS
+}
+
+func (f noListingFS) Open(name string) (iofs.File, error) {
+	file, err := f.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && info.IsDir() {
+		err = f.checkIndex(name)
+		file = unlistableDir{file}
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// unlistableDir hides ReadDir: http.FileServer opens index.html once more after
+// checkIndex, and renders the file list if that fails.
+type unlistableDir struct {
+	iofs.File
+}
+
+// checkIndex returns the error of opening the directory's index.html as a file.
+func (f noListingFS) checkIndex(dir string) error {
+	name := path.Join(dir, "index.html")
+	index, err := f.FS.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = index.Close() }()
+
+	info, err := index.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return &iofs.PathError{Op: "open", Path: name, Err: iofs.ErrNotExist}
+	}
+	return nil
+}
+
 // ServerFactory creates HTTP server instances
 type ServerFactory struct {
 	middlewareFactory MiddlewareAPI
@@ -308,4 +359,33 @@ func wrapWithCacheControl(h http.Handler, cacheControl string) http.Handler {
 		w.Header().Set("Cache-Control", cacheControl)
 		h.ServeHTTP(w, r)
 	})
+}
+
+// allowReadMethods passes only GET and HEAD to h. Any other method gets 404 if
+// the path is missing from files, and 405 otherwise or if files is nil.
+func allowReadMethods(h http.Handler, files http.FileSystem) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			h.ServeHTTP(w, r)
+			return
+		}
+
+		// Like http.FileServer, do not let errors be cached as files.
+		w.Header().Del("Cache-Control")
+		if files != nil && isMissing(files, r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	})
+}
+
+func isMissing(files http.FileSystem, urlPath string) bool {
+	file, err := files.Open(path.Clean("/" + urlPath))
+	if err != nil {
+		return errors.Is(err, iofs.ErrNotExist)
+	}
+	_ = file.Close()
+	return false
 }

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	apiregistry "github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/api/runtime"
 	config "github.com/wippyai/runtime/api/service/http"
+	"github.com/wippyai/runtime/service/http/middleware/cors"
 	"github.com/wippyai/runtime/system/eventbus"
 	fsregistry "github.com/wippyai/runtime/system/fs"
 	"go.uber.org/zap"
@@ -623,6 +625,9 @@ type supersededMockFS struct {
 }
 
 func (s supersededMockFS) OpenSuperseded(name string) (fs.File, error) {
+	if info, err := s.previous.Stat(name); err != nil || !info.Mode().IsRegular() {
+		return nil, fs.ErrNotExist
+	}
 	return s.previous.Open(name)
 }
 
@@ -630,11 +635,13 @@ func TestStaticFactory_ServesSupersededFilesMissingFromCurrentGeneration(t *test
 	oldDir, cleanupOld := createFactoryTempDir(t, map[string]string{
 		"index.js":        "old entry",
 		"lazy-mount-A.js": "old chunk",
+		"docs/index.html": "old docs",
 	})
 	defer cleanupOld()
 	newDir, cleanupNew := createFactoryTempDir(t, map[string]string{
 		"index.js":        "new entry",
 		"lazy-mount-B.js": "new chunk",
+		"docs/page.js":    "new page",
 	})
 	defer cleanupNew()
 
@@ -670,10 +677,238 @@ func TestStaticFactory_ServesSupersededFilesMissingFromCurrentGeneration(t *test
 	require.Equal(t, http.StatusOK, superseded.Code)
 	assert.Equal(t, "old chunk", superseded.Body.String())
 
+	directory := get("test:bundle", "/ui/docs/", false)
+	require.Equal(t, http.StatusOK, directory.Code)
+	assert.Equal(t, "old docs", directory.Body.String())
+
 	assert.Equal(t, http.StatusNotFound, get("test:bundle", "/ui/lazy-mount-C.js", false).Code)
 	assert.Equal(t, http.StatusNotFound, get("test:plain", "/ui/lazy-mount-A.js", false).Code)
 
 	spa := get("test:bundle", "/lazy-mount-A.js", true)
 	require.Equal(t, http.StatusOK, spa.Code)
 	assert.Equal(t, "old chunk", spa.Body.String())
+}
+
+func newStaticTestFS(t *testing.T, files map[string]string) *MockFS {
+	t.Helper()
+	dir, cleanup := createFactoryTempDir(t, files)
+	t.Cleanup(cleanup)
+	return NewMockFS(dir)
+}
+
+func newStaticTestHandler(t *testing.T, fsys apifsLib.FS, mount string, options config.StaticOptions, middleware ...string) http.Handler {
+	t.Helper()
+	fsRegistry := NewSimpleFSRegistry()
+	fsRegistry.Register("test:files", fsys)
+	middlewareRegistry := NewMiddlewareRegistry(zap.NewNop())
+	require.NoError(t, middlewareRegistry.Register(cors.MiddlewareName, cors.CreateCORSMiddleware))
+
+	factory, err := NewStaticFactory(fsRegistry, middlewareRegistry)
+	require.NoError(t, err)
+	handler, err := factory.CreateHandler(context.Background(), &config.StaticConfig{
+		Meta:          map[string]any{config.ServerID: "test:gateway"},
+		Path:          mount,
+		FS:            apiregistry.NewID("test", "files"),
+		StaticOptions: options,
+		Middleware:    middleware,
+	})
+	require.NoError(t, err)
+	return handler
+}
+
+func serveStatic(handler http.Handler, method, target string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), method, "http://example.com"+target, nil))
+	return w
+}
+
+func TestStaticFactory_DirectoryWithoutIndexIsNotFound(t *testing.T) {
+	handler := newStaticTestHandler(t, newStaticTestFS(t, map[string]string{
+		"oauth.html":               "oauth page",
+		"admin/bundle.js":          "admin bundle",
+		"odd/index.html/notes.txt": "index.html is a directory here",
+	}), "/app", config.StaticOptions{})
+
+	missing := serveStatic(handler, http.MethodGet, "/app/missing.html")
+	require.Equal(t, http.StatusNotFound, missing.Code)
+
+	// A directory looks exactly like a path that does not exist.
+	for name, target := range map[string]string{
+		"mount root":                "/app/",
+		"directory":                 "/app/admin/",
+		"without trailing slash":    "/app/admin",
+		"index.html is a directory": "/app/odd/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := serveStatic(handler, http.MethodGet, target)
+			assert.Equal(t, http.StatusNotFound, w.Code)
+			assert.Equal(t, missing.Body.String(), w.Body.String())
+		})
+	}
+}
+
+func TestStaticFactory_ServesDirectoryIndex(t *testing.T) {
+	handler := newStaticTestHandler(t, newStaticTestFS(t, map[string]string{
+		"index.html":      "home",
+		"docs/index.html": "docs home",
+	}), "/app", config.StaticOptions{})
+
+	for target, body := range map[string]string{"/app/": "home", "/app/docs/": "docs home"} {
+		index := serveStatic(handler, http.MethodGet, target)
+		assert.Equal(t, http.StatusOK, index.Code, target)
+		assert.Equal(t, body, index.Body.String(), target)
+	}
+
+	redirect := serveStatic(handler, http.MethodGet, "/app/docs")
+	assert.Equal(t, http.StatusMovedPermanently, redirect.Code)
+	assert.Equal(t, "docs/", redirect.Header().Get("Location"))
+}
+
+type unreadableFileFS struct {
+	*MockFS
+	name string
+}
+
+func (f unreadableFileFS) Open(name string) (fs.File, error) {
+	if name == f.name {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+	}
+	return f.MockFS.Open(name)
+}
+
+func TestStaticFactory_UnreadableDirectoryIndexIsForbidden(t *testing.T) {
+	files := newStaticTestFS(t, map[string]string{"docs/index.html": "docs home"})
+	handler := newStaticTestHandler(t, unreadableFileFS{files, "docs/index.html"}, "/app", config.StaticOptions{})
+
+	assert.Equal(t, http.StatusForbidden, serveStatic(handler, http.MethodGet, "/app/docs/").Code)
+}
+
+// vanishingFileFS opens the named file once, as if it was deleted right after.
+type vanishingFileFS struct {
+	*MockFS
+	name   string
+	opened bool
+}
+
+func (f *vanishingFileFS) Open(name string) (fs.File, error) {
+	if name == f.name {
+		if f.opened {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+		}
+		f.opened = true
+	}
+	return f.MockFS.Open(name)
+}
+
+func TestStaticFactory_DoesNotListDirectoryWhoseIndexVanishes(t *testing.T) {
+	files := newStaticTestFS(t, map[string]string{"docs/index.html": "docs home", "docs/notes.txt": "notes"})
+	handler := newStaticTestHandler(t, &vanishingFileFS{MockFS: files, name: "docs/index.html"}, "/app", config.StaticOptions{})
+
+	w := serveStatic(handler, http.MethodGet, "/app/docs/")
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "notes.txt")
+}
+
+func TestStaticFactory_SPAFallsBackForDirectoryWithoutIndex(t *testing.T) {
+	handler := newStaticTestHandler(t, newStaticTestFS(t, map[string]string{
+		"app.html":        "app shell",
+		"assets/main.js":  "bundle",
+		"docs/index.html": "docs home",
+	}), "/", config.StaticOptions{SPA: true, IndexFile: "app.html"})
+
+	for name, tc := range map[string]struct{ target, body string }{
+		"mount root":             {"/", "app shell"},
+		"directory":              {"/assets/", "app shell"},
+		"without trailing slash": {"/assets", "app shell"},
+		"directory with index":   {"/docs/", "docs home"},
+		"file":                   {"/assets/main.js", "bundle"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := serveStatic(handler, http.MethodGet, tc.target)
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, tc.body, w.Body.String())
+		})
+	}
+}
+
+// otherMethods are the methods that http.static does not serve files for.
+var otherMethods = []string{
+	http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace,
+}
+
+func TestStaticFactory_AnswersOnlyGetAndHead(t *testing.T) {
+	files := newStaticTestFS(t, map[string]string{
+		"app.html":        "app shell",
+		"oauth.html":      "oauth page",
+		"docs/index.html": "docs home",
+	})
+	static := config.StaticOptions{CacheControl: "max-age=3600"}
+	spa := config.StaticOptions{CacheControl: "max-age=3600", SPA: true, IndexFile: "app.html"}
+
+	for name, tc := range map[string]struct {
+		mount, target, body string
+		options             config.StaticOptions
+	}{
+		"file":            {"/app", "/app/oauth.html", "oauth page", static},
+		"directory index": {"/app", "/app/docs/", "docs home", static},
+		"SPA file":        {"/", "/oauth.html", "oauth page", spa},
+		"SPA route":       {"/", "/some/route", "app shell", spa},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := newStaticTestHandler(t, files, tc.mount, tc.options)
+
+			get := serveStatic(handler, http.MethodGet, tc.target)
+			assert.Equal(t, http.StatusOK, get.Code)
+			assert.Equal(t, tc.body, get.Body.String())
+
+			head := serveStatic(handler, http.MethodHead, tc.target)
+			assert.Equal(t, http.StatusOK, head.Code)
+			assert.Equal(t, strconv.Itoa(len(tc.body)), head.Header().Get("Content-Length"))
+			assert.Empty(t, head.Body.String())
+
+			for _, method := range otherMethods {
+				t.Run(method, func(t *testing.T) {
+					w := serveStatic(handler, method, tc.target)
+					assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
+					assert.Equal(t, "GET, HEAD", w.Header().Get("Allow"))
+					assert.NotContains(t, w.Body.String(), tc.body)
+					assert.Empty(t, w.Header().Get("Cache-Control"))
+				})
+			}
+		})
+	}
+}
+
+func TestStaticFactory_MissingPathIsNotFoundForAnyMethod(t *testing.T) {
+	files := newStaticTestFS(t, map[string]string{"oauth.html": "oauth page", "admin/bundle.js": "admin bundle"})
+	handler := newStaticTestHandler(t, files, "/app", config.StaticOptions{CacheControl: "max-age=3600"})
+
+	for name, target := range map[string]string{
+		"file":                    "/app/missing.html",
+		"index.html":              "/app/index.html",
+		"directory without index": "/app/admin/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, method := range otherMethods {
+				w := serveStatic(handler, method, target)
+				assert.Equal(t, http.StatusNotFound, w.Code, method)
+				assert.Empty(t, w.Header().Get("Allow"), method)
+				assert.Empty(t, w.Header().Get("Cache-Control"), method)
+			}
+		})
+	}
+}
+
+func TestStaticFactory_CORSMiddlewareAnswersPreflight(t *testing.T) {
+	files := newStaticTestFS(t, map[string]string{"oauth.html": "oauth page"})
+	handler := newStaticTestHandler(t, files, "/app", config.StaticOptions{}, cors.MiddlewareName)
+
+	preflight := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "http://example.com/app/oauth.html", nil)
+	preflight.Header.Set("Origin", "https://client.example")
+	preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, preflight)
+
+	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, "https://client.example", w.Header().Get("Access-Control-Allow-Origin"))
 }
