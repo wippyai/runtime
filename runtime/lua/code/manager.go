@@ -103,6 +103,7 @@ type (
 		compiler                *Compiler
 		typeChecker             *TypeChecker
 		txAffected              map[registry.ID]registry.Kind
+		builtinManifestHashes   map[*io.Manifest]string
 		typeCfgHash             string
 		builtinHash             string
 		toolchainIdentity       string

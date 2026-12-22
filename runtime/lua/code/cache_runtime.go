@@ -316,17 +316,27 @@ func (cm *Manager) typecheckFingerprintMemo(memGraph *MemoryGraph, id registry.I
 	return fp, nil
 }
 
+// refreshBuiltinHash encodes only the manifests that the last refresh did not
+// hash. The type checker marks a module manifest declared before its first
+// hash, and the manifest does not change after that.
 func (cm *Manager) refreshBuiltinHash() {
-	manifests := make(map[string]*io.Manifest)
+	hashes := make(map[string]string)
+	known := make(map[*io.Manifest]string)
 	cm.memGraph.mu.RLock()
 	defer cm.memGraph.mu.RUnlock()
 	for _, node := range cm.memGraph.nodes {
 		if node.Module == nil || node.Manifest == nil {
 			continue
 		}
-		manifests[node.ID.Name] = node.Manifest
+		hash, ok := cm.builtinManifestHashes[node.Manifest]
+		if !ok {
+			hash = ManifestHash(node.Manifest)
+		}
+		known[node.Manifest] = hash
+		hashes[node.ID.Name] = hash
 	}
-	cm.builtinHash = BuiltinManifestHash(manifests)
+	cm.builtinManifestHashes = known
+	cm.builtinHash = builtinHashOf(hashes)
 }
 
 // CacheStore exposes the cache store (nil if disabled).
