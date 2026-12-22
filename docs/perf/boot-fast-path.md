@@ -46,7 +46,9 @@ its weak points:
 
 ## New solution
 
-Seven commits, one change each. Each new test failed before its fix.
+Seven performance commits, one change each, and one fix of a start race
+that the faster boot shows more often (see "Fixed problem" below). Each new
+test failed before its fix.
 
 | Commit | Change | Test (fails on `main`) |
 |---|---|---|
@@ -113,28 +115,50 @@ uses its own walk.
   `cmd/internal/entries`, `boot/deps/...`.
 - `cmd/wippy/cmd`: the same 7 tests fail on `main` and on the branch on this
   Mac (lock and update commands: "a Wippy runtime is running from this
-  workspace"). No new failure.
+  workspace"). No new failure. The new test of the host wait passes.
 - The full application run passes with the new runtime and with the new
   framework runner, with 1 worker and with 18 workers. The sorted output lines
   are equal to the lines of `main`. Only the case order of
   `newbuilds korter match` differs, and it also differs between two runs on
   `main`.
 
-## Found problem: a test host can start after the test runner
+## Fixed problem: a test host can start after the test runner
 
-`wippy test` waits only for the host of the command
-(`cmd/wippy/cmd/run.go` `waitForHostRunning`). Other `auto_start` hosts, for
-example `wippy.test:runner_host`, start at the same time as the command, after
+Cause. `wippy test` and `wippy run <command>` waited only for the host of the
+command (`cmd/wippy/cmd/run.go` `launchExecProcess` → `waitForHostRunning`).
+The supervisor starts the other `auto_start` hosts, for example
+`wippy.test:runner_host`, at the same time as the command host, after
 `runtime ready`. This is so on `main` too: the logs show the start of
 `runner_host` after `runtime ready` in each run. A host cannot use
-`lifecycle.startup: complete`, because `Host` has no `WaitCompletion`.
+`lifecycle.startup: complete`, because `Host` has no `WaitCompletion`. When
+the runner spawned its first entry before `runner_host` ran, each entry failed
+with `test process failed to start: host is not running`. The new branch
+changes the timing of the boot, so the race showed more often.
 
-When the runner spawns its first entry before `runner_host` runs, each entry
-fails with `test process failed to start: host is not running`. Under the load
-above this occurred in 3 of about 85 full runs of the new branch, and in 0 of
-about 90 runs of `main`. The new branch changes the timing of the boot, so the
-race shows more often. The branch does not fix it, because the fix changes
-the start order of the command, which is outside this change.
+Fix. Before the command starts, `waitForAutoStartHosts` reads the registry and
+waits, with the same `waitForHostRunning`, for each `process.host` entry with
+`lifecycle.auto_start: true`. A host without `auto_start` is not waited for.
+The test runner has no retry and no sleep.
+
+Test. `TestLaunchExecProcess_WaitsForAutoStartProcessHosts` registers a command
+host and an `auto_start` process host whose start is held. Before the fix the
+command started at once (`the command started before the auto_start host
+app:workers ran`). After the fix it starts only when the held host runs, and a
+host without `auto_start` does not block it.
+
+Failure count. The gate command of the application (`sandbox-exec`,
+`GOGC=400`, `wippy test --config .wippy.test.yaml` through a pipe), 55 runs of
+each binary, interleaved, machine load 260 to 990:
+
+| Binary | Runs | "host is not running" | Other failures |
+|---|---|---|---|
+| branch before the fix | 55 | 0 | 1 (an application test with a 2 s time limit took 2994 ms) |
+| branch with the fix | 55 | 0 | 0 |
+
+The race did not occur in this batch, so the batch alone does not show the
+difference. Before this batch it occurred in 3 of about 85 full runs of the
+branch and in 0 of about 90 runs of `main`. The test above shows the order
+without a race.
 
 ## Not checked
 
