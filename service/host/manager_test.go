@@ -19,8 +19,10 @@ import (
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/registry"
+	"github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/runtime"
 	"github.com/wippyai/runtime/api/service/host"
+	"github.com/wippyai/runtime/api/supervisor"
 	"github.com/wippyai/runtime/internal/uniqid"
 	payloadSystem "github.com/wippyai/runtime/system/payload"
 	"github.com/wippyai/runtime/system/payload/json"
@@ -241,8 +243,8 @@ func TestManager_Delete_InvalidKind(t *testing.T) {
 	assert.Equal(t, "invalid.kind", hostErr.Details().GetString("kind", ""))
 }
 
-func TestManager_Delete_StopsHost(t *testing.T) {
-	mgr := newTestManager(t)
+func TestManager_DeleteDelegatesStopToSupervisor(t *testing.T) {
+	mgr, bus := newTestManagerWithBus(t)
 	entry := makeHostEntry(registry.NewID("test", "host1"))
 
 	err := mgr.Add(context.Background(), entry)
@@ -254,15 +256,27 @@ func TestManager_Delete_StopsHost(t *testing.T) {
 	mgr.mu.RUnlock()
 	_, err = h.Start(ctxWithAppContext())
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, h.Stop(context.Background())) })
 
-	// Delete should stop it
+	bus.reset()
+
+	// Delete removes the host from discovery and emits ServiceRemove + HostDelete;
+	// the supervisor owns stopping the host on transaction commit.
 	err = mgr.Delete(context.Background(), entry)
 	require.NoError(t, err)
 
-	assert.False(t, h.running.Load())
+	assert.True(t, h.running.Load(), "supervisor owns host shutdown on commit")
+	events := bus.snapshot()
+	require.Len(t, events, 2)
+	assert.Equal(t, supervisor.System, events[0].System)
+	assert.Equal(t, supervisor.ServiceRemove, events[0].Kind)
+	assert.Equal(t, entry.ID.String(), events[0].Path)
+	assert.Equal(t, relay.System, events[1].System)
+	assert.Equal(t, relay.HostDelete, events[1].Kind)
+	assert.Equal(t, entry.ID.String(), events[1].Path)
 }
 
-func TestManager_DeleteDoesNotBlockUnrelatedMutationWhileHostDrains(t *testing.T) {
+func TestManager_DeleteDoesNotBlockWhileProcessStepIsActive(t *testing.T) {
 	mgr, _ := newTestManagerWithBus(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -280,6 +294,10 @@ func TestManager_DeleteDoesNotBlockUnrelatedMutationWhileHostDrains(t *testing.T
 	deleting := mgr.hosts[deletingID]
 	_, err := deleting.Start(processCtx)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		require.NoError(t, deleting.Stop(context.Background()))
+	})
 	_, err = deleting.Run(ctxWithAppContext(), &process.Start{Source: registry.NewID("test", "proc")})
 	require.NoError(t, err)
 	select {
@@ -288,37 +306,15 @@ func TestManager_DeleteDoesNotBlockUnrelatedMutationWhileHostDrains(t *testing.T
 		t.Fatal("process did not enter gated step")
 	}
 
-	deleteDone := make(chan error, 1)
-	deleteFinished := make(chan struct{})
-	go func() {
-		deleteDone <- mgr.Delete(context.Background(), makeHostEntry(deletingID))
-		close(deleteFinished)
-	}()
-	t.Cleanup(func() {
-		releaseOnce.Do(func() { close(release) })
-		select {
-		case <-deleteFinished:
-		case <-time.After(time.Second):
-		}
-	})
-	require.Eventually(t, func() bool {
-		_, ok := mgr.GetHost(deletingID.String())
-		return !ok
-	}, time.Second, time.Millisecond)
+	// Delete must return immediately without waiting for the in-flight step;
+	// the supervisor retires and drains the host on transaction commit.
+	require.NoError(t, mgr.Delete(context.Background(), makeHostEntry(deletingID)))
+	_, ok := mgr.GetHost(deletingID.String())
+	assert.False(t, ok)
 
 	newID := registry.NewID("test", "new")
-	addDone := make(chan error, 1)
-	go func() { addDone <- mgr.Add(context.Background(), makeHostEntry(newID)) }()
-	select {
-	case err := <-addDone:
-		require.NoError(t, err)
-	case <-time.After(250 * time.Millisecond):
-		t.Fatal("unrelated Add blocked behind draining host")
-	}
+	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(newID)))
 	t.Cleanup(func() { require.NoError(t, mgr.Delete(context.Background(), makeHostEntry(newID))) })
-
-	releaseOnce.Do(func() { close(release) })
-	require.NoError(t, <-deleteDone)
 }
 
 // --- Manager Update Tests ---
