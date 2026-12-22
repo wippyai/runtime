@@ -45,6 +45,7 @@ import (
 	"github.com/wippyai/go-lua/compiler/check/scope"
 	basecfg "github.com/wippyai/go-lua/types/cfg"
 	"github.com/wippyai/go-lua/types/diag"
+	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
 )
 
@@ -71,6 +72,7 @@ const (
 	LintW0005 = LintCodeBase + 5 // no-unused-params
 	LintW0006 = LintCodeBase + 6 // no-unused-imports
 	LintW0007 = LintCodeBase + 7 // no-shadowed-vars
+	LintW0008 = LintCodeBase + 8 // no-undefined-names
 )
 
 // FormatLintCode formats a lint code with W-prefix (e.g., W0001).
@@ -93,6 +95,7 @@ type RuleMeta struct {
 type Context struct {
 	Scope       *scope.State
 	GlobalTypes map[string]typ.Type
+	Imports     map[string]*io.Manifest // by alias; nil when the manifest is unknown
 	CFG         *cfg.Graph
 	Collector   *diag.Collector
 	Source      string

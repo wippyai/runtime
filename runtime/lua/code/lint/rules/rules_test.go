@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/wippyai/go-lua/types/diag"
+	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/runtime/runtime/lua/code"
 	"github.com/wippyai/runtime/runtime/lua/code/lint"
 	_ "github.com/wippyai/runtime/runtime/lua/code/lint/rules"
@@ -609,4 +610,72 @@ func TestRuleSeverityOverride(t *testing.T) {
 	if !found {
 		t.Error("expected empty block diagnostic")
 	}
+}
+
+// =============================================================================
+// no-undefined-names tests (W0008)
+// =============================================================================
+
+func TestNoUndefinedNames_Reported(t *testing.T) {
+	tests := map[string]string{
+		"exported":        `return { gone = gone }`,
+		"called":          `gone() return 1`,
+		"argument":        `return tostring(gone)`,
+		"index base":      `return gone.field`,
+		"assignment base": `gone.field = 1`,
+		"nested function": `local function f() return function() return gone end end return f`,
+		"cast":            `return gone :: any`,
+		"bitwise not":     `return ~gone`,
+		"out of scope":    `do local gone = 1 end return gone`,
+		"before local":    `local gone = gone return gone`,
+	}
+	for name, source := range tests {
+		t.Run(name, func(t *testing.T) {
+			expectDiagnosticWithCode(t, check(t, source), "undefined name 'gone'", lint.LintW0008)
+		})
+	}
+}
+
+func TestNoUndefinedNames_ReportsEachRead(t *testing.T) {
+	count := 0
+	for _, d := range check(t, "local a = gone\nlocal b = gone\nreturn { a, b }") {
+		if d.Code == lint.LintW0008 {
+			count++
+			if d.Position.Line != count {
+				t.Errorf("finding %d is on line %d", count, d.Position.Line)
+			}
+		}
+	}
+	if count != 2 {
+		t.Errorf("findings = %d, want 2", count)
+	}
+}
+
+func TestNoUndefinedNames_Defined(t *testing.T) {
+	tests := map[string]string{
+		"local":            `local kept = 1 return kept`,
+		"parameter":        `local function f(kept) return kept end return f`,
+		"loop variables":   `for i = 1, 2 do print(i) end for k, v in pairs({}) do print(k, v) end`,
+		"mutual recursion": `local function a() return b() end local function b() return a() end return a`,
+		"self":             `local M = {} function M:f() return self end return M`,
+		"standard library": `return string.format("%d", math.max(1, 2))`,
+		"assigned global":  `counter = 1 return counter`,
+		"assigned later":   `local function f() return counter end counter = 1 return f`,
+		"global function":  `function helper() return 1 end return helper()`,
+		"field name":       `local t = {} return t.gone, { gone = 1 }`,
+		"global table":     `return _G.gone`,
+		"type value":       `type Job = { id: string } return { Job = Job }`,
+	}
+	for name, source := range tests {
+		t.Run(name, func(t *testing.T) {
+			expectNoDiagnostic(t, check(t, source), "undefined name")
+		})
+	}
+}
+
+func TestNoUndefinedNames_ImportedAlias(t *testing.T) {
+	imports := map[string]*io.Manifest{"store": nil}
+	result := newLinter().Check(`return store.open(), storage`, "test.lua", imports)
+	expectNoDiagnostic(t, result.Diagnostics, "undefined name 'store'")
+	expectDiagnostic(t, result.Diagnostics, "undefined name 'storage'")
 }

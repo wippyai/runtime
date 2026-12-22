@@ -82,7 +82,7 @@ func (l *Linter) CheckParsedWithTypecheck(stmts []ast.Stmt, entryID string, impo
 
 	// Phase 2: Lint rules (style/quality warnings)
 	if l.registry != nil {
-		lintDiags := l.runRules(stmts, entryID)
+		lintDiags := l.runRules(stmts, entryID, imports)
 		result.Diagnostics = append(result.Diagnostics, lintDiags...)
 	}
 
@@ -90,7 +90,7 @@ func (l *Linter) CheckParsedWithTypecheck(stmts []ast.Stmt, entryID string, impo
 }
 
 // runRules executes all enabled lint rules
-func (l *Linter) runRules(stmts []ast.Stmt, entryID string) []diag.Diagnostic {
+func (l *Linter) runRules(stmts []ast.Stmt, entryID string, imports map[string]*io.Manifest) []diag.Diagnostic {
 	if len(stmts) == 0 {
 		return nil
 	}
@@ -117,6 +117,7 @@ func (l *Linter) runRules(stmts []ast.Stmt, entryID string) []diag.Diagnostic {
 		AST:         stmts,
 		Scope:       scopeEnv,
 		GlobalTypes: globalTypes,
+		Imports:     imports,
 		CFG:         chunkCFG,
 		Collector:   collector,
 	}

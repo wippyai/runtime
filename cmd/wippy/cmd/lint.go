@@ -668,14 +668,10 @@ func lintOneEntry(entry regapi.Entry, data entryData, linter *lint.Linter, manif
 	imports := make(map[string]*io.Manifest)
 	for alias, importID := range data.Imports {
 		if importID.NS == "" {
-			if manifest := linter.BuiltinManifest(importID.Name); manifest != nil {
-				imports[alias] = manifest
-			}
+			imports[alias] = linter.BuiltinManifest(importID.Name)
 			continue
 		}
-		if manifest, ok := manifestMap[importID]; ok {
-			imports[alias] = manifest
-		}
+		imports[alias] = manifestMap[importID]
 	}
 
 	var cachedManifest *io.Manifest
