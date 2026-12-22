@@ -84,7 +84,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.temporal.io/api v1.64.6
-	go.temporal.io/sdk v1.52.0
+	go.temporal.io/sdk v1.53.0
 	go.temporal.io/sdk/contrib/opentelemetry v0.9.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.61.0
