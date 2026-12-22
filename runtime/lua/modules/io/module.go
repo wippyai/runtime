@@ -136,9 +136,11 @@ func ioFlush(l *lua.LState) int {
 		return 2
 	}
 
-	// Check if stdout supports Sync (like os.File)
-	if syncer, ok := tc.Stdout.(interface{ Sync() error }); ok {
-		if err := syncer.Sync(); err != nil {
+	// Flush a buffered stdout. Sync is not a flush: the process stdout is an
+	// unbuffered os.File, where Sync writes a regular file to the disk and
+	// fails on a terminal or a pipe.
+	if flusher, ok := tc.Stdout.(interface{ Flush() error }); ok {
+		if err := flusher.Flush(); err != nil {
 			l.Push(lua.LNil)
 			l.Push(lua.WrapErrorWithLua(l, err, "flush stdout").
 				WithKind(lua.Internal))

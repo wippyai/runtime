@@ -137,11 +137,12 @@ Flushes stdout if it supports flushing.
 
 **Errors:**
 - `"no terminal context"` - no terminal context available
-- Sync error message - flush operation failed
+- Flush error message - flush operation failed
 
 **Notes:**
-- Only flushes if stdout implements `Sync()` method
-- No-op on non-flushable streams (returns true)
+- Only flushes if stdout implements `Flush()` method
+- No-op on non-flushable streams (returns true), such as the unbuffered process stdout
+- Does not call `Sync()`: on a regular file it writes the file to the disk, and on a terminal or a pipe it fails
 
 ### args() → string[]
 
