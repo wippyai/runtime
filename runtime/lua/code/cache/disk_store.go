@@ -117,6 +117,14 @@ func (s *DiskStore) Get(key string) (*Entry, bool, error) {
 	return entry, true, nil
 }
 
+// Has reports whether an entry exists for the key without reading it.
+func (s *DiskStore) Has(key string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, err := os.Stat(filepath.Join(s.entryDir(key), metaFile))
+	return err == nil
+}
+
 // Put writes a cache entry by key.
 func (s *DiskStore) Put(key string, entry *Entry) error {
 	if entry == nil {

@@ -486,6 +486,51 @@ func (cm *Manager) Compile(
 	return cm.compiler.Compile(cm.memGraph.snapshotReachable(entrypoint, preloads), entrypoint, options)
 }
 
+// CompiledBefore reports whether a compile of the entrypoint with the options
+// cannot fail: the options accept every node that it reaches, and the cache
+// holds a compile artifact for each code node. Type checking reports at
+// compile time, so with type checking on it reports false.
+func (cm *Manager) CompiledBefore(entrypoint registry.ID, options *BuildOptions) bool {
+	if cm.typeChecker.IsEnabled() || cm.cacheStore == nil ||
+		!cm.cacheConfig().CompileEnabled || !cm.cacheAllowsRead() {
+		return false
+	}
+	if options == nil {
+		options = NewBuildOptions()
+	}
+	cm.mutMu.RLock()
+	defer cm.mutMu.RUnlock()
+	rt, err := cm.memGraph.Build(entrypoint)
+	if err != nil {
+		return false
+	}
+	nodes := make(map[registry.ID]*Node, len(rt.Dependencies)+1)
+	for _, dep := range rt.Dependencies {
+		nodes[dep.Node.ID] = dep.Node
+	}
+	nodes[rt.Main.ID] = rt.Main
+	if options.Validate(nodes) != nil {
+		return false
+	}
+	for _, pre := range options.Preloaded {
+		if _, err := cm.memGraph.GetNode(pre.ModuleID); err != nil {
+			return false
+		}
+	}
+	memo := make(map[registry.ID]string, len(nodes))
+	meta := make(map[registry.ID][]cache.DepMeta, len(nodes))
+	for id, node := range nodes {
+		if node.Kind == api.ModuleKind {
+			continue
+		}
+		fingerprint, err := cm.compileFingerprintMemo(cm.memGraph, id, memo, meta)
+		if err != nil || !cm.compiledBefore(id, fingerprint) {
+			return false
+		}
+	}
+	return true
+}
+
 // AddNode adds a new node with dependencies to the graph
 func (cm *Manager) AddNode(_ context.Context, node Node, deps []Import) error {
 	// Spawn pointer from value

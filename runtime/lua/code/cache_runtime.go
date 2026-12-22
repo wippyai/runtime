@@ -176,6 +176,15 @@ func (cm *Manager) loadCompileCache(id registry.ID, fingerprint string) (*glua.F
 	return proto, true
 }
 
+// compiledBefore reports whether the cache holds a compile artifact for the
+// fingerprint. The cache keeps an artifact only after a successful compile.
+func (cm *Manager) compiledBefore(id registry.ID, fingerprint string) bool {
+	if _, ok := cm.compileBytes.get(compileBytesKey{id: id, fingerprint: fingerprint}); ok {
+		return true
+	}
+	return cache.Has(cm.cacheStore, cm.compileCacheKey(fingerprint))
+}
+
 func (cm *Manager) saveCompileCache(node *Node, fingerprint string, deps []cache.DepMeta, proto *glua.FunctionProto) {
 	cfg := cm.cacheConfig()
 	if !cfg.CompileEnabled || !cm.cacheAllowsWrite() || node == nil || proto == nil {

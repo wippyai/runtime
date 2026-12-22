@@ -230,3 +230,26 @@ func TestDiskStore_NewPartWithOldMetaReturnsMiss(t *testing.T) {
 	assert.False(t, okMiss, "must return miss when part hash does not match meta")
 	assert.Nil(t, gotMiss)
 }
+
+func TestDiskStoreHasReportsEntriesWithoutReadingThem(t *testing.T) {
+	store := NewDiskStore(t.TempDir())
+	if store.Has("key") {
+		t.Fatal("an empty store has no entry")
+	}
+	if err := store.Put("key", &Entry{Meta: Meta{SchemaVersion: SchemaVersion}, Proto: []byte("proto")}); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Has("key") {
+		t.Fatal("a stored entry must be reported")
+	}
+	layered := NewLayeredStore(NewDiskStore(t.TempDir()), store)
+	if !Has(layered, "key") {
+		t.Fatal("a layered store must report an entry of its writable store")
+	}
+	if err := store.Delete("key"); err != nil {
+		t.Fatal(err)
+	}
+	if store.Has("key") {
+		t.Fatal("a deleted entry must not be reported")
+	}
+}
