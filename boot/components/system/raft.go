@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wippyai/runtime/api/boot"
@@ -137,6 +139,13 @@ func loadClientRegistry(ctx context.Context, raftCfg boot.Config, logger *zap.Lo
 	kvReg.SetTopology(topo)
 	kvReg.SetNonMember(func() bool { return true })
 	kvReg.SetLeaderFunc(func() bool { return false })
+	if ac := ctxapi.AppFromContext(ctx); ac != nil {
+		if v := ac.Get(connMgrKey); v != nil {
+			if connMgr, ok := v.(internode.ConnectionManager); ok && connMgr != nil {
+				kvReg.SetIncarnation(connMgr.Incarnation())
+			}
+		}
+	}
 	if err := node.RegisterHost(kvbacked.RegistryHostID, kvReg); err != nil {
 		return ctx, fmt.Errorf("raft(client): register kv registry relay host: %w", err)
 	}
@@ -174,6 +183,10 @@ func Raft() boot.Component {
 	var memberHandler *sysraft.MembershipHandler
 	var globalRegSvc *global.Service
 	var nodeLeftSub *eventbus.Subscriber
+	var nodeJoinedSub *eventbus.Subscriber
+	var leaderElectedSub *eventbus.Subscriber
+	var supersedeCancel context.CancelFunc
+	var supersedeWG sync.WaitGroup
 	var bootstrapWatcher *sysraft.BootstrapWatcher
 	var logger *zap.Logger
 	var handlerCfg sysraft.HandlerConfig
@@ -375,6 +388,7 @@ func Raft() boot.Component {
 			if useKVRegistry {
 				kvReg = kvbacked.NewService(kvEngine, node.ID(), nil, logger.Named("kvreg"))
 				kvReg.SetTopology(topo)
+				kvReg.SetIncarnation(connMgr.Incarnation())
 				kvReg.ConfigureStrong(kvbacked.StrongDeps{
 					IsLeader:          raftNode.IsLeader,
 					ObserveLeadership: raftNode.ObserveLeadership,
@@ -556,12 +570,68 @@ func Raft() boot.Component {
 			leaderWait.Stop()
 
 			// Start membership handler to sync Raft voters with cluster membership.
+			var supersedeCtx context.Context
+			supersedeCtx, supersedeCancel = context.WithCancel(ctx)
+			reapEvictedNode := func(deadNode clusterapi.NodeID) {
+				reapCtx, cancel := context.WithTimeout(supersedeCtx, 5*time.Second)
+				defer cancel()
+				if useKVRegistry && kvReg != nil {
+					if err := kvReg.RemoveNode(reapCtx, deadNode); err != nil {
+						logger.Warn("failed to reap kv registry names for evicted node",
+							zap.String("node", deadNode), zap.Error(err))
+					}
+				} else if globalRegSvc != nil {
+					if err := globalRegSvc.RemoveNode(reapCtx, deadNode); err != nil {
+						logger.Warn("failed to reap global registry names for evicted node",
+							zap.String("node", deadNode), zap.Error(err))
+					}
+				}
+				if lockSvc != nil {
+					lockSvc.ReapNode(deadNode)
+				}
+			}
+			supersedeNode := func(nodeInfo clusterapi.NodeInfo) {
+				if !useKVRegistry || kvReg == nil || !raftNode.IsLeader() {
+					return
+				}
+				raw := nodeInfo.Meta[clusterapi.MetaIncarnation]
+				if raw == "" {
+					return
+				}
+				inc, parseErr := strconv.ParseUint(raw, 10, 64)
+				if parseErr != nil || inc == 0 {
+					return
+				}
+				reapCtx, cancel := context.WithTimeout(supersedeCtx, 5*time.Second)
+				defer cancel()
+				if err := kvReg.SupersedeNode(reapCtx, nodeInfo.ID, inc); err != nil {
+					logger.Warn("failed to supersede stale kv registry names for node",
+						zap.String("node", nodeInfo.ID), zap.Uint64("incarnation", inc), zap.Error(err))
+				}
+			}
+			supersedeAllKnown := func() {
+				if !useKVRegistry || kvReg == nil || membership == nil || !raftNode.IsLeader() {
+					return
+				}
+				nodes := membership.Nodes()
+				if local := membership.LocalNode(); local.ID != "" {
+					nodes = append(nodes, local)
+				}
+				for _, n := range nodes {
+					if supersedeCtx.Err() != nil {
+						return
+					}
+					supersedeNode(n)
+				}
+			}
 			if bus != nil {
 				if membership == nil {
 					logger.Warn("raft membership handler skipped: cluster.Membership not available in context")
 				} else {
+					cfgWithEviction := handlerCfg
+					cfgWithEviction.OnNodeEvicted = reapEvictedNode
 					memberHandler = sysraft.NewMembershipHandler(
-						raftNode, membership, bus, handlerCfg, logger.Named("membership"),
+						raftNode, membership, bus, cfgWithEviction, logger.Named("membership"),
 					)
 					if err := memberHandler.Start(ctx); err != nil {
 						return fmt.Errorf("start raft membership handler: %w", err)
@@ -571,8 +641,9 @@ func Raft() boot.Component {
 
 			// NodeLeft is a discovery hint, not proof that a running node has
 			// stopped using its locks or names. Only clear connection backoff.
-			// The KV name registry intentionally has no NodeLeft mutation here:
-			// discovery hints do not authorize ownership or Strong-vote changes.
+			// Active name/lock reaping runs only on authoritative Raft dead-member
+			// eviction (OnNodeEvicted above) or proven process incarnation change
+			// (NodeJoined / LeaderElected below).
 			if bus != nil {
 				sub, err := eventbus.NewSubscriber(ctx, bus, clusterapi.System, clusterapi.NodeLeft,
 					func(e event.Event) {
@@ -586,6 +657,48 @@ func Raft() boot.Component {
 					return fmt.Errorf("subscribe raft node-left: %w", err)
 				}
 				nodeLeftSub = sub
+
+				if useKVRegistry && kvReg != nil {
+					joinedSub, err := eventbus.NewSubscriber(ctx, bus, clusterapi.System, clusterapi.NodeJoined,
+						func(e event.Event) {
+							ne, ok := e.Data.(clusterapi.NodeEvent)
+							if !ok {
+								return
+							}
+							supersedeWG.Add(1)
+							go func(info clusterapi.NodeInfo) {
+								defer supersedeWG.Done()
+								supersedeNode(info)
+							}(ne.Node)
+						})
+					if err != nil {
+						return fmt.Errorf("subscribe raft node-joined: %w", err)
+					}
+					nodeJoinedSub = joinedSub
+
+					leaderSub, err := eventbus.NewSubscriber(ctx, bus, clusterapi.System, clusterapi.LeaderElected,
+						func(_ event.Event) {
+							supersedeWG.Add(1)
+							go func() {
+								defer supersedeWG.Done()
+								supersedeAllKnown()
+							}()
+						})
+					if err != nil {
+						return fmt.Errorf("subscribe raft leader-elected: %w", err)
+					}
+					leaderElectedSub = leaderSub
+
+					// Reconcile any restarted peers that joined before this
+					// node subscribed to LeaderElected.
+					if raftNode.IsLeader() {
+						supersedeWG.Add(1)
+						go func() {
+							defer supersedeWG.Done()
+							supersedeAllKnown()
+						}()
+					}
+				}
 			}
 
 			// Start the live name registry: the kv reconciler when the kv
@@ -627,6 +740,16 @@ func Raft() boot.Component {
 			if nodeLeftSub != nil {
 				nodeLeftSub.Close()
 			}
+			if nodeJoinedSub != nil {
+				nodeJoinedSub.Close()
+			}
+			if leaderElectedSub != nil {
+				leaderElectedSub.Close()
+			}
+			if supersedeCancel != nil {
+				supersedeCancel()
+			}
+			supersedeWG.Wait()
 
 			if kvEngine != nil {
 				_ = kvEngine.Stop()

@@ -58,14 +58,16 @@ type activeValue struct {
 	// record. It is separate from Entry.Epoch, which is the active Raft fence.
 	AttemptID     string       `codec:"a,omitempty"`
 	RequiredNodes []pid.NodeID `codec:"r,omitempty"`
+	Incarnation   uint64       `codec:"i,omitempty"`
 	Strong        bool         `codec:"s,omitempty"`
 }
 
 // indexValue is the payload of a reverse-index key: it carries the canonical
 // (pid, name) so scans never parse identity back out of the physical key.
 type indexValue struct {
-	PID  string `codec:"p"`
-	Name string `codec:"n"`
+	PID         string `codec:"p"`
+	Name        string `codec:"n"`
+	Incarnation uint64 `codec:"i,omitempty"`
 }
 
 func encode(v any) ([]byte, error) {
@@ -125,13 +127,28 @@ type Service struct {
 	logger     *zap.Logger
 	barrier    func() error
 	resolve    globalapi.ResolveFunc
-	self       pid.PID
-	monitored  sync.Map
-	selfNode   pid.NodeID
-	ready      atomic.Bool
+	self        pid.PID
+	monitored   sync.Map
+	selfNode    pid.NodeID
+	incarnation atomic.Uint64
+	ready       atomic.Bool
 	// Serializes owner replacement with terminal failure so an old observation
 	// cannot close readiness belonging to a later startup attempt.
 	reconcilerMu sync.Mutex
+}
+
+// SetIncarnation records the local node's current process incarnation so
+// bindings created by this node carry incarnation provenance and stale
+// bindings from prior incarnations can be superseded race-free on restart.
+func (s *Service) SetIncarnation(incarnation uint64) {
+	s.incarnation.Store(incarnation)
+}
+
+func (s *Service) incarnationFor(p pid.PID) uint64 {
+	if p.Node != "" && p.Node != s.selfNode {
+		return 0
+	}
+	return s.incarnation.Load()
 }
 
 // ConfigureDissem attaches the active-binding dissemination plane so non-member
@@ -214,11 +231,12 @@ func (s *Service) RegisterScope(ctx context.Context, name string, p pid.PID, mod
 }
 
 func (s *Service) registerConsistent(name string, p pid.PID) (globalapi.RegisterOutcome, error) {
-	val, err := encode(activeValue{PID: p.String(), Name: name})
+	inc := s.incarnationFor(p)
+	val, err := encode(activeValue{PID: p.String(), Name: name, Incarnation: inc})
 	if err != nil {
 		return globalapi.RegisterOutcome{}, err
 	}
-	idx, err := encode(indexValue{PID: p.String(), Name: name})
+	idx, err := encode(indexValue{PID: p.String(), Name: name, Incarnation: inc})
 	if err != nil {
 		return globalapi.RegisterOutcome{}, err
 	}
@@ -303,11 +321,12 @@ func (s *Service) resolveConflict(name string, incoming pid.PID) (globalapi.Regi
 }
 
 func (s *Service) swapOwner(name string, expectVer kvapi.Version, old, incoming pid.PID) (bool, error) {
-	val, err := encode(activeValue{PID: incoming.String(), Name: name})
+	inc := s.incarnationFor(incoming)
+	val, err := encode(activeValue{PID: incoming.String(), Name: name, Incarnation: inc})
 	if err != nil {
 		return false, err
 	}
-	idx, err := encode(indexValue{PID: incoming.String(), Name: name})
+	idx, err := encode(indexValue{PID: incoming.String(), Name: name, Incarnation: inc})
 	if err != nil {
 		return false, err
 	}
@@ -430,8 +449,54 @@ func (s *Service) Remove(_ context.Context, p pid.PID) error {
 // RemoveNode removes all names owned by processes on nodeID. Its caller must
 // first prove those processes cannot still execute; discovery is not a fence.
 func (s *Service) RemoveNode(_ context.Context, nodeID pid.NodeID) error {
+	s.syncLeaderBarrier()
 	s.reap(nodeIndexBase(nodeID))
 	return nil
+}
+
+// SupersedeNode removes all names owned by processes on nodeID whose stored
+// incarnation differs from liveIncarnation. Because a restarted node's new
+// process incarnation proves no process from any prior incarnation can execute,
+// any binding stamped with a different (or absent) incarnation is safely reaped
+// while bindings already registered by liveIncarnation remain untouched.
+func (s *Service) SupersedeNode(_ context.Context, nodeID pid.NodeID, liveIncarnation uint64) error {
+	if nodeID == "" || liveIncarnation == 0 {
+		return nil
+	}
+	s.syncLeaderBarrier()
+	type victim struct {
+		p       pid.PID
+		name    string
+		nidxVer kvapi.Version
+	}
+	var victims []victim
+	_ = s.engine.Scan(nodeIndexBase(nodeID), func(e kvapi.Entry) bool {
+		iv, err := decodeIndex(e.Value)
+		if err != nil {
+			return true
+		}
+		if iv.Incarnation == liveIncarnation {
+			return true
+		}
+		p, perr := pid.ParsePID(iv.PID)
+		if perr != nil {
+			return true
+		}
+		victims = append(victims, victim{p: p, name: iv.Name, nidxVer: e.Version})
+		return true
+	})
+	for _, v := range victims {
+		s.deleteSupersededBinding(v.p, v.name, v.nidxVer, liveIncarnation)
+	}
+	return nil
+}
+
+func (s *Service) syncLeaderBarrier() {
+	if s.barrier != nil && s.leaderFn != nil && s.leaderFn() {
+		if err := s.barrier(); err != nil {
+			s.logger.Debug("kvreg leader barrier before reap failed", zap.Error(err))
+		}
+	}
 }
 
 // reap deletes every binding referenced by the reverse-index keys under base.
@@ -468,7 +533,7 @@ func (s *Service) deleteBinding(p pid.PID, name string) {
 		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(p, name)},
 		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name)},
 	}
-	if e, err := s.engine.Get(activeKey(name)); err == nil {
+	if e, err := s.get(activeKey(name)); err == nil {
 		if av, derr := decodeActive(e.Value); derr == nil {
 			if owner, perr := pid.ParsePID(av.PID); perr == nil && owner.String() == p.String() {
 				ops = append(ops,
@@ -480,6 +545,33 @@ func (s *Service) deleteBinding(p pid.PID, name string) {
 	}
 	if _, err := s.engine.Txn(ops); err != nil {
 		s.logger.Debug("kvreg reap delete failed", zap.String("name", name), zap.Error(err))
+	}
+}
+
+// deleteSupersededBinding atomically removes a stale prior-incarnation binding
+// without disturbing a binding already written by liveIncarnation (even if the
+// restarted node reused the same PID string).
+func (s *Service) deleteSupersededBinding(p pid.PID, name string, nidxVer kvapi.Version, liveIncarnation uint64) {
+	ops := []kvapi.TxnOp{
+		{Kind: kvapi.TxnCheck, Cond: kvapi.CondVersion, Key: nodeIndexKey(p, name), Expect: nidxVer},
+		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name)},
+		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(p, name)},
+	}
+	if e, err := s.get(activeKey(name)); err == nil {
+		if av, derr := decodeActive(e.Value); derr == nil {
+			if av.Incarnation == liveIncarnation {
+				return
+			}
+			if owner, perr := pid.ParsePID(av.PID); perr == nil && owner.String() == p.String() {
+				ops = append(ops,
+					kvapi.TxnOp{Kind: kvapi.TxnCheck, Cond: kvapi.CondVersion, Key: activeKey(name), Expect: e.Version},
+					kvapi.TxnOp{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: activeKey(name)},
+				)
+			}
+		}
+	}
+	if _, err := s.engine.Txn(ops); err != nil {
+		s.logger.Debug("kvreg supersede delete failed", zap.String("name", name), zap.Error(err))
 	}
 }
 

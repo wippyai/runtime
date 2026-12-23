@@ -90,6 +90,7 @@ type pendingHeader struct {
 	AttemptID        string       `codec:"a"`
 	NodeID           pid.NodeID   `codec:"d"`
 	RequiredNodes    []pid.NodeID `codec:"r"`
+	Incarnation      uint64       `codec:"i,omitempty"`
 	DeadlineUnixNano int64        `codec:"dl"`
 	CreatedAt        int64        `codec:"c"`
 }
@@ -282,10 +283,11 @@ func (st *strongState) register(ctx context.Context, name string, p pid.PID) (gl
 			return globalapi.RegisterOutcome{}, globalapi.ErrNotReady
 		}
 		hdr, err := encode(pendingHeader{
-			PID:       p.String(),
-			Name:      name,
-			AttemptID: attemptID,
-			NodeID:    nodeID,
+			PID:         p.String(),
+			Name:        name,
+			AttemptID:   attemptID,
+			NodeID:      nodeID,
+			Incarnation: st.svc.incarnationFor(p),
 			// The current leader stamps RequiredNodes after publication.
 			DeadlineUnixNano: deadline.UnixNano(),
 			CreatedAt:        st.clock().UnixNano(),
@@ -690,7 +692,7 @@ func (st *strongState) leaderPromote(name string, epoch, headerVer uint64, hdr p
 	if len(hdr.RequiredNodes) == 0 {
 		return false, fmt.Errorf("cannot promote an unstamped Strong attempt")
 	}
-	av, err := encode(activeValue{PID: hdr.PID, Name: name, AttemptID: hdr.AttemptID, RequiredNodes: hdr.RequiredNodes, Strong: true})
+	av, err := encode(activeValue{PID: hdr.PID, Name: name, AttemptID: hdr.AttemptID, RequiredNodes: hdr.RequiredNodes, Incarnation: hdr.Incarnation, Strong: true})
 	if err != nil {
 		return false, err
 	}
@@ -698,7 +700,7 @@ func (st *strongState) leaderPromote(name string, epoch, headerVer uint64, hdr p
 	if err != nil {
 		return false, err
 	}
-	idx, err := encode(indexValue{PID: hdr.PID, Name: name})
+	idx, err := encode(indexValue{PID: hdr.PID, Name: name, Incarnation: hdr.Incarnation})
 	if err != nil {
 		return false, err
 	}

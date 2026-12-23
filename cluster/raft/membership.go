@@ -41,6 +41,12 @@ type HandlerConfig struct {
 	// ReconcileTimeout bounds a single reconcile pass. Each individual Raft
 	// op gets a fraction of this. Default: 2s.
 	ReconcileTimeout time.Duration
+
+	// OnNodeEvicted is invoked on the leader after RemoveServer commits the
+	// removal of a server that is no longer present in live cluster membership.
+	// Live nodes removed from Raft due to standby caps or raft_eligible=false
+	// do not trigger this callback.
+	OnNodeEvicted func(cluster.NodeID)
 }
 
 const (
@@ -323,6 +329,12 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 	if local := h.membership.LocalNode(); local.ID != "" {
 		nodes = append(nodes, local)
 	}
+	aliveNodes := make(map[cluster.NodeID]struct{}, len(nodes))
+	for _, n := range nodes {
+		if n.ID != "" {
+			aliveNodes[n.ID] = struct{}{}
+		}
+	}
 	candidates := candidatesFromMembership(nodes)
 
 	current, err := h.svc.GetConfiguration()
@@ -436,6 +448,14 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 				zap.String("node", op.ID),
 				zap.Error(err))
 			// Continue: independent ops should not block each other.
+			continue
+		}
+		if op.Kind == opRemove && h.cfg.OnNodeEvicted != nil {
+			if _, alive := aliveNodes[op.ID]; !alive {
+				h.logger.Info("reconcile: dead member evicted from raft",
+					zap.String("node", op.ID))
+				h.cfg.OnNodeEvicted(op.ID)
+			}
 		}
 	}
 }

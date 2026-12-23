@@ -455,3 +455,64 @@ func TestHandlerConfig_ApplyDefaults_ClampsToOne(t *testing.T) {
 	cfg := HandlerConfig{MaxVoters: 2}.applyDefaults(quietLogger())
 	assert.Equal(t, 1, cfg.MaxVoters)
 }
+
+func TestRunReconcileOnce_OnNodeEvicted_OnlyDeadServers(t *testing.T) {
+	bus := eventbus.NewBus()
+	defer bus.Stop()
+
+	// Raft has 4 servers: a (leader), b (dead - absent from gossip), c (alive
+	// but raft_eligible=false), d (alive but pushed past MaxVoters+MaxStandbys).
+	fr := newFakeRaft(true, []raftapi.Server{
+		{ID: "a", Address: "a", IsVoter: true},
+		{ID: "b", Address: "b", IsVoter: true},
+		{ID: "c", Address: "c", IsVoter: false},
+		{ID: "d", Address: "d", IsVoter: false},
+	})
+	ineligibleC := mkNode("c", "10.0.0.3")
+	ineligibleC.Meta["raft_eligible"] = "false"
+
+	fm := &fakeMembership{
+		local: mkNode("a", "10.0.0.1"),
+		nodes: []cluster.NodeInfo{
+			mkNode("a", "10.0.0.1"),
+			ineligibleC,
+			mkNode("d", "10.0.0.4"),
+			mkNode("e", "10.0.0.5"),
+		},
+	}
+
+	var evicted []cluster.NodeID
+	h := NewMembershipHandler(fr, fm, bus, HandlerConfig{
+		MaxVoters:         1,
+		MaxStandbys:       1, // keeps a (voter) + d or e? d < e so d stays standby; let's verify below
+		ReconcileDebounce: 10 * time.Millisecond,
+		ReconcileTimeout:  time.Second,
+		OnNodeEvicted: func(id cluster.NodeID) {
+			evicted = append(evicted, id)
+		},
+	}, zaptest.NewLogger(t))
+
+	// Adjust membership so d is pushed out of MaxVoters(1)+MaxStandbys(1) by "aa" (ranks ahead of "d").
+	fm.nodes = []cluster.NodeInfo{
+		mkNode("a", "10.0.0.1"),
+		mkNode("aa", "10.0.0.6"),
+		ineligibleC,
+		mkNode("d", "10.0.0.4"),
+	}
+
+	h.runReconcileOnce(context.Background())
+
+	// All three of b (dead), c (raft_eligible=false), d (standby-cap overflow)
+	// must be removed from Raft, but ONLY b (absent from live membership) may
+	// trigger OnNodeEvicted.
+	removed := map[string]bool{}
+	for _, op := range fr.recordedOps() {
+		if op.Kind == "RemoveServer" {
+			removed[op.ID] = true
+		}
+	}
+	assert.True(t, removed["b"], "dead server b must be removed from Raft")
+	assert.True(t, removed["c"], "ineligible live server c must be removed from Raft")
+	assert.True(t, removed["d"], "standby-overflow live server d must be removed from Raft")
+	assert.Equal(t, []cluster.NodeID{"b"}, evicted, "OnNodeEvicted must fire ONLY for dead servers absent from live membership")
+}
