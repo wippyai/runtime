@@ -4,6 +4,7 @@ package clustertest
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -11,8 +12,11 @@ import (
 	"github.com/wippyai/runtime/api/cluster"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/pid"
+	"github.com/wippyai/runtime/api/runtime"
 	globalapi "github.com/wippyai/runtime/api/topology/namereg/global"
 	sysraft "github.com/wippyai/runtime/cluster/raft"
+	sysrelay "github.com/wippyai/runtime/system/relay"
+	systopology "github.com/wippyai/runtime/system/topology"
 	"github.com/wippyai/runtime/system/topology/namereg/kvbacked"
 	"go.uber.org/zap"
 )
@@ -341,5 +345,82 @@ func TestE2E_KVRegistry_ConsistentRecoveredOnIncarnationSupersede(t *testing.T) 
 	for _, n := range c.Nodes() {
 		nreg := kvbacked.NewService(n.KV, n.ID, nil, nil)
 		waitLookup(t, nreg, "restarted.singleton", reclaimPID, 5*time.Second)
+	}
+}
+
+// TestE2E_KVRegistry_FollowerShortLivedRegisterUnregisterAndExitReap proves
+// that on a real 3-node Raft quorum, rapid short-lived registrations on a
+// Raft follower (matching short-lived function.lua invocations) always release
+// cleanly both via UnregisterIfOwner and via topology process-exit reaping,
+// never stranding a dead PID's CONSISTENT binding in Raft due to follower FSM
+// replication lag.
+func TestE2E_KVRegistry_FollowerShortLivedRegisterUnregisterAndExitReap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real multi-node follower reap test")
+	}
+	c := NewCluster(t, 3)
+	ctx := context.Background()
+
+	var follower, leader *Node
+	for _, n := range c.Nodes() {
+		if n.Raft.IsLeader() {
+			leader = n
+		} else if follower == nil {
+			follower = n
+		}
+	}
+	if follower == nil || leader == nil {
+		t.Fatalf("expected both leader and follower")
+	}
+
+	followerRelay := sysrelay.NewNode(follower.ID)
+	followerRouter := sysrelay.NewRouter(followerRelay, nil)
+	followerTopo := systopology.NewTopology(followerRouter, follower.ID)
+
+	followerReg := kvbacked.NewService(follower.KV, follower.ID, nil, nil)
+	followerReg.SetTopology(followerTopo)
+	if err := followerRelay.RegisterHost(kvbacked.RegistryHostID, followerReg); err != nil {
+		t.Fatalf("register follower sysreg host: %v", err)
+	}
+	leaderReg := kvbacked.NewService(leader.KV, leader.ID, nil, nil)
+
+	const name = "kickside.core.lifecycle:convergence"
+
+	// 1. Rapid Register -> immediate UnregisterIfOwner on the Raft follower.
+	for i := 0; i < 10; i++ {
+		fnPID := pid.PID{Node: follower.ID, Host: "migrations_applied#lua.1", UniqID: fmt.Sprintf("u-%d", i)}
+		if err := followerTopo.Register(fnPID); err != nil {
+			t.Fatalf("iter %d: topo register: %v", i, err)
+		}
+		if _, err := followerReg.RegisterScope(ctx, name, fnPID, globalapi.Consistent); err != nil {
+			t.Fatalf("iter %d: follower register: %v", i, err)
+		}
+		removed, err := followerReg.UnregisterIfOwner(ctx, name, fnPID, globalapi.Consistent)
+		if err != nil || !removed {
+			t.Fatalf("iter %d: follower UnregisterIfOwner failed: removed=%v err=%v", i, removed, err)
+		}
+		followerTopo.Complete(fnPID, &runtime.Result{})
+	}
+
+	// 2. Rapid Register -> immediate process exit (without explicit Unregister) on the Raft follower.
+	for i := 0; i < 10; i++ {
+		fnPID := pid.PID{Node: follower.ID, Host: "migrations_applied#lua.2", UniqID: fmt.Sprintf("e-%d", i)}
+		if err := followerTopo.Register(fnPID); err != nil {
+			t.Fatalf("exit iter %d: topo register: %v", i, err)
+		}
+		if _, err := followerReg.RegisterScope(ctx, name, fnPID, globalapi.Consistent); err != nil {
+			t.Fatalf("exit iter %d: follower register: %v", i, err)
+		}
+		followerTopo.Complete(fnPID, &runtime.Result{})
+	}
+
+	// Peer / leader must immediately be able to claim the name with zero deadlock.
+	peerPID := pid.PID{Node: leader.ID, Host: "converge", UniqID: "peer-claim"}
+	if _, err := leaderReg.RegisterScope(ctx, name, peerPID, globalapi.Consistent); err != nil {
+		t.Fatalf("leader claim after follower rapid exits failed: %v", err)
+	}
+	for _, n := range c.Nodes() {
+		nreg := kvbacked.NewService(n.KV, n.ID, nil, nil)
+		waitLookup(t, nreg, name, peerPID, 5*time.Second)
 	}
 }

@@ -127,14 +127,70 @@ type Service struct {
 	logger      *zap.Logger
 	barrier     func() error
 	resolve     globalapi.ResolveFunc
+	localOwned  map[string]map[string]struct{}
 	self        pid.PID
 	monitored   sync.Map
 	selfNode    pid.NodeID
 	incarnation atomic.Uint64
-	ready       atomic.Bool
 	// Serializes owner replacement with terminal failure so an old observation
 	// cannot close readiness belonging to a later startup attempt.
 	reconcilerMu sync.Mutex
+	ownedMu      sync.Mutex
+	ready        atomic.Bool
+}
+
+func (s *Service) trackOwned(p pid.PID, name string) {
+	if p.Node != "" && p.Node != s.selfNode {
+		return
+	}
+	key := p.String()
+	s.ownedMu.Lock()
+	if s.localOwned == nil {
+		s.localOwned = make(map[string]map[string]struct{})
+	}
+	names := s.localOwned[key]
+	if names == nil {
+		names = make(map[string]struct{})
+		s.localOwned[key] = names
+	}
+	names[name] = struct{}{}
+	s.ownedMu.Unlock()
+}
+
+func (s *Service) untrackOwned(p pid.PID, name string) {
+	key := p.String()
+	s.ownedMu.Lock()
+	if names := s.localOwned[key]; names != nil {
+		delete(names, name)
+		if len(names) == 0 {
+			delete(s.localOwned, key)
+		}
+	}
+	s.ownedMu.Unlock()
+}
+
+func (s *Service) takeOwned(p pid.PID) []string {
+	key := p.String()
+	s.ownedMu.Lock()
+	names := s.localOwned[key]
+	delete(s.localOwned, key)
+	s.ownedMu.Unlock()
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(names))
+	for name := range names {
+		out = append(out, name)
+	}
+	return out
+}
+
+func (s *Service) hasOwned(p pid.PID) bool {
+	key := p.String()
+	s.ownedMu.Lock()
+	ok := len(s.localOwned[key]) > 0
+	s.ownedMu.Unlock()
+	return ok
 }
 
 // SetIncarnation records the local node's current process incarnation so
@@ -254,6 +310,7 @@ func (s *Service) registerConsistent(name string, p pid.PID) (globalapi.Register
 		return globalapi.RegisterOutcome{}, err
 	}
 	if committed {
+		s.trackOwned(p, name)
 		e, gerr := s.get(activeKey(name))
 		if gerr != nil {
 			return globalapi.RegisterOutcome{}, gerr
@@ -294,6 +351,8 @@ func (s *Service) resolveConflict(name string, incoming pid.PID) (globalapi.Regi
 			return globalapi.RegisterOutcome{}, perr
 		}
 		if existing.String() == incoming.String() {
+			s.trackOwned(incoming, name)
+			s.monitor(incoming)
 			return globalapi.RegisterOutcome{PID: incoming, Epoch: e.Epoch, State: globalapi.RegisterStateActive}, nil
 		}
 		if av.Strong {
@@ -310,10 +369,13 @@ func (s *Service) resolveConflict(name string, incoming pid.PID) (globalapi.Regi
 			return globalapi.RegisterOutcome{}, serr
 		}
 		if swapped {
+			s.untrackOwned(existing, name)
+			s.trackOwned(incoming, name)
 			ne, gerr := s.get(activeKey(name))
 			if gerr != nil {
 				return globalapi.RegisterOutcome{}, gerr
 			}
+			s.monitor(incoming)
 			return globalapi.RegisterOutcome{PID: incoming, Epoch: ne.Epoch, State: globalapi.RegisterStateActive}, nil
 		}
 	}
@@ -365,12 +427,73 @@ func (s *Service) UnregisterScope(ctx context.Context, name string, mode globala
 	if perr != nil {
 		return false, perr
 	}
-	return s.engine.Txn([]kvapi.TxnOp{
+	committed, err := s.engine.Txn([]kvapi.TxnOp{
 		{Kind: kvapi.TxnCheck, Cond: kvapi.CondVersion, Key: activeKey(name), Expect: e.Version},
 		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: activeKey(name)},
 		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(owner, name)},
 		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(owner, name)},
 	})
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		s.untrackOwned(owner, name)
+	}
+	return committed, nil
+}
+
+// UnregisterIfOwner removes name only if owner currently holds it, verifying
+// ownership through the leader (when replicated) and applying a version-checked
+// delete. Unlike Lookup followed by UnregisterScope, this is immune to stale
+// follower replicas and closes the check-then-delete race.
+func (s *Service) UnregisterIfOwner(_ context.Context, name string, owner pid.PID, mode globalapi.RegistrationMode) (bool, error) {
+	if mode == globalapi.Strong {
+		if s.strong == nil {
+			return false, nil
+		}
+		removed, err := s.strong.unreserveIfOwner(name, owner)
+		if err == nil && removed {
+			s.untrackOwned(owner, name)
+		}
+		return removed, err
+	}
+	return s.unregisterConsistentIfOwner(name, owner)
+}
+
+func (s *Service) unregisterConsistentIfOwner(name string, owner pid.PID) (bool, error) {
+	e, err := s.get(activeKey(name))
+	if errors.Is(err, kvapi.ErrKeyNotFound) {
+		s.untrackOwned(owner, name)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	av, derr := decodeActive(e.Value)
+	if derr != nil {
+		return false, derr
+	}
+	current, perr := pid.ParsePID(av.PID)
+	if perr != nil {
+		return false, perr
+	}
+	if current.String() != owner.String() {
+		s.untrackOwned(owner, name)
+		return false, nil
+	}
+	committed, err := s.engine.Txn([]kvapi.TxnOp{
+		{Kind: kvapi.TxnCheck, Cond: kvapi.CondVersion, Key: activeKey(name), Expect: e.Version},
+		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: activeKey(name)},
+		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(owner, name)},
+		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(owner, name)},
+	})
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		s.untrackOwned(owner, name)
+	}
+	return committed, nil
 }
 
 // Lookup reads a name from the local kv replica (stale-tolerant).
@@ -440,9 +563,40 @@ func (s *Service) namesForPID(p pid.PID) []string {
 	return names
 }
 
-// Remove removes all names registered to p.
+// Remove removes all names registered to p. In addition to scanning the local
+// reverse index, it drains locally tracked bindings for p so a short-lived
+// process exiting on a Raft follower before its local FSM applies the register
+// log entry still reaps its names via leader reads/writes.
 func (s *Service) Remove(_ context.Context, p pid.PID) error {
-	s.reap(pidIndexBase(p))
+	seen := make(map[string]struct{})
+	for _, name := range s.takeOwned(p) {
+		seen[name] = struct{}{}
+		s.deleteBinding(p, name)
+	}
+	type victim struct {
+		p    pid.PID
+		name string
+	}
+	var victims []victim
+	_ = s.engine.Scan(pidIndexBase(p), func(e kvapi.Entry) bool {
+		iv, err := decodeIndex(e.Value)
+		if err != nil {
+			return true
+		}
+		if _, done := seen[iv.Name]; done {
+			return true
+		}
+		vp, perr := pid.ParsePID(iv.PID)
+		if perr != nil {
+			return true
+		}
+		seen[iv.Name] = struct{}{}
+		victims = append(victims, victim{p: vp, name: iv.Name})
+		return true
+	})
+	for _, v := range victims {
+		s.deleteBinding(v.p, v.name)
+	}
 	return nil
 }
 
@@ -529,22 +683,30 @@ func (s *Service) reap(base string) {
 // p (version-guarded) — so reaping a dead PID never clobbers a name that a live
 // PID has since taken over.
 func (s *Service) deleteBinding(p pid.PID, name string) {
-	ops := []kvapi.TxnOp{
-		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(p, name)},
-		{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name)},
-	}
-	if e, err := s.get(activeKey(name)); err == nil {
-		if av, derr := decodeActive(e.Value); derr == nil {
-			if owner, perr := pid.ParsePID(av.PID); perr == nil && owner.String() == p.String() {
-				ops = append(ops,
-					kvapi.TxnOp{Kind: kvapi.TxnCheck, Cond: kvapi.CondVersion, Key: activeKey(name), Expect: e.Version},
-					kvapi.TxnOp{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: activeKey(name)},
-				)
+	for attempt := 0; attempt < 4; attempt++ {
+		ops := []kvapi.TxnOp{
+			{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(p, name)},
+			{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name)},
+		}
+		if e, err := s.get(activeKey(name)); err == nil {
+			if av, derr := decodeActive(e.Value); derr == nil {
+				if owner, perr := pid.ParsePID(av.PID); perr == nil && owner.String() == p.String() {
+					ops = append(ops,
+						kvapi.TxnOp{Kind: kvapi.TxnCheck, Cond: kvapi.CondVersion, Key: activeKey(name), Expect: e.Version},
+						kvapi.TxnOp{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: activeKey(name)},
+					)
+				}
 			}
 		}
-	}
-	if _, err := s.engine.Txn(ops); err != nil {
-		s.logger.Debug("kvreg reap delete failed", zap.String("name", name), zap.Error(err))
+		committed, err := s.engine.Txn(ops)
+		if err != nil {
+			s.logger.Debug("kvreg reap delete failed", zap.String("name", name), zap.Error(err))
+			return
+		}
+		if committed {
+			s.untrackOwned(p, name)
+			return
+		}
 	}
 }
 

@@ -817,6 +817,29 @@ func (st *strongState) unreserve(name string) (bool, error) {
 	return st.svc.UnregisterScope(context.Background(), name, globalapi.Consistent)
 }
 
+func (st *strongState) unreserveIfOwner(name string, owner pid.PID) (bool, error) {
+	removed := false
+	pe, err := st.svc.get(pendingKey(name))
+	if err == nil {
+		if hdr, derr := decodePending(pe.Value); derr == nil {
+			if existing, perr := pid.ParsePID(hdr.PID); perr == nil && existing.String() == owner.String() {
+				ok, err := st.leaderExpire(name, pe.Epoch, pe.Version, hdr, "unreserve")
+				if err != nil {
+					return false, err
+				}
+				removed = ok
+			}
+		}
+	} else if !errors.Is(err, kvapi.ErrKeyNotFound) {
+		return false, err
+	}
+	activeRemoved, err := st.svc.unregisterConsistentIfOwner(name, owner)
+	if err != nil {
+		return removed, err
+	}
+	return removed || activeRemoved, nil
+}
+
 // --- committed outcomes + waiters + timers ---
 
 func (st *strongState) onActive(name, attemptID string, epoch, observed uint64, ap pid.PID) {
@@ -830,6 +853,7 @@ func (st *strongState) recordActive(name, attemptID string, _, _ uint64, _ pid.P
 }
 
 func (st *strongState) notifyActive(name, attemptID string, epoch uint64, ap pid.PID) {
+	st.svc.trackOwned(ap, name)
 	st.svc.monitor(ap)
 	st.deliver(name, attemptID, strongCompletion{out: globalapi.RegisterOutcome{
 		PID: ap, Epoch: epoch, State: globalapi.RegisterStateActive,

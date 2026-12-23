@@ -32,8 +32,68 @@ type LockService struct {
 	engine    kvapi.Engine
 	topo      topology.Topology
 	logger    *zap.Logger
+	localHeld map[string]map[string]struct{}
 	self      pid.PID
 	monitored sync.Map // holder pid string -> struct{}
+	heldMu    sync.Mutex
+}
+
+func (s *LockService) get(key string) (kvapi.Entry, error) {
+	if lr, ok := s.engine.(interface {
+		GetViaLeader(string) (kvapi.Entry, error)
+	}); ok {
+		return lr.GetViaLeader(key)
+	}
+	return s.engine.Get(key)
+}
+
+func (s *LockService) trackHeld(holder pid.PID, name string) {
+	key := holder.String()
+	s.heldMu.Lock()
+	if s.localHeld == nil {
+		s.localHeld = make(map[string]map[string]struct{})
+	}
+	names := s.localHeld[key]
+	if names == nil {
+		names = make(map[string]struct{})
+		s.localHeld[key] = names
+	}
+	names[name] = struct{}{}
+	s.heldMu.Unlock()
+}
+
+func (s *LockService) untrackHeld(holder pid.PID, name string) {
+	key := holder.String()
+	s.heldMu.Lock()
+	if names := s.localHeld[key]; names != nil {
+		delete(names, name)
+		if len(names) == 0 {
+			delete(s.localHeld, key)
+		}
+	}
+	s.heldMu.Unlock()
+}
+
+func (s *LockService) takeHeld(holder pid.PID) []string {
+	key := holder.String()
+	s.heldMu.Lock()
+	names := s.localHeld[key]
+	delete(s.localHeld, key)
+	s.heldMu.Unlock()
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(names))
+	for name := range names {
+		out = append(out, name)
+	}
+	return out
+}
+
+func (s *LockService) syncLeaderBarrier() {
+	if be, ok := s.engine.(interface{ BarrierLeader() error }); ok {
+		_ = be.BarrierLeader()
+	}
 }
 
 // NewLockService builds the service. topo may be nil to disable process-exit
@@ -59,26 +119,34 @@ func (s *LockService) Acquire(name string, holder pid.PID) (bool, error) {
 		return false, err
 	}
 	if stored {
+		s.trackHeld(holder, name)
 		s.monitor(holder)
 	}
 	return stored, nil
 }
 
 // Release frees the lock iff held by holder; returns true when released. The
-// holder check and delete are atomic via CompareAndDelete on the read version,
-// so a concurrent reap+reacquire between read and delete cannot be clobbered.
+// holder check and delete are atomic via CompareAndDelete on the leader-read
+// version, so a follower release immediately after acquire succeeds even before
+// local FSM catchup and a concurrent reap+reacquire cannot be clobbered.
 func (s *LockService) Release(name string, holder pid.PID) (bool, error) {
-	e, err := s.engine.Get(lockKey(name))
+	e, err := s.get(lockKey(name))
 	if err != nil {
 		if errors.Is(err, kvapi.ErrKeyNotFound) {
+			s.untrackHeld(holder, name)
 			return false, nil
 		}
 		return false, err
 	}
 	if string(e.Value) != holder.String() {
+		s.untrackHeld(holder, name)
 		return false, nil
 	}
-	return s.engine.CompareAndDelete(lockKey(name), e.Version)
+	deleted, err := s.engine.CompareAndDelete(lockKey(name), e.Version)
+	if err == nil && deleted {
+		s.untrackHeld(holder, name)
+	}
+	return deleted, err
 }
 
 // Holder returns the current lock holder, or (zero, false) if free.
@@ -113,16 +181,24 @@ func (s *LockService) monitor(holder pid.PID) {
 
 // ReapPID releases every lock held by p (called on holder process exit).
 // PIDs are compared by String() because pid.PID carries an unexported cached
-// string that makes struct == unreliable.
+// string that makes struct == unreliable. Locally acquired locks are drained
+// first via leader reads so a short-lived holder exiting on a Raft follower
+// before local FSM catchup still releases its locks.
 func (s *LockService) ReapPID(p pid.PID) {
 	want := p.String()
 	s.monitored.Delete(want)
+	for _, name := range s.takeHeld(p) {
+		if _, err := s.Release(name, p); err != nil {
+			s.logger.Debug("lock reap tracked release failed", zap.String("name", name), zap.Error(err))
+		}
+	}
 	s.reap(func(h pid.PID) bool { return h.String() == want })
 }
 
 // ReapNode releases every lock held by a PID on the node. The caller must
 // establish that those holders cannot still execute; gossip loss is not proof.
 func (s *LockService) ReapNode(node pid.NodeID) {
+	s.syncLeaderBarrier()
 	s.reap(func(h pid.PID) bool { return h.Node == node })
 }
 

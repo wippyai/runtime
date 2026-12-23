@@ -981,7 +981,21 @@ func registryUnregister(l *lua.LState) int {
 		// so a caller with the unregister permission cannot drop another PID's
 		// name. Treat owner mismatch (or unheld name) as a not-removed result
 		// rather than an error, matching the existing false-on-no-removal
-		// convention.
+		// convention. Prefer linearizable owner-checked unregister when the
+		// backend supports it so a follower unregister immediately after
+		// register cannot miss on a stale local replica.
+		type ownerUnregistrar interface {
+			UnregisterIfOwner(ctx context.Context, name string, owner pidapi.PID, mode global.RegistrationMode) (bool, error)
+		}
+		if owned, ok := globalReg.(ownerUnregistrar); ok {
+			removed, err := owned.UnregisterIfOwner(l.Context(), name, self, global.RegistrationMode(mode))
+			if err != nil {
+				return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.Internal))
+			}
+			l.Push(lua.LBool(removed))
+			return 1
+		}
+
 		res, err := globalReg.Lookup(l.Context(), name)
 		if err != nil {
 			return pushProcessError(l, lua.LNil, wrapProcessError(l, err, "", lua.Internal))
