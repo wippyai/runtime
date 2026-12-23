@@ -130,6 +130,75 @@ func kindToErr(kind byte, msg string) error {
 	}
 }
 
+// leadershipObserver is optionally implemented by the raft backend
+// (*cluster/raft.Node) so forwarded ops wake immediately when an election
+// completes instead of failing after a short fixed sleep.
+type leadershipObserver interface {
+	ObserveLeadership() raftapi.Leadership
+}
+
+// waitForLeader resolves a raft leader, waiting up to deadline (or engine stop)
+// when no leader is currently elected (e.g. during concurrent multi-node cold
+// boot or a normal Raft election).
+func (e *RaftEngine) waitForLeader(deadline time.Time) (raftapi.ServerID, error) {
+	obs, hasObs := e.raft.(leadershipObserver)
+	for {
+		var changed <-chan struct{}
+		if hasObs {
+			l := obs.ObserveLeadership()
+			if l.LeaderID != "" {
+				return l.LeaderID, nil
+			}
+			changed = l.Changed
+		}
+		leaderID, _, err := e.raft.Leader()
+		if errors.Is(err, errNoRaftMember) {
+			return "", errNoForwardLeader
+		}
+		if err == nil && leaderID != "" {
+			return leaderID, nil
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return "", errNoForwardLeader
+		}
+		wait := 50 * time.Millisecond
+		if hasObs {
+			wait = rem
+		} else if rem < wait {
+			wait = rem
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-e.ctx.Done():
+			timer.Stop()
+			return "", staticErr("kv: engine stopped")
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func (e *RaftEngine) waitRetry(deadline time.Time) error {
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return errNoForwardLeader
+	}
+	wait := 50 * time.Millisecond
+	if rem < wait {
+		wait = rem
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-e.ctx.Done():
+		return staticErr("kv: engine stopped")
+	case <-timer.C:
+		return nil
+	}
+}
+
 // forwardToLeader sends a domain-tagged command to the raft leader and awaits
 // the applied result, re-resolving the leader on a mid-flight election. `data`
 // is the [KVDomain|cmd] blob exactly as a local Apply would receive.
@@ -138,15 +207,34 @@ func (e *RaftEngine) forwardToLeader(data []byte) (applyResult, error) {
 }
 
 func (e *RaftEngine) forwardToLeaderHop(data []byte, hop byte) (applyResult, error) {
-	for attempt := 0; attempt < maxForwardRetries; attempt++ {
-		leaderID, _, err := e.raft.Leader()
-		if err != nil || leaderID == "" {
-			time.Sleep(50 * time.Millisecond)
-			continue
+	deadline := time.Now().Add(e.forwardWait)
+	for {
+		leaderID, err := e.waitForLeader(deadline)
+		if err != nil {
+			return applyResult{}, err
+		}
+		if hop == 0 && leaderID == e.localNode && e.raft.IsLeader() {
+			resp, applyErr := e.raft.Apply(data, raftApplyTimeout)
+			if errors.Is(applyErr, raftapi.ErrNotLeader) {
+				if werr := e.waitRetry(deadline); werr != nil {
+					return applyResult{}, werr
+				}
+				continue
+			}
+			if applyErr != nil {
+				return applyResult{}, applyErr
+			}
+			res, ok := resp.Response.(applyResult)
+			if !ok {
+				return applyResult{}, staticErr("kv: unexpected local apply response")
+			}
+			return res, nil
 		}
 		res, transportErr := e.sendForward(leaderID, data, hop)
 		if errors.Is(transportErr, errForwardNotLeader) {
-			time.Sleep(50 * time.Millisecond)
+			if werr := e.waitRetry(deadline); werr != nil {
+				return applyResult{}, werr
+			}
 			continue
 		}
 		if transportErr != nil {
@@ -154,7 +242,6 @@ func (e *RaftEngine) forwardToLeaderHop(data []byte, hop byte) (applyResult, err
 		}
 		return res, nil
 	}
-	return applyResult{}, errNoForwardLeader
 }
 
 // sendForward performs one forward round-trip to leaderNode. A errForwardNotLeader
@@ -231,25 +318,41 @@ func (e *RaftEngine) forwardRead(key string) (kvapi.Entry, error) {
 }
 
 func (e *RaftEngine) forwardReadHop(key string, hop byte) (readResult, error) {
-	for attempt := 0; attempt < maxForwardRetries; attempt++ {
-		leaderID, _, err := e.raft.Leader()
-		if errors.Is(err, errNoRaftMember) {
-			return readResult{}, errNoForwardLeader
+	deadline := time.Now().Add(e.forwardWait)
+	transportAttempts := 0
+	for {
+		leaderID, err := e.waitForLeader(deadline)
+		if err != nil {
+			return readResult{}, err
 		}
-		if err != nil || leaderID == "" {
-			time.Sleep(50 * time.Millisecond)
-			continue
+		if hop == 0 && leaderID == e.localNode && e.raft.IsLeader() {
+			ent, ok := e.fsm.get(key)
+			if !ok {
+				return readResult{found: false}, nil
+			}
+			return readResult{found: true, value: ent.Value, version: ent.Version, epoch: ent.Epoch}, nil
 		}
 		res, transportErr := e.sendRead(leaderID, key, hop)
-		if transportErr != nil || errors.Is(res.err, errForwardNotLeader) {
-			time.Sleep(50 * time.Millisecond)
+		if errors.Is(res.err, errForwardNotLeader) {
+			if werr := e.waitRetry(deadline); werr != nil {
+				return readResult{}, werr
+			}
+			continue
+		}
+		if transportErr != nil {
+			transportAttempts++
+			if transportAttempts >= maxForwardRetries {
+				return readResult{}, errNoForwardLeader
+			}
+			if werr := e.waitRetry(deadline); werr != nil {
+				return readResult{}, werr
+			}
 			continue
 		}
 		// Decoder failures must survive both a direct read and a re-forwarding
 		// hop; a found flag alone does not make a malformed value valid.
 		return res, res.err
 	}
-	return readResult{}, errNoForwardLeader
 }
 
 func (e *RaftEngine) sendRead(leaderNode, key string, hop byte) (readResult, error) {
