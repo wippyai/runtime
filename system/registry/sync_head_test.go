@@ -256,3 +256,67 @@ func TestSharedHistory_PlanAndApplySyncBeforeMutation(t *testing.T) {
 	_, err = reg1.GetEntry(e3.ID)
 	require.NoError(t, err)
 }
+
+type hookTransitionRunner struct {
+	base   *recordingTransitionRunner
+	onCall func()
+	once   sync.Once
+}
+
+func (h *hookTransitionRunner) Transition(ctx context.Context, state regapi.State, changes regapi.ChangeSet, abort func(context.Context)) (regapi.State, error) {
+	if h.onCall != nil {
+		h.once.Do(h.onCall)
+	}
+	return h.base.Transition(ctx, state, changes, abort)
+}
+
+// TestLoadState_SharedHistoryCatchesUpWhenHeadAdvancesDuringBoot proves that
+// when multiple replicas cold-boot simultaneously against a shared history at
+// v0 and a faster peer advances HEAD to v1/v2 while a slower peer is still
+// inside LoadState(baseline, v0), the slower peer catches up cleanly to the
+// live HEAD instead of crashing with "history head changed".
+func TestLoadState_SharedHistoryCatchesUpWhenHeadAdvancesDuringBoot(t *testing.T) {
+	ctx := context.Background()
+	hist := newSharedWatchHistory()
+
+	baseline := regapi.State{
+		{ID: regapi.NewID("core", "base"), Kind: regapi.EntryKind, Data: payload.New(map[string]any{"v": 0})},
+	}
+	v0 := version.New(regapi.RootVersion)
+
+	// Fast peer finishes LoadState(v0).
+	fastPeer, _ := newPeerRegistry(hist)
+	require.NoError(t, fastPeer.LoadState(ctx, baseline, v0))
+
+	// Slow peer starts LoadState(v0); midway through its transition, fastPeer
+	// commits v1 and v2 to the shared history (simulating concurrent K8s boot).
+	bootEntry1 := regapi.Entry{ID: regapi.NewID("uploads", "endpoint"), Kind: "http.endpoint", Data: payload.New(map[string]any{"path": "/api/v1/uploads"})}
+	bootEntry2 := regapi.Entry{ID: regapi.NewID("automations", "endpoint"), Kind: "http.endpoint", Data: payload.New(map[string]any{"path": "/api/v1/automations"})}
+
+	slowBase := &recordingTransitionRunner{}
+	slowRunner := &hookTransitionRunner{
+		base: slowBase,
+		onCall: func() {
+			v1, err := fastPeer.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: bootEntry1}})
+			require.NoError(t, err)
+			require.Equal(t, uint(1), v1.ID())
+			v2, err := fastPeer.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: bootEntry2}})
+			require.NoError(t, err)
+			require.Equal(t, uint(2), v2.ID())
+		},
+	}
+	resolver := topology.NewResolver()
+	builder := topology.NewStateBuilder(zap.NewNop(), resolver)
+	slowPeer := NewRegistry(hist, slowRunner, builder, resolver, zap.NewNop())
+
+	// Must NOT fail with "history head changed"; must converge to v2.
+	require.NoError(t, slowPeer.LoadState(ctx, baseline, v0))
+
+	cur, err := slowPeer.Current()
+	require.NoError(t, err)
+	require.Equal(t, uint(2), cur.ID())
+	_, err = slowPeer.GetEntry(bootEntry1.ID)
+	require.NoError(t, err)
+	_, err = slowPeer.GetEntry(bootEntry2.ID)
+	require.NoError(t, err)
+}

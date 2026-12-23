@@ -749,6 +749,34 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	r.applyMu.Lock()
 	defer r.applyMu.Unlock()
 
+	catchUp, err := r.loadStateLocked(ctx, baseline, targetVersion)
+	if err != nil {
+		return err
+	}
+	if !catchUp {
+		return nil
+	}
+
+	const maxBootCatchUpIterations = 8
+	for range maxBootCatchUpIterations {
+		if err := r.syncHeadLocked(ctx); err != nil {
+			return err
+		}
+		head, headErr := r.history.Head()
+		if headErr != nil {
+			return NewGetVersionsError(headErr)
+		}
+		r.mu.RLock()
+		cur := r.currentVersion
+		r.mu.RUnlock()
+		if cur != nil && cur.ID() == head.ID() {
+			return nil
+		}
+	}
+	return r.syncHeadLocked(ctx)
+}
+
+func (r *Reg) loadStateLocked(ctx context.Context, baseline registry.State, targetVersion registry.Version) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -756,7 +784,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	if bounds, ok := r.history.(registry.VersionIDBounds); ok {
 		maxID, err := bounds.MaxVersionID()
 		if err != nil {
-			return NewGetVersionsError(err)
+			return false, NewGetVersionsError(err)
 		}
 		if maxID > allocatorVersion {
 			allocatorVersion = maxID
@@ -766,7 +794,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		// preserve. Durable histories must enumerate successfully so a rewind does
 		// not make the allocator reuse an existing branch ID.
 		if targetVersion.ID() > registry.RootVersion {
-			return NewGetVersionsError(versionsErr)
+			return false, NewGetVersionsError(versionsErr)
 		}
 	} else {
 		for _, storedVersion := range versionsInHistory {
@@ -784,7 +812,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		baseline[i].ID = canonicalEntryID(baseline[i].ID)
 	}
 	if err := topology.ValidateUniqueEntryIDs("baseline", baseline); err != nil {
-		return err
+		return false, err
 	}
 
 	var planner *regexp.Planner
@@ -796,7 +824,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 
 	projection, activate, err := replayHistoryState(ctx, r.history, targetVersion)
 	if err != nil {
-		return NewGetChangesetError(targetVersion.ID(), err)
+		return false, NewGetChangesetError(targetVersion.ID(), err)
 	}
 	stateMap := composeReplayState(baseline, projection)
 	directiveCtx := ctx
@@ -809,7 +837,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		if err == nil {
 			resolution = stored
 		} else if !errors.Is(err, registry.ErrDependencyResolutionNotFound) {
-			return NewGetChangesetError(targetVersion.ID(), err)
+			return false, NewGetChangesetError(targetVersion.ID(), err)
 		}
 	}
 
@@ -818,7 +846,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	// checkpointed after a successful transition.
 	if resolution != nil {
 		if planner == nil {
-			return NewExpandChangesError(errors.New("stored dependency resolution has no configured reconciler"))
+			return false, NewExpandChangesError(errors.New("stored dependency resolution has no configured reconciler"))
 		}
 		reconciled := false
 		for _, directive := range r.directivesByKind[registry.NamespaceDependency] {
@@ -829,7 +857,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 			}
 			if err != nil {
 				planner.RollbackEffects(ctx, preparedEff)
-				return NewExpandChangesError(err)
+				return false, NewExpandChangesError(err)
 			}
 			reconciled = reconciled || result.Applied
 			if result.Resolution != nil {
@@ -843,21 +871,21 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 			if err != nil {
 				planner.RollbackEffects(ctx, plan.Effects)
 				planner.RollbackEffects(ctx, preparedEff)
-				return NewSortChangesError(err)
+				return false, NewSortChangesError(err)
 			}
 			ops, _ := plan.SplitScopes()
 			prepared, err := planner.PrepareEffects(ctx, plan.Effects)
 			if err != nil {
 				planner.RollbackEffects(ctx, prepared)
 				planner.RollbackEffects(ctx, preparedEff)
-				return NewPrepareEffectsError(err)
+				return false, NewPrepareEffectsError(err)
 			}
 			preparedEff = append(preparedEff, prepared...)
 			applyStateOperations(stateMap, ops)
 		}
 		if !reconciled {
 			planner.RollbackEffects(ctx, preparedEff)
-			return NewExpandChangesError(errors.New("stored dependency resolution has no configured reconciler"))
+			return false, NewExpandChangesError(errors.New("stored dependency resolution has no configured reconciler"))
 		}
 	} else if planner != nil {
 		declarations := topology.StateMapToSlice(stateMap)
@@ -872,7 +900,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 			plan, err := planner.Expand(directiveCtx, registry.ChangeSet{{Kind: registry.EntryUpdate, Entry: entry}}, snapshot)
 			if err != nil {
 				planner.RollbackEffects(ctx, preparedEff)
-				return NewExpandChangesError(err)
+				return false, NewExpandChangesError(err)
 			}
 			if !plan.Expanded {
 				continue
@@ -881,14 +909,14 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 			if err != nil {
 				planner.RollbackEffects(ctx, plan.Effects)
 				planner.RollbackEffects(ctx, preparedEff)
-				return NewSortChangesError(err)
+				return false, NewSortChangesError(err)
 			}
 			ops, _ := plan.SplitScopes()
 			prepared, err := planner.PrepareEffects(ctx, plan.Effects)
 			if err != nil {
 				planner.RollbackEffects(ctx, prepared)
 				planner.RollbackEffects(ctx, preparedEff)
-				return NewPrepareEffectsError(err)
+				return false, NewPrepareEffectsError(err)
 			}
 			preparedEff = append(preparedEff, prepared...)
 			if plan.Resolution != nil {
@@ -903,7 +931,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 			if planner != nil {
 				planner.RollbackEffects(ctx, preparedEff)
 			}
-			return NewSaveVersionError(ErrDurableResolutionUnsupported, nil)
+			return false, NewSaveVersionError(ErrDurableResolutionUnsupported, nil)
 		}
 	}
 
@@ -913,16 +941,16 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		r.log.Error("failed to load state", zap.String("version", targetVersion.String()), zap.Error(err))
 		if newState != nil && ctx.Err() == nil {
 			if rerr := r.rollback(ctx, newState, r.state, nil); rerr != nil {
-				return NewLoadStateError(err, rerr)
+				return false, NewLoadStateError(err, rerr)
 			}
 		}
-		return NewLoadStateError(err, nil)
+		return false, NewLoadStateError(err, nil)
 	}
 
 	if planner != nil {
 		if err := planner.CommitEffects(ctx, preparedEff); err != nil {
 			r.log.Error("failed to commit load-state effects", zap.Error(err))
-			return NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
+			return false, NewCommitEffectsError(err, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
 		}
 	}
 
@@ -935,8 +963,25 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	} else if cas, ok := r.history.(registry.HeadCASHistory); ok {
 		headCheckErr = cas.CompareAndSetHead(targetVersion, targetVersion)
 	}
+	catchUp := false
 	if headCheckErr != nil {
-		return NewSaveVersionError(headCheckErr, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
+		// On a shared multi-node history (e.g. PostgreSQL), a peer replica
+		// booting concurrently can advance HEAD past targetVersion while this
+		// node is still finishing LoadState. Accept the already-applied
+		// baseline state and immediately catch up to the live HEAD instead of
+		// failing cold boot.
+		if _, shared := r.history.(registry.HeadWatcher); shared {
+			if latestHead, latestErr := r.history.Head(); latestErr == nil && latestHead.ID() != targetVersion.ID() {
+				r.log.Info("shared registry head advanced during boot LoadState; catching up to latest head",
+					zap.Uint("boot_version", targetVersion.ID()),
+					zap.Uint("latest_version", latestHead.ID()))
+				catchUp = true
+				headCheckErr = nil
+			}
+		}
+	}
+	if headCheckErr != nil {
+		return false, NewSaveVersionError(headCheckErr, r.abortTransition(ctx, planner, preparedEff, newState, dispatched))
 	}
 	if planner != nil {
 		if finalizeErr := planner.FinalizeEffects(ctx, preparedEff); finalizeErr != nil {
@@ -970,7 +1015,7 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 		r.loadedOnce.Do(func() { close(r.loadedCh) })
 	}
 
-	return nil
+	return catchUp, nil
 }
 
 func reconcileStoredResolution(

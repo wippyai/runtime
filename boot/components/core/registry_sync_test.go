@@ -177,3 +177,132 @@ func TestRegistryComponent_PostgresCrossNodeLiveSync(t *testing.T) {
 	require.Equal(t, uint(3), v3.ID())
 	waitRoute(node2, kbRoute.ID, true)
 }
+
+// TestRegistryComponent_PostgresThreeNodeConcurrentColdBoot simulates a 3-replica
+// Kubernetes cold boot where all 3 nodes simultaneously open a fresh PostgreSQL
+// wippy_registry schema at v0, race LoadState while the fastest replica commits
+// v1, and all 3 converge cleanly without "history head changed" crashes.
+func TestRegistryComponent_PostgresThreeNodeConcurrentColdBoot(t *testing.T) {
+	dsn := os.Getenv("WIPPY_POSTGRES_HISTORY_TEST_DSN")
+	if strings.TrimSpace(dsn) == "" {
+		t.Skip("WIPPY_POSTGRES_HISTORY_TEST_DSN is not set")
+	}
+
+	schemaName := fmt.Sprintf("wippy_registry_3node_boot_%d", os.Getpid())
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schemaName))
+	require.NoError(t, err)
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schemaName))
+	}()
+
+	type replica struct {
+		ctx      context.Context
+		reg      regapi.Registry
+		listener *testRouteListener
+	}
+
+	const replicaCount = 3
+	replicas := make([]*replica, replicaCount)
+	errs := make([]error, replicaCount)
+	startGate := make(chan struct{})
+	var commitOnce sync.Once
+	bootRoute := regapi.Entry{
+		ID:   regapi.NewID("kickside.uploads", "cold_boot_endpoint"),
+		Kind: "http.endpoint",
+		Data: payload.New(map[string]any{"path": "/api/v1/uploads/cold-boot"}),
+	}
+
+	var wg sync.WaitGroup
+	for i := range replicaCount {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startGate
+
+			cfg := boot.NewConfig(boot.WithSection(RegistryName, map[string]any{
+				RegistryEnableHistory: true,
+				RegistryHistoryType:   "postgres",
+				RegistryHistoryDSN:    dsn,
+				RegistryHistorySchema: schemaName,
+			}))
+			ctx, berr := bootpkg.NewBootstrapContext(zap.NewNop(), cfg)
+			if berr != nil {
+				errs[idx] = berr
+				return
+			}
+
+			listener := &testRouteListener{routes: make(map[string]bool)}
+			handlers := bootpkg.GetHandlerRegistry(ctx)
+			handlers.RegisterListener("http.endpoint", listener)
+
+			loader, lerr := bootpkg.NewLoader(Artifacts(), Registry(), EventRouter())
+			if lerr != nil {
+				errs[idx] = lerr
+				return
+			}
+			ctx, lerr = loader.Load(ctx)
+			if lerr != nil {
+				errs[idx] = lerr
+				return
+			}
+			if serr := loader.Start(ctx); serr != nil {
+				errs[idx] = serr
+				return
+			}
+			t.Cleanup(func() { _ = loader.Shutdown(context.Background()) })
+
+			reg := regapi.GetRegistry(ctx)
+			head, herr := reg.History().Head()
+			if herr != nil {
+				errs[idx] = herr
+				return
+			}
+			// Introduce slight stagger on later replicas so one replica commits
+			// v1 while another is inside LoadState(v0).
+			if idx > 0 {
+				time.Sleep(time.Duration(idx*40) * time.Millisecond)
+			}
+			if lerr := reg.LoadState(ctx, nil, head); lerr != nil {
+				errs[idx] = lerr
+				return
+			}
+			replicas[idx] = &replica{ctx: ctx, reg: reg, listener: listener}
+
+			// First replica to finish LoadState immediately commits v1 while
+			// peer replicas are still finishing LoadState(v0).
+			commitOnce.Do(func() {
+				if _, aerr := reg.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: bootRoute}}); aerr != nil {
+					errs[idx] = aerr
+				}
+			})
+		}()
+	}
+
+	close(startGate)
+	wg.Wait()
+
+	for i, e := range errs {
+		require.NoErrorf(t, e, "replica %d failed concurrent cold boot", i)
+		require.NotNil(t, replicas[i])
+	}
+
+	// All 3 replicas converge cleanly to v1 with bootRoute mounted.
+	deadline := time.Now().Add(5 * time.Second)
+	for i, r := range replicas {
+		for time.Now().Before(deadline) {
+			if r.listener.has(bootRoute.ID) {
+				if _, gerr := r.reg.GetEntry(bootRoute.ID); gerr == nil {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		require.Truef(t, r.listener.has(bootRoute.ID), "replica %d missing bootRoute listener", i)
+		_, gerr := r.reg.GetEntry(bootRoute.ID)
+		require.NoErrorf(t, gerr, "replica %d missing bootRoute entry", i)
+	}
+}
