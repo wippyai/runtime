@@ -76,6 +76,12 @@ func (r *Reg) Plan(ctx context.Context, base registry.Version, changes registry.
 	r.applyMu.Lock()
 	defer r.applyMu.Unlock()
 
+	if _, shared := r.history.(registry.HeadWatcher); shared {
+		if err := r.syncHeadLocked(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	// The plan is computed from the same copy it carries as Requested, so a
 	// later ApplyPlan measures exactly the payload forms measured here.
 	requested := cloneChangeSet(changes)
@@ -230,6 +236,12 @@ func cloneChangeSet(changes registry.ChangeSet) registry.ChangeSet {
 }
 
 func (r *Reg) applyLocked(ctx context.Context, changes registry.ChangeSet, expect *planExpectation) (registry.Version, error) {
+	if _, shared := r.history.(registry.HeadWatcher); shared {
+		if err := r.syncHeadLocked(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	changes = append(registry.ChangeSet(nil), changes...)
 	canonicalizeChangeSetIDs(changes)
 

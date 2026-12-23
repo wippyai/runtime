@@ -49,6 +49,8 @@ type Reg struct {
 	versionNum        atomic.Uint64
 	mu                sync.RWMutex
 	applyMu           sync.Mutex
+	loadedOnce        sync.Once
+	loadedCh          chan struct{}
 	stateLoaded       bool
 }
 
@@ -77,6 +79,7 @@ func NewRegistry(
 		overlayGeneration: make(map[string]uint64),
 		log:               log,
 		currentVersion:    version.FromParent(nil, 0), // initial version
+		loadedCh:          make(chan struct{}),
 	}
 
 	reg.versionNum.Store(0)
@@ -309,7 +312,53 @@ func (r *Reg) patchDepIndex(ops registry.ChangeSet) {
 func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	r.applyMu.Lock()
 	defer r.applyMu.Unlock()
+	return r.transitionToVersionLocked(ctx, v, false)
+}
 
+// SyncHead synchronizes this registry instance to the current head stored in
+// its shared history without mutating the stored history head. It is a no-op
+// when the local current version already matches history.Head().
+func (r *Reg) SyncHead(ctx context.Context) error {
+	r.applyMu.Lock()
+	defer r.applyMu.Unlock()
+	return r.syncHeadLocked(ctx)
+}
+
+// WaitLoaded blocks until LoadState has initialized the registry baseline or
+// ctx is canceled. Returns true once LoadState has completed.
+func (r *Reg) WaitLoaded(ctx context.Context) bool {
+	if r.loadedCh == nil {
+		return false
+	}
+	select {
+	case <-r.loadedCh:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (r *Reg) syncHeadLocked(ctx context.Context) error {
+	if r.history == nil {
+		return nil
+	}
+	head, err := r.history.Head()
+	if err != nil {
+		return NewGetVersionsError(err)
+	}
+	r.syncVersionNumBounds()
+	r.advanceVersionNum(head.ID())
+
+	r.mu.RLock()
+	current := r.currentVersion
+	r.mu.RUnlock()
+	if current != nil && current.ID() == head.ID() {
+		return nil
+	}
+	return r.transitionToVersionLocked(ctx, head, true)
+}
+
+func (r *Reg) transitionToVersionLocked(ctx context.Context, v registry.Version, readOnly bool) error {
 	var (
 		snapshot    registry.State
 		baseVersion registry.Version
@@ -322,9 +371,11 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	r.mu.RUnlock()
 
 	if baseVersion != nil && baseVersion.ID() == v.ID() {
-		if cas, ok := r.history.(registry.HeadCASHistory); ok {
-			if err := cas.CompareAndSetHead(baseVersion, baseVersion); err != nil {
-				return NewSetHeadError(baseVersion.ID(), err)
+		if !readOnly {
+			if cas, ok := r.history.(registry.HeadCASHistory); ok {
+				if err := cas.CompareAndSetHead(baseVersion, baseVersion); err != nil {
+					return NewSetHeadError(baseVersion.ID(), err)
+				}
 			}
 		}
 		return nil
@@ -335,11 +386,25 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 		currentVersionID = baseVersion.ID()
 	}
 
-	targetVersion, err := r.findStoredVersion(v)
-	if err != nil {
-		return err
+	targetVersion := v
+	if !readOnly {
+		var err error
+		targetVersion, err = r.findStoredVersion(v)
+		if err != nil {
+			return err
+		}
 	}
-	targetState, replayState, activate, err := r.stateAtVersion(ctx, targetVersion)
+	var (
+		targetState registry.State
+		replayState *registry.ReplayState
+		activate    registry.ReplayActivation
+		err         error
+	)
+	if readOnly {
+		targetState, replayState, err = r.readStateAtVersion(ctx, targetVersion)
+	} else {
+		targetState, replayState, activate, err = r.stateAtVersion(ctx, targetVersion)
+	}
 	if err != nil {
 		return err
 	}
@@ -487,7 +552,7 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	}
 
 	resolutionHeadCAS, supportsAtomicResolutionHead := r.history.(registry.ResolutionHeadCASHistory)
-	if targetResolution != nil && !supportsAtomicResolutionHead && activate == nil {
+	if !readOnly && targetResolution != nil && !supportsAtomicResolutionHead && activate == nil {
 		if planner != nil {
 			planner.RollbackEffects(ctx, preparedEff)
 		}
@@ -549,20 +614,22 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 		}
 	}
 
-	var headUpdateErr error
-	if activate != nil {
-		headUpdateErr = activate(baseVersion, targetResolution)
-	} else if targetResolution != nil {
-		headUpdateErr = resolutionHeadCAS.CompareAndSetHeadWithDependencyResolution(baseVersion, targetVersion, targetResolution)
-	} else {
-		headUpdateErr = compareAndSetHistoryHead(r.history, baseVersion, targetVersion)
-	}
-	if headUpdateErr != nil {
-		headErr := NewSetHeadError(targetVersion.ID(), headUpdateErr)
-		if compensationErr := r.abortTransition(ctx, planner, preparedEff, newState, allOps); compensationErr != nil {
-			return NewApplyVersionChangesError(headErr, compensationErr)
+	if !readOnly {
+		var headUpdateErr error
+		if activate != nil {
+			headUpdateErr = activate(baseVersion, targetResolution)
+		} else if targetResolution != nil {
+			headUpdateErr = resolutionHeadCAS.CompareAndSetHeadWithDependencyResolution(baseVersion, targetVersion, targetResolution)
+		} else {
+			headUpdateErr = compareAndSetHistoryHead(r.history, baseVersion, targetVersion)
 		}
-		return headErr
+		if headUpdateErr != nil {
+			headErr := NewSetHeadError(targetVersion.ID(), headUpdateErr)
+			if compensationErr := r.abortTransition(ctx, planner, preparedEff, newState, allOps); compensationErr != nil {
+				return NewApplyVersionChangesError(headErr, compensationErr)
+			}
+			return headErr
+		}
 	}
 	if planner != nil {
 		if finalizeErr := planner.FinalizeEffects(ctx, preparedEff); finalizeErr != nil {
@@ -576,9 +643,10 @@ func (r *Reg) ApplyVersion(ctx context.Context, v registry.Version) error {
 	r.rebuildDepIndex()
 	r.currentVersion = targetVersion
 	r.currentResolution = targetResolution
+	r.advanceVersionNum(targetVersion.ID())
 	r.publishSnapshot()
 
-	r.log.Debug("version applied successfully", zap.Uint("version", targetVersion.ID()))
+	r.log.Debug("version applied successfully", zap.Uint("version", targetVersion.ID()), zap.Bool("read_only_sync", readOnly))
 	return nil
 }
 
@@ -592,6 +660,14 @@ func (r *Reg) stateAtVersion(ctx context.Context, target registry.Version) (regi
 		return nil, nil, nil, NewGetChangesetError(target.ID(), err)
 	}
 	return topology.StateMapToSlice(composeReplayState(r.baseline, projection)), projection, activate, nil
+}
+
+func (r *Reg) readStateAtVersion(ctx context.Context, target registry.Version) (registry.State, *registry.ReplayState, error) {
+	projection, err := replayHistoryStateReadOnly(ctx, r.history, target)
+	if err != nil {
+		return nil, nil, NewGetChangesetError(target.ID(), err)
+	}
+	return topology.StateMapToSlice(composeReplayState(r.baseline, projection)), projection, nil
 }
 
 func compareAndSetHistoryHead(history registry.History, expected, target registry.Version) error {
@@ -890,6 +966,9 @@ func (r *Reg) LoadState(ctx context.Context, baseline registry.State, targetVers
 	r.currentResolution = resolution
 	r.versionNum.Store(uint64(allocatorVersion))
 	r.publishSnapshot()
+	if r.loadedCh != nil {
+		r.loadedOnce.Do(func() { close(r.loadedCh) })
+	}
 
 	return nil
 }
@@ -1089,7 +1168,36 @@ func (r *Reg) nextVersionID(head registry.Version) uint {
 	if head == nil {
 		return 0
 	}
+	r.syncVersionNumBounds()
 	return uint(r.versionNum.Add(1))
+}
+
+func (r *Reg) advanceVersionNum(id uint) {
+	target := uint64(id)
+	for {
+		cur := r.versionNum.Load()
+		if cur >= target {
+			return
+		}
+		if r.versionNum.CompareAndSwap(cur, target) {
+			return
+		}
+	}
+}
+
+func (r *Reg) syncVersionNumBounds() {
+	if r.history == nil {
+		return
+	}
+	bounds, ok := r.history.(registry.VersionIDBounds)
+	if !ok {
+		return
+	}
+	maxID, err := bounds.MaxVersionID()
+	if err != nil {
+		return
+	}
+	r.advanceVersionNum(maxID)
 }
 
 // enrichChangeset creates a copy of the changeset with OriginalEntry populated for reversal
