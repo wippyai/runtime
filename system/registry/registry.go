@@ -40,6 +40,7 @@ type Reg struct {
 	overlayOwners     map[registry.ID]string
 	overlayShadows    map[registry.ID]overlayShadow
 	overlayGeneration map[string]uint64
+	loadedCh          chan struct{}
 	snapshot          atomic.Pointer[registry.Snapshot]
 	state             registry.State
 	baseline          registry.State
@@ -50,7 +51,6 @@ type Reg struct {
 	mu                sync.RWMutex
 	applyMu           sync.Mutex
 	loadedOnce        sync.Once
-	loadedCh          chan struct{}
 	stateLoaded       bool
 }
 

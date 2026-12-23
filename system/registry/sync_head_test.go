@@ -21,8 +21,8 @@ import (
 // without external database setup.
 type sharedWatchHistory struct {
 	*memory.Storage
-	mu        sync.Mutex
 	listeners []chan regapi.Version
+	mu        sync.Mutex
 }
 
 func newSharedWatchHistory() *sharedWatchHistory {
@@ -96,8 +96,8 @@ func (h *sharedWatchHistory) broadcast(v regapi.Version) {
 }
 
 type recordingTransitionRunner struct {
-	mu      sync.Mutex
 	applied []regapi.ChangeSet
+	mu      sync.Mutex
 }
 
 func (r *recordingTransitionRunner) Transition(_ context.Context, state regapi.State, changes regapi.ChangeSet, _ func(context.Context)) (regapi.State, error) {

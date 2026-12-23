@@ -23,8 +23,8 @@ import (
 )
 
 type testRouteListener struct {
-	mu     sync.Mutex
 	routes map[string]bool
+	mu     sync.Mutex
 }
 
 func (l *testRouteListener) Add(_ context.Context, entry regapi.Entry) error {

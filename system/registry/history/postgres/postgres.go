@@ -42,13 +42,13 @@ type History struct {
 	db            *sql.DB
 	handle        *codec.MsgpackHandle
 	log           *zap.Logger
+	closedCh      chan struct{}
 	dsn           string
 	notifyChannel string
-	closedCh      chan struct{}
-	closeOnce     sync.Once
-	pollInterval  time.Duration
 	queries       postgresQueries
 	tables        postgresTables
+	pollInterval  time.Duration
+	closeOnce     sync.Once
 	mu            sync.RWMutex
 }
 
