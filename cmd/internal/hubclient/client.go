@@ -17,7 +17,7 @@ import (
 // for each retry, so a slow or absent network does not look like a hang.
 func ReportRetry(w io.Writer) func(attempt, maxAttempts int, wait time.Duration, err error) {
 	return func(attempt, maxAttempts int, wait time.Duration, err error) {
-		fmt.Fprintf(w, "Hub request failed (attempt %d of %d): %v. Retrying in %s...\n",
+		_, _ = fmt.Fprintf(w, "Hub request failed (attempt %d of %d): %v. Retrying in %s...\n",
 			attempt, maxAttempts, err, wait.Round(100*time.Millisecond))
 	}
 }
