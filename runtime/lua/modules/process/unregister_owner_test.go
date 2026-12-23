@@ -31,7 +31,7 @@ func (s *staleLookupOwnerRegistry) UnregisterIfOwner(ctx context.Context, name s
 	if !res.Found || res.PID != owner {
 		return false, nil
 	}
-	return s.fakeScopedRegistry.UnregisterScope(ctx, name, mode)
+	return s.UnregisterScope(ctx, name, mode)
 }
 
 func TestRegistryUnregister_Consistent_UsesOwnerUnregistrarDespiteStaleLookup(t *testing.T) {
