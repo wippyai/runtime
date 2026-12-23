@@ -20,6 +20,8 @@ import (
 // since a human is waiting and would rather wait through a flaky network
 // than retype the command.
 type RetryConfig struct {
+	// OnRetry, when set, is called before each wait between attempts.
+	OnRetry        func(attempt, maxAttempts int, wait time.Duration, err error)
 	MaxAttempts    int
 	InitialBackoff time.Duration
 	MaxBackoff     time.Duration
@@ -69,6 +71,9 @@ func retryDo(ctx context.Context, cfg RetryConfig, op func(attempt int) error) e
 		sleep := backoff
 		if cfg.Jitter > 0 {
 			sleep += time.Duration(rand.Int64N(int64(cfg.Jitter) + 1)) //nolint:gosec // jitter only; not security-sensitive
+		}
+		if cfg.OnRetry != nil {
+			cfg.OnRetry(attempt, cfg.MaxAttempts, sleep, err)
 		}
 		timer := time.NewTimer(sleep)
 		select {

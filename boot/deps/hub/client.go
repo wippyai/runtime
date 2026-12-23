@@ -42,6 +42,7 @@ type Client struct {
 	Manifest manifestv1connect.ManifestServiceClient
 
 	tokenSource func() string
+	onRetry     func(attempt, maxAttempts int, wait time.Duration, err error)
 	httpClient  *http.Client
 	baseURL     string
 	token       string
@@ -52,9 +53,12 @@ type Options struct {
 	// request. An empty result sends no credential. It must be safe for
 	// concurrent calls; the client never caches its result.
 	TokenSource func() string
-	BaseURL     string
-	Token       string
-	Timeout     time.Duration
+	// OnRetry, when set, is called before each wait between attempts of a
+	// retried Hub request, so a caller can show progress.
+	OnRetry func(attempt, maxAttempts int, wait time.Duration, err error)
+	BaseURL string
+	Token   string
+	Timeout time.Duration
 }
 
 func NewClient(opts Options) (*Client, error) {
@@ -95,6 +99,7 @@ func NewClient(opts Options) (*Client, error) {
 		baseURL:     baseURL,
 		token:       opts.Token,
 		tokenSource: opts.TokenSource,
+		onRetry:     opts.OnRetry,
 	}
 	var connectOpts []connect.ClientOption
 	if opts.Token != "" || opts.TokenSource != nil {
@@ -108,6 +113,12 @@ func NewClient(opts Options) (*Client, error) {
 	client.Download = downloadv1connect.NewDownloadServiceClient(httpClient, baseURL, connectOpts...)
 	client.Manifest = manifestv1connect.NewManifestServiceClient(httpClient, baseURL, connectOpts...)
 	return client, nil
+}
+
+func (c *Client) retryConfig() RetryConfig {
+	cfg := DefaultRetryConfig()
+	cfg.OnRetry = c.onRetry
+	return cfg
 }
 
 func (c *Client) currentToken() string {

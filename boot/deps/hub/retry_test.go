@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -45,4 +47,30 @@ func TestIsRetryable_HubUnavailable(t *testing.T) {
 	assert.True(t, isRetryable(&UnavailableError{RetryAfter: "1"}))
 	assert.True(t, isRetryable(&UnavailableError{Detail: "connection refused"}))
 	assert.True(t, isRetryable(fmt.Errorf("get manifest: %w", &UnavailableError{})))
+}
+
+func TestRetryDo_OnRetryReportsEachWait(t *testing.T) {
+	type call struct{ attempt, max int }
+	var calls []call
+	cfg := RetryConfig{
+		MaxAttempts:    3,
+		InitialBackoff: time.Millisecond,
+		MaxBackoff:     time.Millisecond,
+		BackoffFactor:  1,
+		OnRetry: func(attempt, maxAttempts int, wait time.Duration, err error) {
+			assert.Equal(t, time.Millisecond, wait)
+			assert.ErrorIs(t, err, ErrHubUnavailable)
+			calls = append(calls, call{attempt, maxAttempts})
+		},
+	}
+
+	err := retryDo(context.Background(), cfg, func(int) error { return &UnavailableError{Detail: "down"} })
+
+	assert.ErrorIs(t, err, ErrHubUnavailable)
+	assert.Equal(t, []call{{1, 3}, {2, 3}}, calls)
+
+	calls = nil
+	err = retryDo(context.Background(), cfg, func(int) error { return ErrModuleNotFound })
+	assert.ErrorIs(t, err, ErrModuleNotFound)
+	assert.Empty(t, calls)
 }

@@ -68,7 +68,7 @@ func (c *Client) PublishViaHub(ctx context.Context, in UploadInput) (*UploadOutp
 	uploadURL := c.baseURL + "/api/v1/publish/upload"
 
 	var out UploadOutput
-	err = retryDo(ctx, DefaultRetryConfig(), func(_ int) error {
+	err = retryDo(ctx, c.retryConfig(), func(_ int) error {
 		token := c.currentToken()
 		if token == "" {
 			return ErrNotAuthenticated
@@ -143,7 +143,7 @@ func (c *Client) DownloadViaHub(ctx context.Context, digest, destPath string) er
 		return NewArtifactIOError("create directory", filepath.Dir(destPath), err)
 	}
 
-	return retryDo(ctx, DefaultRetryConfig(), func(_ int) error {
+	return retryDo(ctx, c.retryConfig(), func(_ int) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 		if err != nil {
 			return NewHubRequestError("build download request", err)

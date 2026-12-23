@@ -103,7 +103,7 @@ func (c *Client) GetManifest(ctx context.Context, org, module, constraint string
 	}
 
 	var resp *connect.Response[manifestv1.GetManifestResponse]
-	err := retryDo(ctx, DefaultRetryConfig(), func(_ int) error {
+	err := retryDo(ctx, c.retryConfig(), func(_ int) error {
 		r, err := c.Manifest.GetManifest(ctx, connect.NewRequest(req))
 		if err != nil {
 			return MapConnectError(err)

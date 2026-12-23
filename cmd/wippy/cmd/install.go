@@ -16,6 +16,7 @@ import (
 	"github.com/wippyai/runtime/boot/deps/lock"
 	appinit "github.com/wippyai/runtime/cmd/internal/app"
 	"github.com/wippyai/runtime/cmd/internal/entries"
+	"github.com/wippyai/runtime/cmd/internal/hubclient"
 	"go.uber.org/zap"
 )
 
@@ -165,6 +166,7 @@ func runInstall(cmd *cobra.Command, args []string) error {
 	hubClient, err := hub.NewClient(hub.Options{
 		BaseURL: registryURL,
 		Token:   token,
+		OnRetry: hubclient.ReportRetry(os.Stderr),
 	})
 	if err != nil {
 		return NewCreateHubClientError(fmt.Errorf("registry %s: %w", registryURL, err))
