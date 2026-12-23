@@ -13,12 +13,12 @@ import (
 )
 
 type electingRaft struct {
-	mu       sync.Mutex
 	fsm      *RaftFSM
-	leader   bool
-	leaderID raftapi.ServerID
 	changed  chan struct{}
+	leaderID raftapi.ServerID
 	index    uint64
+	mu       sync.Mutex
+	leader   bool
 }
 
 func newElectingRaft(fsm *RaftFSM) *electingRaft {

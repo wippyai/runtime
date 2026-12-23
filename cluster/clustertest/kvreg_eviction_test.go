@@ -20,9 +20,9 @@ import (
 // mutableMembership is a minimal live cluster.Membership view for clustertest
 // Raft MembershipHandler E2E proofs.
 type mutableMembership struct {
-	mu    sync.RWMutex
-	local cluster.NodeInfo
 	peers map[cluster.NodeID]cluster.NodeInfo
+	local cluster.NodeInfo
+	mu    sync.RWMutex
 }
 
 func newMutableMembership(localID cluster.NodeID, allIDs []cluster.NodeID) *mutableMembership {

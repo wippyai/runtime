@@ -116,17 +116,17 @@ type Service struct {
 	engine     kvapi.Engine
 	// Both capabilities observe the same immutable local KV publication as
 	// the naming watch; individual Get calls cannot replace them.
-	localRead  kvapi.LocalSnapshotReader
-	localScan  kvapi.LocalSnapshotScanner
-	leaderRead leaderReadEngine
-	topo       topology.Topology
-	leaderFn   func() bool
-	nonMember  func() bool
-	strong     *strongState
-	dissem     *global.Dissem
-	logger     *zap.Logger
-	barrier    func() error
-	resolve    globalapi.ResolveFunc
+	localRead   kvapi.LocalSnapshotReader
+	localScan   kvapi.LocalSnapshotScanner
+	leaderRead  leaderReadEngine
+	topo        topology.Topology
+	leaderFn    func() bool
+	nonMember   func() bool
+	strong      *strongState
+	dissem      *global.Dissem
+	logger      *zap.Logger
+	barrier     func() error
+	resolve     globalapi.ResolveFunc
 	self        pid.PID
 	monitored   sync.Map
 	selfNode    pid.NodeID

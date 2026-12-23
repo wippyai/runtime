@@ -22,6 +22,12 @@ import (
 // MaxVoters is rounded down to the nearest odd number; values <1 fall back
 // to 5.
 type HandlerConfig struct {
+	// OnNodeEvicted is invoked on the leader after RemoveServer commits the
+	// removal of a server that is no longer present in live cluster membership.
+	// Live nodes removed from Raft due to standby caps or raft_eligible=false
+	// do not trigger this callback.
+	OnNodeEvicted func(cluster.NodeID)
+
 	// MaxVoters caps the voter set regardless of cluster size. Must be odd.
 	// Default: 5.
 	MaxVoters int
@@ -41,12 +47,6 @@ type HandlerConfig struct {
 	// ReconcileTimeout bounds a single reconcile pass. Each individual Raft
 	// op gets a fraction of this. Default: 2s.
 	ReconcileTimeout time.Duration
-
-	// OnNodeEvicted is invoked on the leader after RemoveServer commits the
-	// removal of a server that is no longer present in live cluster membership.
-	// Live nodes removed from Raft due to standby caps or raft_eligible=false
-	// do not trigger this callback.
-	OnNodeEvicted func(cluster.NodeID)
 }
 
 const (
@@ -117,10 +117,10 @@ type MembershipHandler struct {
 	// churnTimes records timestamps of recent voter ops so a sustained burst
 	// (>3 in 60s) can be flagged via the raft_voter_churn_burst counter.
 	churnTimes []time.Time
+	cfg        HandlerConfig
 	churnMu    sync.Mutex
 	wg         sync.WaitGroup
 	stopOnce   sync.Once
-	cfg        HandlerConfig
 }
 
 // NewMembershipHandler builds a handler. `membership` is required: the
