@@ -98,6 +98,14 @@ func NewInsertVersionError(err error) apierror.Error {
 	return newError(apierror.Internal, "failed to insert version", apierror.False, attrs.NewBagFrom(map[string]any{"cause": err.Error()}), err)
 }
 
+func NewVersionConflictError(versionID uint, err error) apierror.Error {
+	return newError(apierror.Conflict, "version already exists", apierror.True, attrs.NewBagFrom(map[string]any{"version_id": versionID, "cause": err.Error()}), err)
+}
+
+func NewHeadConflictError(expectedID uint, err error) apierror.Error {
+	return newError(apierror.Conflict, "history head changed", apierror.True, attrs.NewBagFrom(map[string]any{"expected_version": expectedID, "cause": err.Error()}), err)
+}
+
 func NewEncodeChangesetError(err error) apierror.Error {
 	return newError(apierror.Internal, "failed to encode changeset", apierror.False, attrs.NewBagFrom(map[string]any{"cause": err.Error()}), err)
 }

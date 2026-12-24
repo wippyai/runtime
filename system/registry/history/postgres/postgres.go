@@ -603,6 +603,11 @@ func (h *History) replayLineage(ctx context.Context, target registry.Version) ([
 	return versionIDs, nil
 }
 
+func isUniqueViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505"
+}
+
 func (h *History) Save(v registry.Version, cs registry.ChangeSet, head bool) error {
 	return h.SaveWithDependencyResolution(v, cs, nil, head)
 }
@@ -640,6 +645,9 @@ func (h *History) SaveWithDependencyResolution(v registry.Version, cs registry.C
 
 	_, err = tx.ExecContext(ctx, h.queries.insertVersion, v.ID(), parentID)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return NewVersionConflictError(v.ID(), err)
+		}
 		return NewInsertVersionError(err)
 	}
 
@@ -691,7 +699,7 @@ func (h *History) SaveWithDependencyResolution(v registry.Version, cs registry.C
 			return NewUpdateHeadError(rowsErr)
 		}
 		if updated != 1 {
-			return NewUpdateHeadError(fmt.Errorf("history head changed: expected version %d", v.Previous().ID()))
+			return NewHeadConflictError(v.Previous().ID(), fmt.Errorf("history head changed: expected version %d", v.Previous().ID()))
 		}
 		if err := h.notifyHeadTx(ctx, tx, v.ID()); err != nil {
 			return NewUpdateHeadError(err)

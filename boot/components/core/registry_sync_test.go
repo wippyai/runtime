@@ -306,3 +306,108 @@ func TestRegistryComponent_PostgresThreeNodeConcurrentColdBoot(t *testing.T) {
 		require.NoErrorf(t, gerr, "replica %d missing bootRoute entry", i)
 	}
 }
+
+// TestRegistryComponent_PostgresConcurrentMultiNodeApply proves that multiple
+// cluster nodes concurrently calling reg.Apply against a shared PostgreSQL
+// wippy_registry schema resolve version-ID collisions cleanly via resync+retry
+// instead of failing with pq duplicate key errors.
+func TestRegistryComponent_PostgresConcurrentMultiNodeApply(t *testing.T) {
+	dsn := os.Getenv("WIPPY_POSTGRES_HISTORY_TEST_DSN")
+	if strings.TrimSpace(dsn) == "" {
+		t.Skip("WIPPY_POSTGRES_HISTORY_TEST_DSN is not set")
+	}
+
+	schemaName := fmt.Sprintf("wippy_registry_concurrent_apply_%d", os.Getpid())
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schemaName))
+	require.NoError(t, err)
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schemaName))
+	}()
+
+	type peerNode struct {
+		ctx      context.Context
+		reg      regapi.Registry
+		listener *testRouteListener
+	}
+	startPeer := func() *peerNode {
+		cfg := boot.NewConfig(boot.WithSection(RegistryName, map[string]any{
+			RegistryEnableHistory: true,
+			RegistryHistoryType:   "postgres",
+			RegistryHistoryDSN:    dsn,
+			RegistryHistorySchema: schemaName,
+		}))
+		ctx, berr := bootpkg.NewBootstrapContext(zap.NewNop(), cfg)
+		require.NoError(t, berr)
+
+		listener := &testRouteListener{routes: make(map[string]bool)}
+		bootpkg.GetHandlerRegistry(ctx).RegisterListener("http.endpoint", listener)
+
+		loader, lerr := bootpkg.NewLoader(Artifacts(), Registry(), EventRouter())
+		require.NoError(t, lerr)
+		ctx, lerr = loader.Load(ctx)
+		require.NoError(t, lerr)
+		require.NoError(t, loader.Start(ctx))
+		t.Cleanup(func() { _ = loader.Shutdown(context.Background()) })
+
+		reg := regapi.GetRegistry(ctx)
+		head, herr := reg.History().Head()
+		require.NoError(t, herr)
+		require.NoError(t, reg.LoadState(ctx, nil, head))
+		return &peerNode{ctx: ctx, reg: reg, listener: listener}
+	}
+
+	const nodeCount = 3
+	peers := make([]*peerNode, nodeCount)
+	for i := range nodeCount {
+		peers[i] = startPeer()
+	}
+
+	entries := make([]regapi.Entry, nodeCount)
+	errs := make([]error, nodeCount)
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range nodeCount {
+		idx := i
+		entries[idx] = regapi.Entry{
+			ID:   regapi.NewID("kickside.security", fmt.Sprintf("scope_%d", idx)),
+			Kind: "http.endpoint",
+			Data: payload.New(map[string]any{"path": fmt.Sprintf("/api/v1/scopes/%d", idx)}),
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-gate
+			_, errs[idx] = peers[idx].reg.Apply(peers[idx].ctx, regapi.ChangeSet{{
+				Kind:  regapi.EntryCreate,
+				Entry: entries[idx],
+			}})
+		}()
+	}
+	close(gate)
+	wg.Wait()
+
+	for i, aerr := range errs {
+		require.NoErrorf(t, aerr, "node %d concurrent Apply failed", i)
+	}
+
+	// All 3 nodes must observe all 3 committed entries.
+	deadline := time.Now().Add(5 * time.Second)
+	for i, p := range peers {
+		for _, entry := range entries {
+			for time.Now().Before(deadline) {
+				if p.listener.has(entry.ID) {
+					if _, gerr := p.reg.GetEntry(entry.ID); gerr == nil {
+						break
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			require.Truef(t, p.listener.has(entry.ID), "node %d missing mounted route %s", i, entry.ID)
+			_, gerr := p.reg.GetEntry(entry.ID)
+			require.NoErrorf(t, gerr, "node %d missing entry %s", i, entry.ID)
+		}
+	}
+}

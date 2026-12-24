@@ -70,6 +70,16 @@ func NewSaveVersionError(err error, rollbackErr error) apierror.Error {
 			WithDetails(attrs.NewBagFrom(map[string]any{"cause": err.Error(), "rollback_error": rollbackErr.Error()})).
 			WithCause(err)
 	}
+	var cause apierror.Error
+	if errors.As(err, &cause) && cause.Kind() == apierror.Conflict {
+		return apierror.E(
+			apierror.Conflict,
+			"failed to save new version",
+			cause.Retryable(),
+			attrs.NewBagFrom(map[string]any{"cause": err.Error()}),
+			err,
+		)
+	}
 	return apierror.New(apierror.Internal, "failed to save new version").
 		WithRetryable(apierror.False).
 		WithDetails(attrs.NewBagFrom(map[string]any{"cause": err.Error()})).
