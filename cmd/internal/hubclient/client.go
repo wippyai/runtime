@@ -5,11 +5,24 @@ package hubclient
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"time"
 
 	"github.com/wippyai/runtime/boot/deps/auth"
 	"github.com/wippyai/runtime/boot/deps/hub"
 )
+
+// ReportRetry returns a hub.Options.OnRetry callback that writes one line to w
+// for each retry, so a slow or absent network does not look like a hang.
+func ReportRetry(w io.Writer) func(attempt, maxAttempts int, wait time.Duration, err error) {
+	// The error may contain a full HTTP response body. Leave the details
+	// to the final error if the request exhausts its retries.
+	return func(attempt, maxAttempts int, wait time.Duration, _ error) {
+		_, _ = fmt.Fprintf(w, "Hub request failed (attempt %d of %d). Retrying in %s...\n",
+			attempt, maxAttempts, wait.Round(100*time.Millisecond))
+	}
+}
 
 // Options configures hub client creation.
 type Options struct {

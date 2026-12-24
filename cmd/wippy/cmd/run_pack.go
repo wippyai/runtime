@@ -24,6 +24,7 @@ import (
 	"github.com/wippyai/runtime/boot/deps/lock"
 	"github.com/wippyai/runtime/cmd/internal/banner"
 	"github.com/wippyai/runtime/cmd/internal/entries"
+	"github.com/wippyai/runtime/cmd/internal/hubclient"
 	"github.com/wippyai/runtime/cmd/internal/style"
 	"github.com/wippyai/runtime/internal/atomicfile"
 	"github.com/wippyai/runtime/internal/cachedir"
@@ -329,6 +330,7 @@ func downloadHubModule(ctx context.Context, ref string, registryURL string) erro
 	client, err := hub.NewClient(hub.Options{
 		BaseURL: registryURL,
 		Token:   token,
+		OnRetry: hubclient.ReportRetry(os.Stderr),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create hub client for %s: %w", registryURL, err)
