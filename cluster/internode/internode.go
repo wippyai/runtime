@@ -234,16 +234,22 @@ func (s *Service) SendContext(ctx context.Context, pkg *relay.Package) error {
 
 var _ relay.ContextSender = (*Service)(nil)
 
+// Send transfers package ownership only on successful queue admission, matching
+// SendContext and the relay.Receiver ownership contract. On error the caller
+// retains ownership and releases pkg once; releasing here before SendToNode
+// would double-release pkg back into the relay package pool.
 func (s *Service) Send(pkg *relay.Package) error {
+	if pkg == nil {
+		return errors.New("internode: nil package")
+	}
 	data, err := s.codec.Encode(pkg)
+	if err != nil {
+		return NewEncodePackageError(pkg.Target.Node, err)
+	}
 	targetNode := pkg.Target
 	var topic string
-	if len(pkg.Messages) > 0 {
+	if len(pkg.Messages) > 0 && pkg.Messages[0] != nil {
 		topic = pkg.Messages[0].Topic
-	}
-	relay.ReleasePackage(pkg)
-	if err != nil {
-		return NewEncodePackageError(targetNode.Node, err)
 	}
 
 	// Ensure the target node is managed before sending. This covers the race
@@ -252,7 +258,11 @@ func (s *Service) Send(pkg *relay.Package) error {
 	// to call AddManagedNode + EnsureConnection.
 	s.ensureNodeManaged(targetNode.Node)
 
-	return s.connMan.SendToNode(targetNode.Node, data, ClassForTopic(topic))
+	if err := s.connMan.SendToNode(targetNode.Node, data, ClassForTopic(topic)); err != nil {
+		return err
+	}
+	relay.ReleasePackage(pkg)
+	return nil
 }
 
 // ensureNodeManaged verifies that the target node is registered as a managed

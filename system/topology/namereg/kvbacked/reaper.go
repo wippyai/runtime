@@ -61,9 +61,12 @@ func (s *Service) monitor(p pid.PID) {
 
 // Send implements relay.Receiver: a registered process's exit removes its names.
 func (s *Service) Send(pkg *relay.Package) error {
+	if pkg == nil {
+		return nil
+	}
 	defer relay.ReleasePackage(pkg)
 	for _, msg := range pkg.Messages {
-		if msg.Topic != topology.TopicEvents {
+		if msg == nil || msg.Topic != topology.TopicEvents {
 			continue
 		}
 		for _, p := range msg.Payloads {
