@@ -66,7 +66,7 @@ func (p *ExprPolicy) Evaluate(actor security.Actor, action, resource string, met
 
 	// Build environment for expression evaluation
 	env := map[string]any{
-		"actor":    actor,
+		"actor":    policyActor(actor),
 		"action":   action,
 		"resource": resource,
 		"meta":     meta,
