@@ -103,6 +103,8 @@ type (
 		compiler                *Compiler
 		typeChecker             *TypeChecker
 		txAffected              map[registry.ID]registry.Kind
+		builtinManifestHashes   map[*io.Manifest]string
+		provenFingerprints      sync.Map
 		typeCfgHash             string
 		builtinHash             string
 		toolchainIdentity       string
@@ -485,6 +487,51 @@ func (cm *Manager) Compile(
 	return cm.compiler.Compile(cm.memGraph.snapshotReachable(entrypoint, preloads), entrypoint, options)
 }
 
+// CompiledBefore reports whether a compile of the entrypoint with the options
+// cannot fail: the options accept every node that it reaches, and the cache
+// holds a compile artifact for each code node. Type checking reports at
+// compile time, so with type checking on it reports false.
+func (cm *Manager) CompiledBefore(entrypoint registry.ID, options *BuildOptions) bool {
+	if cm.typeChecker.IsEnabled() || cm.cacheStore == nil ||
+		!cm.cacheConfig().CompileEnabled || !cm.cacheAllowsRead() {
+		return false
+	}
+	if options == nil {
+		options = NewBuildOptions()
+	}
+	cm.mutMu.RLock()
+	defer cm.mutMu.RUnlock()
+	rt, err := cm.memGraph.Build(entrypoint)
+	if err != nil {
+		return false
+	}
+	nodes := make(map[registry.ID]*Node, len(rt.Dependencies)+1)
+	for _, dep := range rt.Dependencies {
+		nodes[dep.Node.ID] = dep.Node
+	}
+	nodes[rt.Main.ID] = rt.Main
+	if options.Validate(nodes) != nil {
+		return false
+	}
+	for _, pre := range options.Preloaded {
+		if _, err := cm.memGraph.GetNode(pre.ModuleID); err != nil {
+			return false
+		}
+	}
+	memo := make(map[registry.ID]string, len(nodes))
+	meta := make(map[registry.ID][]cache.DepMeta, len(nodes))
+	for id, node := range nodes {
+		if node.Kind == api.ModuleKind {
+			continue
+		}
+		fingerprint, err := cm.compileFingerprintMemo(cm.memGraph, id, memo, meta)
+		if err != nil || !cm.compiledBefore(id, fingerprint) {
+			return false
+		}
+	}
+	return true
+}
+
 // AddNode adds a new node with dependencies to the graph
 func (cm *Manager) AddNode(_ context.Context, node Node, deps []Import) error {
 	// Spawn pointer from value
@@ -500,7 +547,7 @@ func (cm *Manager) AddNode(_ context.Context, node Node, deps []Import) error {
 
 	// Eager compilation check: validate source code before adding to graph
 	// This catches parse errors and type errors at registration time
-	if node.Source != "" && node.Kind != api.ModuleKind {
+	if node.Source != "" && node.Kind != api.ModuleKind && !cm.sourceCompiledBefore(nodePtr, deps) {
 		_, err := parse.Parse(strings.NewReader(node.Source), node.ID.String())
 		if err != nil {
 			return NewParseError(err, node.Source)
@@ -614,6 +661,7 @@ func (cm *Manager) DeleteNode(_ context.Context, id registry.ID) error {
 	if err := cm.memGraph.RemoveNode(id); err != nil {
 		return NewRemoveNodeError(err)
 	}
+	cm.provenFingerprints.Delete(id)
 
 	if depErr != nil {
 		cm.log.Warn("failed to get dependents for transaction invalidation",

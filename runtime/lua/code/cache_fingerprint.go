@@ -70,11 +70,19 @@ func ManifestHash(m *io.Manifest) string {
 
 // BuiltinManifestHash hashes a set of builtin manifests.
 func BuiltinManifestHash(manifests map[string]*io.Manifest) string {
-	if len(manifests) == 0 {
+	hashes := make(map[string]string, len(manifests))
+	for name, manifest := range manifests {
+		hashes[name] = ManifestHash(manifest)
+	}
+	return builtinHashOf(hashes)
+}
+
+func builtinHashOf(manifestHashes map[string]string) string {
+	if len(manifestHashes) == 0 {
 		return ""
 	}
-	keys := make([]string, 0, len(manifests))
-	for k := range manifests {
+	keys := make([]string, 0, len(manifestHashes))
+	for k := range manifestHashes {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
@@ -83,8 +91,7 @@ func BuiltinManifestHash(manifests map[string]*io.Manifest) string {
 	for _, k := range keys {
 		_, _ = h.Write([]byte(k))
 		_, _ = h.Write([]byte{0})
-		mh := ManifestHash(manifests[k])
-		_, _ = h.Write([]byte(mh))
+		_, _ = h.Write([]byte(manifestHashes[k]))
 		_, _ = h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))

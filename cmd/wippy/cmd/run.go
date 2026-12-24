@@ -25,6 +25,7 @@ import (
 	"github.com/wippyai/runtime/api/relay"
 	secapi "github.com/wippyai/runtime/api/security"
 	embedapi "github.com/wippyai/runtime/api/service/fs/embed"
+	hostapi "github.com/wippyai/runtime/api/service/host"
 	terminalapi "github.com/wippyai/runtime/api/service/terminal"
 	supervisorapi "github.com/wippyai/runtime/api/supervisor"
 	bootpkg "github.com/wippyai/runtime/boot"
@@ -36,6 +37,7 @@ import (
 	"github.com/wippyai/runtime/cmd/internal/style"
 	embedpkg "github.com/wippyai/runtime/service/fs/embed"
 	terminalservice "github.com/wippyai/runtime/service/terminal"
+	entryutil "github.com/wippyai/runtime/system/entry"
 	securitysys "github.com/wippyai/runtime/system/security"
 	supervisorpkg "github.com/wippyai/runtime/system/supervisor"
 	"go.uber.org/zap"
@@ -275,6 +277,7 @@ func runWithUseCase(cmd *cobra.Command, args []string, useCase string) (result e
 
 	logger = logapi.GetLogger(ctx).Named("run")
 	logger.Info("infrastructure initialized")
+	ctx = entries.WithSourceScan(ctx)
 	if err := prepareRunDependencies(ctx, cfg, registryURL, logger.Named("dependencies")); err != nil {
 		logger.Error("dependency preparation failed", zap.Error(err))
 		return err
@@ -1017,6 +1020,9 @@ func launchExecProcess(ctx context.Context, logger *zap.Logger, execSpec, hostID
 	if err := waitForHostRunning(ctx, hostID); err != nil {
 		return err
 	}
+	if err := waitForAutoStartHosts(ctx); err != nil {
+		return err
+	}
 
 	var input payload.Payloads
 	for _, arg := range args {
@@ -1197,6 +1203,33 @@ func waitForHostRunning(ctx context.Context, hostID string) error {
 		case <-time.After(pollInterval):
 		}
 	}
+}
+
+// waitForAutoStartHosts waits until each process host that starts with the
+// runtime is running. The supervisor starts these hosts at the same time as
+// the command host, and the command can spawn processes on them at once.
+func waitForAutoStartHosts(ctx context.Context) error {
+	reg := registry.GetRegistry(ctx)
+	if reg == nil {
+		return ErrRegistryNotFound
+	}
+	all, err := reg.GetAllEntries()
+	if err != nil {
+		return fmt.Errorf("list auto_start hosts: %w", err)
+	}
+	for _, entry := range all {
+		if entry.Kind != hostapi.Host {
+			continue
+		}
+		cfg, err := entryutil.DecodeEntryConfigFromContext[hostapi.EntryConfig](ctx, entry)
+		if err != nil || !cfg.Lifecycle.AutoStart {
+			continue
+		}
+		if err := waitForHostRunning(ctx, entry.ID.String()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setupShutdownSources wires OS termination signals and the supervisor's

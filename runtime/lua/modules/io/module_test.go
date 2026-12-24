@@ -5,6 +5,8 @@ package io
 import (
 	"bytes"
 	"errors"
+	"io"
+	"os"
 	"testing"
 
 	lua "github.com/wippyai/go-lua"
@@ -231,6 +233,58 @@ func TestFlush_WithTerminalContext(t *testing.T) {
 	`)
 	if err != nil {
 		t.Errorf("test failed: %v", err)
+	}
+}
+
+func runFlush(t *testing.T, stdout io.Writer) {
+	t.Helper()
+	l := lua.NewState()
+	defer l.Close()
+	bindIO(l)
+	tc := terminal.NewTerminalContext(nil, stdout, nil)
+	ctx := ctxapi.NewRootContext()
+	ctx, _ = ctxapi.OpenFrameContext(ctx)
+	_ = terminal.WithTerminalContext(ctx, tc)
+	l.SetContext(ctx)
+	if err := l.DoString(`
+		local ok, err = io.flush()
+		if not ok then error("flush failed: " .. tostring(err)) end
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFlush_ProcessStdoutPipe(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	runFlush(t, writer)
+}
+
+type bufferedSyncWriter struct {
+	bytes.Buffer
+	flushes int
+	syncs   int
+}
+
+func (w *bufferedSyncWriter) Flush() error {
+	w.flushes++
+	return nil
+}
+
+func (w *bufferedSyncWriter) Sync() error {
+	w.syncs++
+	return nil
+}
+
+func TestFlush_FlushesBufferWithoutDiskSync(t *testing.T) {
+	stdout := &bufferedSyncWriter{}
+	runFlush(t, stdout)
+	if stdout.flushes != 1 || stdout.syncs != 0 {
+		t.Errorf("expected 1 flush and no sync, got %d flushes and %d syncs", stdout.flushes, stdout.syncs)
 	}
 }
 

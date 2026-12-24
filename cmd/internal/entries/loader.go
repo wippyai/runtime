@@ -547,6 +547,7 @@ func loadEntriesFromModulePaths(ctx context.Context, modulePaths []lock.ModuleLo
 }
 
 func readEntriesFromModulePaths(ctx context.Context, modulePaths []lock.ModuleLoadPath, logger *zap.Logger) ([]regapi.Entry, error) {
+	defer forgetSourceScan(ctx)
 	dtt := payload.GetTranscoder(ctx)
 	if dtt == nil {
 		return nil, ErrTranscoderNotFound
@@ -726,6 +727,11 @@ func loadEntriesFromModulePath(ctx context.Context, mp lock.ModuleLoadPath, ldr 
 				configDir = path
 			}
 			moduleConfig, _ = depconfig.Load(configDir)
+		}
+		if moduleConfig == nil || len(moduleConfig.SourceExcludes()) == 0 {
+			if scanned, ok := takeSourceScan(ctx, path); ok {
+				return scanned, nil
+			}
 		}
 		dirFS := depconfig.NewSourceFS(os.DirFS(path), moduleConfig, configDir, path)
 		loaded, err := ldr.LoadFS(ctx, dirFS)

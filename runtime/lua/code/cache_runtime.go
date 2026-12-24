@@ -176,6 +176,22 @@ func (cm *Manager) loadCompileCache(id registry.ID, fingerprint string) (*glua.F
 	return proto, true
 }
 
+// compiledBefore reports whether the cache holds a compile artifact for the
+// fingerprint. The cache keeps an artifact only after a successful compile,
+// so a fingerprint stays proven after the store drops the artifact. The
+// manager keeps the last proven fingerprint of each node.
+func (cm *Manager) compiledBefore(id registry.ID, fingerprint string) bool {
+	if proven, ok := cm.provenFingerprints.Load(id); ok && proven == fingerprint {
+		return true
+	}
+	_, inMemory := cm.compileBytes.get(compileBytesKey{id: id, fingerprint: fingerprint})
+	if !inMemory && !cache.Has(cm.cacheStore, cm.compileCacheKey(fingerprint)) {
+		return false
+	}
+	cm.provenFingerprints.Store(id, fingerprint)
+	return true
+}
+
 func (cm *Manager) saveCompileCache(node *Node, fingerprint string, deps []cache.DepMeta, proto *glua.FunctionProto) {
 	cfg := cm.cacheConfig()
 	if !cfg.CompileEnabled || !cm.cacheAllowsWrite() || node == nil || proto == nil {
@@ -253,11 +269,41 @@ func (cm *Manager) compileFingerprintMemo(memGraph *MemoryGraph, id registry.ID,
 			CompileFingerprint: fp,
 		})
 	}
-	fp := CompileFingerprintForConfig(cm.toolchainIdentity, node.ID.String(), node.Kind, nodeContentHash(node), node.Method, cm.typeCfgHash, cm.builtinHash, depFPs)
+	fp := cm.nodeCompileFingerprint(node, depFPs)
 	shared.put(compileStage, node, context, fp, depMeta)
 	memo[id] = fp
 	meta[id] = depMeta
 	return fp, nil
+}
+
+func (cm *Manager) nodeCompileFingerprint(node *Node, deps []cache.DepFingerprint) string {
+	return CompileFingerprintForConfig(cm.toolchainIdentity, node.ID.String(), node.Kind, nodeContentHash(node), node.Method, cm.typeCfgHash, cm.builtinHash, deps)
+}
+
+// sourceCompiledBefore reports whether the cache holds a compile artifact of
+// a node that is not in the graph yet, with these dependencies. The source of
+// such a node parsed before with the same parser.
+func (cm *Manager) sourceCompiledBefore(node *Node, deps []Import) bool {
+	if cm.cacheStore == nil || !cm.cacheConfig().CompileEnabled || !cm.cacheAllowsRead() {
+		return false
+	}
+	cm.mutMu.RLock()
+	defer cm.mutMu.RUnlock()
+	memo := make(map[registry.ID]string)
+	meta := make(map[registry.ID][]cache.DepMeta)
+	depFPs := make([]cache.DepFingerprint, 0, len(deps))
+	for _, dep := range deps {
+		fingerprint, err := cm.compileFingerprintMemo(cm.memGraph, dep.ID, memo, meta)
+		if err != nil {
+			return false
+		}
+		alias := dep.Alias
+		if alias == "" {
+			alias = dep.ID.Name
+		}
+		depFPs = append(depFPs, cache.DepFingerprint{Alias: alias, ID: dep.ID.String(), Fingerprint: fingerprint})
+	}
+	return cm.compiledBefore(node.ID, cm.nodeCompileFingerprint(node, depFPs))
 }
 
 func (cm *Manager) typecheckFingerprint(id registry.ID) (string, []cache.DepMeta, error) {
@@ -316,17 +362,27 @@ func (cm *Manager) typecheckFingerprintMemo(memGraph *MemoryGraph, id registry.I
 	return fp, nil
 }
 
+// refreshBuiltinHash encodes only the manifests that the last refresh did not
+// hash. The type checker marks a module manifest declared before its first
+// hash, and the manifest does not change after that.
 func (cm *Manager) refreshBuiltinHash() {
-	manifests := make(map[string]*io.Manifest)
+	hashes := make(map[string]string)
+	known := make(map[*io.Manifest]string)
 	cm.memGraph.mu.RLock()
 	defer cm.memGraph.mu.RUnlock()
 	for _, node := range cm.memGraph.nodes {
 		if node.Module == nil || node.Manifest == nil {
 			continue
 		}
-		manifests[node.ID.Name] = node.Manifest
+		hash, ok := cm.builtinManifestHashes[node.Manifest]
+		if !ok {
+			hash = ManifestHash(node.Manifest)
+		}
+		known[node.Manifest] = hash
+		hashes[node.ID.Name] = hash
 	}
-	cm.builtinHash = BuiltinManifestHash(manifests)
+	cm.builtinManifestHashes = known
+	cm.builtinHash = builtinHashOf(hashes)
 }
 
 // CacheStore exposes the cache store (nil if disabled).

@@ -31,6 +31,16 @@ func (s *LayeredStore) Get(key string) (*Entry, bool, error) {
 	return s.writable.Get(key)
 }
 
+func (s *LayeredStore) Has(key string) bool {
+	s.mu.RLock()
+	rejected := s.rejected[key]
+	s.mu.RUnlock()
+	if !rejected && Has(s.embedded, key) {
+		return true
+	}
+	return Has(s.writable, key)
+}
+
 func (s *LayeredStore) Put(key string, entry *Entry) error {
 	if err := s.writable.Put(key, entry); err != nil {
 		return err

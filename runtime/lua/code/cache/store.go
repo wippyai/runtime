@@ -35,6 +35,21 @@ type Deleter interface {
 	Delete(key string) error
 }
 
+// Prober optionally reports whether an entry exists without reading it.
+type Prober interface {
+	Has(key string) bool
+}
+
+// Has reports whether the reader holds an entry for the key. It reads the
+// entry only when the reader cannot probe.
+func Has(r Reader, key string) bool {
+	if prober, ok := r.(Prober); ok {
+		return prober.Has(key)
+	}
+	_, ok, err := r.Get(key)
+	return err == nil && ok
+}
+
 // Pruner bounds retained cache generations according to the store policy.
 type Pruner interface {
 	Prune() error

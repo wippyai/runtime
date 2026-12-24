@@ -299,10 +299,16 @@ func (m *MemoryGraph) invalidateCacheLocked() {
 	}
 }
 
-// hasCycle performs DFS-based cycle detection without cloning the graph
+// hasCycle performs DFS-based cycle detection without cloning the graph.
+// Each edge goes to a higher level, so a node at the level of 'from' or
+// higher cannot reach 'from'.
 func (m *MemoryGraph) hasCycle(from, to registry.ID) bool {
 	if from == to {
 		return true
+	}
+	fromLevel := m.nodeLevels[from]
+	if m.nodeLevels[to] >= fromLevel {
+		return false
 	}
 
 	visited := make(map[registry.ID]bool)
@@ -313,8 +319,8 @@ func (m *MemoryGraph) hasCycle(from, to registry.ID) bool {
 		if inStack[current] {
 			return true // Found cycle
 		}
-		if visited[current] {
-			return false // Already explored this path
+		if visited[current] || m.nodeLevels[current] >= fromLevel {
+			return false // Already explored this path, or cannot reach 'from'
 		}
 
 		visited[current] = true

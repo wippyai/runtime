@@ -122,7 +122,17 @@ func (f *ProcessFactory) CreateFactory(id registry.ID, opts ...FactoryOption) (p
 		opt(cfg)
 	}
 
-	// Build compile-time options
+	buildOpts := cfg.buildOptions()
+	if f.code.CompiledBefore(id, buildOpts) {
+		deferred := &deferredFactory{build: func() (process.FactoryFunc, error) {
+			return f.build(id, cfg, buildOpts)
+		}}
+		return deferred.create, nil
+	}
+	return f.build(id, cfg, buildOpts)
+}
+
+func (cfg *processConfig) buildOptions() *code.BuildOptions {
 	buildOpts := code.NewBuildOptions().WithMode(cfg.buildMode)
 	if len(cfg.allowedIDs) > 0 {
 		buildOpts.WithAllowed(cfg.allowedIDs...)
@@ -136,8 +146,10 @@ func (f *ProcessFactory) CreateFactory(id registry.ID, opts ...FactoryOption) (p
 	if len(cfg.allowedClasses) > 0 {
 		buildOpts.WithAllowedClasses(cfg.allowedClasses...)
 	}
+	return buildOpts
+}
 
-	// Compile
+func (f *ProcessFactory) build(id registry.ID, cfg *processConfig, buildOpts *code.BuildOptions) (process.FactoryFunc, error) {
 	compiled, err := f.code.Compile(id, buildOpts)
 	if err != nil {
 		return nil, err
