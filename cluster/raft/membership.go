@@ -54,6 +54,7 @@ const (
 	defaultMaxStandbys       = 4
 	defaultReconcileDebounce = 2 * time.Second
 	defaultReconcileTimeout  = 2 * time.Second
+	maxReconcileRetryDelay   = 15 * time.Second
 
 	// busBuffer is the subscriber channel size. Sized generously so a
 	// momentarily-busy reconcile loop does not back-pressure the global
@@ -264,8 +265,21 @@ func (h *MembershipHandler) scheduleReconcile() {
 }
 
 // reconcileLoop debounces signals and runs reconcile passes one at a time.
+// When a pass fails transiently (e.g. AddVoter racing a rejoining peer's Raft
+// transport startup or RemoveServer hitting a brief election), the loop retries
+// with bounded exponential backoff so membership still converges even if no
+// further gossip events arrive.
 func (h *MembershipHandler) reconcileLoop(ctx context.Context) {
 	defer h.wg.Done()
+
+	maxRetry := h.cfg.ReconcileDebounce * 8
+	if maxRetry > maxReconcileRetryDelay {
+		maxRetry = maxReconcileRetryDelay
+	}
+	if maxRetry < h.cfg.ReconcileDebounce {
+		maxRetry = h.cfg.ReconcileDebounce
+	}
+	retryDelay := h.cfg.ReconcileDebounce
 
 	var debounceTimer *time.Timer
 	for {
@@ -281,7 +295,8 @@ func (h *MembershipHandler) reconcileLoop(ctx context.Context) {
 			}
 			return
 		case <-h.reconcileCh:
-			// Reset/start debounce window.
+			// Reset/start debounce window and clear backoff on fresh cluster signal.
+			retryDelay = h.cfg.ReconcileDebounce
 			if debounceTimer == nil {
 				debounceTimer = time.NewTimer(h.cfg.ReconcileDebounce)
 			} else {
@@ -297,7 +312,15 @@ func (h *MembershipHandler) reconcileLoop(ctx context.Context) {
 
 		case <-timerC(debounceTimer):
 			debounceTimer = nil
-			h.runReconcileOnce(ctx)
+			if h.runReconcileOnce(ctx) && ctx.Err() == nil && h.svc.IsLeader() {
+				debounceTimer = time.NewTimer(retryDelay)
+				retryDelay *= 2
+				if retryDelay > maxRetry {
+					retryDelay = maxRetry
+				}
+			} else {
+				retryDelay = h.cfg.ReconcileDebounce
+			}
 		}
 	}
 }
@@ -311,11 +334,11 @@ func timerC(t *time.Timer) <-chan time.Time {
 }
 
 // runReconcileOnce computes the diff and applies ops. Bounded by
-// ReconcileTimeout. Soft errors (ErrNotLeader, ErrLeadershipLost) abort
-// the pass without escalating.
-func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
+// ReconcileTimeout. Returns true when a retry pass should be scheduled because
+// membership did not finish converging while this node remains leader.
+func (h *MembershipHandler) runReconcileOnce(ctx context.Context) bool {
 	if !h.svc.IsLeader() {
-		return
+		return false
 	}
 
 	passCtx, cancel := context.WithTimeout(ctx, h.cfg.ReconcileTimeout)
@@ -340,7 +363,7 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 	current, err := h.svc.GetConfiguration()
 	if err != nil {
 		h.logger.Warn("reconcile: GetConfiguration failed", zap.Error(err))
-		return
+		return true
 	}
 
 	currentVoters := make(map[cluster.NodeID]struct{}, len(current))
@@ -413,7 +436,7 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 	}
 
 	if len(ops) == 0 {
-		return
+		return false
 	}
 
 	h.logger.Info("raft membership reconcile",
@@ -429,11 +452,12 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 		perOp = 250 * time.Millisecond
 	}
 
+	retryNeeded := false
 	for _, op := range ops {
 		if passCtx.Err() != nil {
 			h.logger.Warn("reconcile: pass context expired before completion",
 				zap.Int("remaining_ops", len(ops)))
-			return
+			return true
 		}
 		if err := h.applyOp(op, perOp); err != nil {
 			if isSoftRaftError(err) {
@@ -441,12 +465,13 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 					zap.String("op", opName(op.Kind)),
 					zap.String("node", op.ID),
 					zap.Error(err))
-				return
+				return h.svc.IsLeader()
 			}
 			h.logger.Error("reconcile: op failed",
 				zap.String("op", opName(op.Kind)),
 				zap.String("node", op.ID),
 				zap.Error(err))
+			retryNeeded = true
 			// Continue: independent ops should not block each other.
 			continue
 		}
@@ -458,6 +483,7 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 			}
 		}
 	}
+	return retryNeeded
 }
 
 // applyOp dispatches a single membership change. Self-removal of the local
