@@ -25,7 +25,7 @@ import (
 func TestServiceSendOwnershipMatchesTransactionalContract(t *testing.T) {
 	t.Run("send_error_preserves_caller_ownership", func(t *testing.T) {
 		connMan := newMockConnectionManager()
-		connMan.sendError = NewNodeUnavailableError("node-1", ErrNodeNotManaged)
+		connMan.sendError = newNodeAdmissionError("node-1", ErrNodeNotManaged)
 		codec := &mockCodec{encoded: []byte("wire")}
 		svc := NewService(zap.NewNop(), connMan, codec, nil, ignoreSessionEnd, eventbus.NewBus(), &mockMembership{
 			localNode: cluster.NodeInfo{ID: "node-3"},
@@ -89,7 +89,7 @@ func TestServiceSendOwnershipMatchesTransactionalContract(t *testing.T) {
 // relay.packagePool raced with consumers reading pkg.Messages[0].Topic.
 func TestServiceSendFailureConcurrentWithPoolUsersRaceClean(t *testing.T) {
 	connMan := newMockConnectionManager()
-	connMan.sendErr = NewNodeUnavailableError("node-1", ErrNodeNotManaged)
+	connMan.sendError = newNodeAdmissionError("node-1", ErrNodeNotManaged)
 	codec := &mockCodec{encoded: []byte("wire")}
 	svc := NewService(zap.NewNop(), connMan, codec, nil, ignoreSessionEnd, eventbus.NewBus(), &mockMembership{
 		localNode: cluster.NodeInfo{ID: "node-3"},
