@@ -16,9 +16,11 @@ import (
 // ReportRetry returns a hub.Options.OnRetry callback that writes one line to w
 // for each retry, so a slow or absent network does not look like a hang.
 func ReportRetry(w io.Writer) func(attempt, maxAttempts int, wait time.Duration, err error) {
-	return func(attempt, maxAttempts int, wait time.Duration, err error) {
-		_, _ = fmt.Fprintf(w, "Hub request failed (attempt %d of %d): %v. Retrying in %s...\n",
-			attempt, maxAttempts, err, wait.Round(100*time.Millisecond))
+	// The error may contain a full HTTP response body. Leave the details
+	// to the final error if the request exhausts its retries.
+	return func(attempt, maxAttempts int, wait time.Duration, _ error) {
+		_, _ = fmt.Fprintf(w, "Hub request failed (attempt %d of %d). Retrying in %s...\n",
+			attempt, maxAttempts, wait.Round(100*time.Millisecond))
 	}
 }
 
