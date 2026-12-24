@@ -22,7 +22,7 @@ import (
 )
 
 type uncertainKVEngine struct {
-	leaderReadErr  error
+	leaderReadErr error
 	*systemkv.Service
 	failNextTxn    func(ops []kvapi.TxnOp) (commitFirst bool, err error)
 	failDeleteLeft int
