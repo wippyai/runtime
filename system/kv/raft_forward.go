@@ -105,7 +105,7 @@ func errToKind(err error) (byte, string) {
 		return errLeaseNotFound, ""
 	case errors.Is(err, kvapi.ErrVersionMismatch):
 		return errVersionMismatch, ""
-	case errors.Is(err, raftapi.ErrNotLeader):
+	case errors.Is(err, raftapi.ErrNotLeader), errors.Is(err, raftapi.ErrNoLeader), errors.Is(err, errNoForwardLeader):
 		return errNotLeaderCode, ""
 	default:
 		return errOther, err.Error()
@@ -260,8 +260,25 @@ func (e *RaftEngine) forwardToLeader(data []byte) (applyResult, error) {
 	return e.forwardToLeaderHop(data, 0)
 }
 
+func (e *RaftEngine) hopResolveDeadline(hop byte) time.Time {
+	wait := e.forwardWait
+	if hop > 0 {
+		// Bound leader resolution on a re-forwarding hop strictly below the
+		// origin's forwardWait so a peer that cannot resolve a leader replies
+		// with retryable errNotLeaderCode before the origin times out with an
+		// ambiguous errForwardTimeout, letting fallbackPeers try the next peer.
+		if half := e.forwardWait / 2; half < wait {
+			wait = half
+		}
+		if wait > time.Second {
+			wait = time.Second
+		}
+	}
+	return time.Now().Add(wait)
+}
+
 func (e *RaftEngine) forwardToLeaderHop(data []byte, hop byte) (applyResult, error) {
-	deadline := time.Now().Add(e.forwardWait)
+	deadline := e.hopResolveDeadline(hop)
 	for {
 		leaderID, err := e.resolveForwardLeader(deadline, hop)
 		if err != nil {
@@ -431,7 +448,7 @@ func (e *RaftEngine) forwardRead(key string) (kvapi.Entry, error) {
 }
 
 func (e *RaftEngine) forwardReadHop(key string, hop byte) (readResult, error) {
-	deadline := time.Now().Add(e.forwardWait)
+	deadline := e.hopResolveDeadline(hop)
 	transportAttempts := 0
 	for {
 		leaderID, err := e.resolveForwardLeader(deadline, hop)
