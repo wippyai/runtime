@@ -89,7 +89,7 @@ func TestRaftEngine_ForwardWriteAbortsPromptlyWhenLeadershipChanges(t *testing.T
 	node := relay.NewNode("node-2")
 	router := relay.NewRouter(node, noopReceiver{})
 
-	eng := NewRaftEngine(fsm, r, router, "node-2", zap.NewNop())
+	eng := NewRaftEngine(r, fsm, "node-2", router, zap.NewNop())
 	eng.forwardWait = 7 * time.Second
 	require.NoError(t, eng.Start(context.Background()))
 	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
