@@ -21,8 +21,8 @@ import (
 )
 
 type observableFakeRaft struct {
-	leaderID raftapi.ServerID
 	changed  chan struct{}
+	leaderID raftapi.ServerID
 	mu       sync.Mutex
 	isLeader bool
 }
@@ -57,7 +57,7 @@ func (f *observableFakeRaft) IsLeader() bool {
 func (f *observableFakeRaft) Leader() (raftapi.ServerID, raftapi.ServerAddress, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.leaderID, raftapi.ServerAddress(f.leaderID), nil
+	return f.leaderID, f.leaderID, nil
 }
 
 func (f *observableFakeRaft) Barrier(_ time.Duration) error { return nil }
@@ -118,7 +118,7 @@ type uncertainLockEngine struct {
 }
 
 func (u *uncertainLockEngine) GetViaLeader(key string) (kvapi.Entry, error) {
-	return u.Service.Get(key)
+	return u.Get(key)
 }
 
 func (u *uncertainLockEngine) SetIfAbsent(key string, value []byte) (kvapi.Version, bool, error) {

@@ -37,7 +37,7 @@ func (u *uncertainKVEngine) GetViaLeader(key string) (kvapi.Entry, error) {
 	if err != nil {
 		return kvapi.Entry{}, err
 	}
-	return u.Service.Get(key)
+	return u.Get(key)
 }
 
 func (u *uncertainKVEngine) Txn(ops []kvapi.TxnOp) (bool, error) {
