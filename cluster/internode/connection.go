@@ -204,6 +204,19 @@ func (c *NodeConnection) bindSession(nsm *NodeStateManager, nodeID cluster.NodeI
 	}
 }
 
+// wasResumed reports whether the peer completed session RESUME on this socket.
+func (c *NodeConnection) wasResumed() bool {
+	if c == nil || c.link == nil {
+		return false
+	}
+	select {
+	case <-c.link.resumed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Run starts the connection's read/write loops and blocks until termination.
 // It returns a ConnectionError indicating the reason for termination. The
 // handler receives every delivered inbound frame tagged with its sub-protocol

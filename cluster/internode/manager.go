@@ -888,7 +888,6 @@ func (loop *nodeControlLoop) preferred(conn *NodeConnection) bool {
 func (loop *nodeControlLoop) adopt(conn *NodeConnection) {
 	loop.connection = conn
 	loop.state = StateConnected
-	loop.retryDelay = loop.manager.config.InitialRetryDelay
 	if !loop.manager.nodeStates.setNodeConnectionForState(loop.nodeID, loop.nodeState, conn, loop.state) {
 		conn.Close()
 		loop.connection = nil
@@ -923,10 +922,17 @@ func (loop *nodeControlLoop) handleDisconnected(data disconnectedData) {
 		return
 	}
 	// Queued and unacknowledged frames stay with the session; the next
-	// connection resumes it.
+	// connection resumes it. Reset retry backoff only when the dropped
+	// connection had actually completed session RESUME so an immediate peer
+	// close after handshake (e.g. client auth race) still backs off cleanly.
+	wasResumed := false
 	if loop.connection != nil {
+		wasResumed = loop.connection.wasResumed()
 		loop.connection.Close()
 		loop.connection = nil
+	}
+	if wasResumed {
+		loop.retryDelay = loop.manager.config.InitialRetryDelay
 	}
 	if loop.successor != nil {
 		next := loop.successor
