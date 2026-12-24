@@ -94,7 +94,7 @@ func TestRaftEngine_ForwardWriteAbortsPromptlyWhenLeadershipChanges(t *testing.T
 	eng := NewRaftEngine(r, fsm, "node-2", router, zap.NewNop())
 	eng.forwardWait = 7 * time.Second
 	require.NoError(t, eng.Start(context.Background()))
-	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
+	t.Cleanup(func() { _ = eng.Stop() })
 
 	// Shift leadership away from node-1 shortly after forwarding begins.
 	go func() {
