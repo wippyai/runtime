@@ -11,13 +11,48 @@ import (
 // collectReads walks the AST and returns the set of symbol IDs that appear in read position.
 func collectReads(stmts []ast.Stmt, bindings *bind.BindingTable) map[cfg.SymbolID]bool {
 	reads := make(map[cfg.SymbolID]bool)
-	for _, stmt := range stmts {
-		collectReadsStmt(stmt, bindings, reads)
-	}
+	walkIdents(stmts, identVisitor{read: func(ident *ast.IdentExpr) {
+		if sym, ok := bindings.SymbolOf(ident); ok {
+			reads[sym] = true
+		}
+	}})
 	return reads
 }
 
-func collectReadsStmt(stmt ast.Stmt, bindings *bind.BindingTable, reads map[cfg.SymbolID]bool) {
+// identVisitor receives the identifiers of a walk by position. A nil callback
+// ignores its position.
+type identVisitor struct {
+	read  func(*ast.IdentExpr) // the value of the name is used
+	write func(*ast.IdentExpr) // an assignment or function definition sets the name
+	typ   func(name string)    // a type or interface definition declares the name
+}
+
+func (v identVisitor) visitRead(ident *ast.IdentExpr) {
+	if v.read != nil {
+		v.read(ident)
+	}
+}
+
+func (v identVisitor) visitWrite(ident *ast.IdentExpr) {
+	if v.write != nil {
+		v.write(ident)
+	}
+}
+
+func (v identVisitor) visitType(name string) {
+	if v.typ != nil {
+		v.typ(name)
+	}
+}
+
+// walkIdents walks the AST and hands every identifier to the visitor.
+func walkIdents(stmts []ast.Stmt, v identVisitor) {
+	for _, stmt := range stmts {
+		walkIdentsStmt(stmt, v)
+	}
+}
+
+func walkIdentsStmt(stmt ast.Stmt, v identVisitor) {
 	if stmt == nil {
 		return
 	}
@@ -26,160 +61,172 @@ func collectReadsStmt(stmt ast.Stmt, bindings *bind.BindingTable, reads map[cfg.
 	case *ast.AssignStmt:
 		// LHS: top-level IdentExpr is a write, but AttrGetExpr.Object is a read
 		for _, lhs := range s.Lhs {
-			collectReadsLHS(lhs, bindings, reads)
+			walkIdentsLHS(lhs, v)
 		}
 		// RHS: all expressions are reads
 		for _, rhs := range s.Rhs {
-			collectReadsExpr(rhs, bindings, reads)
+			walkIdentsExpr(rhs, v)
 		}
 
 	case *ast.LocalAssignStmt:
 		// LHS names are writes (declarations), RHS expressions are reads
 		for _, expr := range s.Exprs {
-			collectReadsExpr(expr, bindings, reads)
+			walkIdentsExpr(expr, v)
 		}
 
 	case *ast.FuncCallStmt:
-		collectReadsExpr(s.Expr, bindings, reads)
+		walkIdentsExpr(s.Expr, v)
 
 	case *ast.DoBlockStmt:
 		for _, child := range s.Stmts {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 
 	case *ast.WhileStmt:
-		collectReadsExpr(s.Condition, bindings, reads)
+		walkIdentsExpr(s.Condition, v)
 		for _, child := range s.Stmts {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 
 	case *ast.RepeatStmt:
 		for _, child := range s.Stmts {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
-		collectReadsExpr(s.Condition, bindings, reads)
+		walkIdentsExpr(s.Condition, v)
 
 	case *ast.IfStmt:
-		collectReadsExpr(s.Condition, bindings, reads)
+		walkIdentsExpr(s.Condition, v)
 		for _, child := range s.Then {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 		for _, child := range s.Else {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 
 	case *ast.NumberForStmt:
-		collectReadsExpr(s.Init, bindings, reads)
-		collectReadsExpr(s.Limit, bindings, reads)
+		walkIdentsExpr(s.Init, v)
+		walkIdentsExpr(s.Limit, v)
 		if s.Step != nil {
-			collectReadsExpr(s.Step, bindings, reads)
+			walkIdentsExpr(s.Step, v)
 		}
 		for _, child := range s.Stmts {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 
 	case *ast.GenericForStmt:
 		for _, expr := range s.Exprs {
-			collectReadsExpr(expr, bindings, reads)
+			walkIdentsExpr(expr, v)
 		}
 		for _, child := range s.Stmts {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 
 	case *ast.FuncDefStmt:
+		if s.Name != nil && s.Name.Receiver == nil {
+			if ident, ok := s.Name.Func.(*ast.IdentExpr); ok {
+				v.visitWrite(ident)
+			}
+		}
 		if s.Func != nil {
 			for _, child := range s.Func.Stmts {
-				collectReadsStmt(child, bindings, reads)
+				walkIdentsStmt(child, v)
 			}
 		}
 
+	case *ast.TypeDefStmt:
+		v.visitType(s.Name)
+
+	case *ast.InterfaceDefStmt:
+		v.visitType(s.Name)
+
 	case *ast.ReturnStmt:
 		for _, expr := range s.Exprs {
-			collectReadsExpr(expr, bindings, reads)
+			walkIdentsExpr(expr, v)
 		}
 	}
 }
 
-// collectReadsLHS handles the left-hand side of an assignment.
+// walkIdentsLHS handles the left-hand side of an assignment.
 // Top-level IdentExpr is a write (skip it), but AttrGetExpr.Object is a read.
-func collectReadsLHS(expr ast.Expr, bindings *bind.BindingTable, reads map[cfg.SymbolID]bool) {
+func walkIdentsLHS(expr ast.Expr, v identVisitor) {
 	if expr == nil {
 		return
 	}
 	switch e := expr.(type) {
 	case *ast.IdentExpr:
-		// top-level ident on LHS is a write, not a read
+		v.visitWrite(e)
 	case *ast.AttrGetExpr:
 		// t.x = val -> t is read; t[k] = val -> both t and k are reads
-		collectReadsExpr(e.Object, bindings, reads)
-		collectReadsExpr(e.Key, bindings, reads)
+		walkIdentsExpr(e.Object, v)
+		walkIdentsExpr(e.Key, v)
 	default:
-		collectReadsExpr(expr, bindings, reads)
+		walkIdentsExpr(expr, v)
 	}
 }
 
-func collectReadsExpr(expr ast.Expr, bindings *bind.BindingTable, reads map[cfg.SymbolID]bool) {
+func walkIdentsExpr(expr ast.Expr, v identVisitor) {
 	if expr == nil {
 		return
 	}
 
 	switch e := expr.(type) {
 	case *ast.IdentExpr:
-		if sym, ok := bindings.SymbolOf(e); ok {
-			reads[sym] = true
-		}
+		v.visitRead(e)
 
 	case *ast.FuncCallExpr:
-		collectReadsExpr(e.Func, bindings, reads)
-		collectReadsExpr(e.Receiver, bindings, reads)
+		walkIdentsExpr(e.Func, v)
+		walkIdentsExpr(e.Receiver, v)
 		for _, arg := range e.Args {
-			collectReadsExpr(arg, bindings, reads)
+			walkIdentsExpr(arg, v)
 		}
 
 	case *ast.AttrGetExpr:
-		collectReadsExpr(e.Object, bindings, reads)
-		collectReadsExpr(e.Key, bindings, reads)
+		walkIdentsExpr(e.Object, v)
+		walkIdentsExpr(e.Key, v)
 
 	case *ast.TableExpr:
 		for _, field := range e.Fields {
-			collectReadsExpr(field.Key, bindings, reads)
-			collectReadsExpr(field.Value, bindings, reads)
+			walkIdentsExpr(field.Key, v)
+			walkIdentsExpr(field.Value, v)
 		}
 
 	case *ast.FunctionExpr:
 		for _, child := range e.Stmts {
-			collectReadsStmt(child, bindings, reads)
+			walkIdentsStmt(child, v)
 		}
 
 	case *ast.LogicalOpExpr:
-		collectReadsExpr(e.Lhs, bindings, reads)
-		collectReadsExpr(e.Rhs, bindings, reads)
+		walkIdentsExpr(e.Lhs, v)
+		walkIdentsExpr(e.Rhs, v)
 
 	case *ast.RelationalOpExpr:
-		collectReadsExpr(e.Lhs, bindings, reads)
-		collectReadsExpr(e.Rhs, bindings, reads)
+		walkIdentsExpr(e.Lhs, v)
+		walkIdentsExpr(e.Rhs, v)
 
 	case *ast.ArithmeticOpExpr:
-		collectReadsExpr(e.Lhs, bindings, reads)
-		collectReadsExpr(e.Rhs, bindings, reads)
+		walkIdentsExpr(e.Lhs, v)
+		walkIdentsExpr(e.Rhs, v)
 
 	case *ast.StringConcatOpExpr:
-		collectReadsExpr(e.Lhs, bindings, reads)
-		collectReadsExpr(e.Rhs, bindings, reads)
+		walkIdentsExpr(e.Lhs, v)
+		walkIdentsExpr(e.Rhs, v)
 
 	case *ast.UnaryMinusOpExpr:
-		collectReadsExpr(e.Expr, bindings, reads)
+		walkIdentsExpr(e.Expr, v)
 
 	case *ast.UnaryNotOpExpr:
-		collectReadsExpr(e.Expr, bindings, reads)
+		walkIdentsExpr(e.Expr, v)
 
 	case *ast.UnaryLenOpExpr:
-		collectReadsExpr(e.Expr, bindings, reads)
+		walkIdentsExpr(e.Expr, v)
+
+	case *ast.UnaryBNotOpExpr:
+		walkIdentsExpr(e.Expr, v)
 
 	case *ast.CastExpr:
-		collectReadsExpr(e.Expr, bindings, reads)
+		walkIdentsExpr(e.Expr, v)
 
 	case *ast.NonNilAssertExpr:
-		collectReadsExpr(e.Expr, bindings, reads)
+		walkIdentsExpr(e.Expr, v)
 	}
 }

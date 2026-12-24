@@ -56,4 +56,5 @@
 //   - no-self-compare   (W0003): self-comparison (always true/false)
 //   - no-unused-vars    (W0004): unused local variables
 //   - no-unused-imports (W0006): unused module imports
+//   - no-undefined-names (W0008): reads of names defined nowhere
 package rules

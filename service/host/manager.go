@@ -180,11 +180,11 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 		return NewUnsupportedEntryKindError(entry.Kind)
 	}
 	m.mutationMu.Lock()
+	defer m.mutationMu.Unlock()
+
 	m.mu.Lock()
-	h, ok := m.hosts[entry.ID]
-	if !ok {
+	if _, ok := m.hosts[entry.ID]; !ok {
 		m.mu.Unlock()
-		m.mutationMu.Unlock()
 		return nil
 	}
 	delete(m.hosts, entry.ID)
@@ -201,14 +201,11 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 		Kind:   relay.HostDelete,
 		Path:   entry.ID.String(),
 	})
-	m.mutationMu.Unlock()
 
-	// The host is no longer discoverable and its unregister events are ordered
-	// before any replacement Add. Draining can now proceed without blocking
-	// unrelated manager mutations for the scheduler shutdown timeout.
-	if err := h.Stop(ctx); err != nil {
-		m.log.Error("failed to stop host", zap.Error(err))
-	}
+	// The supervisor owns the host lifecycle: ServiceRemove above stops it on
+	// commit (after the registry transaction releases its lock and dependent
+	// services stop in reverse dependency order), and an update that
+	// re-registers a replacement in the same transaction retires it there.
 
 	m.log.Info("host deleted", zap.String("id", entry.ID.String()))
 	return nil

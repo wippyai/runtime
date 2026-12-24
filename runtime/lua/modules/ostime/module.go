@@ -66,7 +66,7 @@ func osDifftime(l *lua.LState) int {
 func osTime(l *lua.LState) int {
 	now := getNow(l)
 	if l.GetTop() == 0 {
-		l.Push(lua.LNumber(now.Unix()))
+		l.Push(lua.LInteger(now.Unix()))
 		return 1
 	}
 
@@ -80,7 +80,7 @@ func osTime(l *lua.LState) int {
 	sec := getIntField(tbl, "sec", 0)
 
 	t := time.Date(year, time.Month(month), day, hour, minute, sec, 0, time.Local)
-	l.Push(lua.LNumber(t.Unix()))
+	l.Push(lua.LInteger(t.Unix()))
 	return 1
 }
 
