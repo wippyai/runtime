@@ -158,6 +158,16 @@ func TestRaftEngine_ConcurrentStartStopAndInboundRPCsRaceClean(t *testing.T) {
 	wg.Wait()
 	require.NoError(t, eng.Stop())
 
+	// Drain replies buffered during the concurrent storm before checking post-stop rejection.
+	for {
+		select {
+		case <-capture.readReplies:
+		default:
+			goto drained
+		}
+	}
+drained:
+
 	// Inbound read after Stop must also reply cleanly without spawning work.
 	require.NoError(t, eng.Send(makeReadReqPkg("node-2", "node-1", 777, 0, "k")))
 	deadline := time.After(time.Second)
