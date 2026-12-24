@@ -104,12 +104,12 @@ type (
 		typeChecker             *TypeChecker
 		txAffected              map[registry.ID]registry.Kind
 		builtinManifestHashes   map[*io.Manifest]string
+		provenFingerprints      sync.Map
 		typeCfgHash             string
 		builtinHash             string
 		toolchainIdentity       string
 		cacheCfg                cache.Config
 		cacheWriteWarning       sync.Once
-		provenFingerprints      sync.Map
 		compileCacheHits        atomic.Uint64
 		compileCacheMisses      atomic.Uint64
 		typecheckCacheHits      atomic.Uint64
