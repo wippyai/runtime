@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	contextapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/relay"
@@ -56,7 +57,7 @@ func TestSSERelay_RoutesToRemoteNodeTargetViaRouter(t *testing.T) {
 	remoteSink := &sseRemoteCapture{}
 	router := sysrelay.NewRouter(localNode, remoteSink)
 
-	appCtx := context.Background()
+	appCtx := contextapi.NewRootContext()
 	appCtx = relay.WithNode(appCtx, localNode)
 	appCtx = relay.WithRouter(appCtx, router)
 	appCtx = topology.WithTopology(appCtx, newMockTopology())
@@ -100,7 +101,7 @@ func TestSSERelay_RoutesToRemoteNodeTargetViaRouter(t *testing.T) {
 
 func TestSSERelay_FallsBackToLocalNodeWhenRouterAbsent(t *testing.T) {
 	localNode := sysrelay.NewNode("node-local")
-	appCtx := relay.WithNode(context.Background(), localNode)
+	appCtx := relay.WithNode(contextapi.NewRootContext(), localNode)
 
 	mgr := NewSSERelay(appCtx, zap.NewNop(), &testPIDGen{})
 	require.Equal(t, localNode, mgr.node)

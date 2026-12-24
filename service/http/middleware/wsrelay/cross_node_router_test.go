@@ -3,7 +3,6 @@
 package wsrelay
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -69,7 +68,7 @@ func TestWebSocketRelay_RoutesToRemoteNodeTargetViaRouter(t *testing.T) {
 	remoteSink := &crossNodeCaptureReceiver{}
 	router := sysrelay.NewRouter(localNode, remoteSink)
 
-	appCtx := context.Background()
+	appCtx := contextapi.NewRootContext()
 	appCtx = relay.WithNode(appCtx, localNode)
 	appCtx = relay.WithRouter(appCtx, router)
 	appCtx = topology.WithTopology(appCtx, &wsRecordingTopology{events: &wsEventLog{}})
@@ -121,7 +120,7 @@ func TestWebSocketRelay_RoutesToRemoteNodeTargetViaRouter(t *testing.T) {
 
 func TestWebSocketRelay_FallsBackToLocalNodeWhenRouterAbsent(t *testing.T) {
 	localNode := sysrelay.NewNode("node-local")
-	appCtx := relay.WithNode(context.Background(), localNode)
+	appCtx := relay.WithNode(contextapi.NewRootContext(), localNode)
 
 	manager := NewWebSocketRelay(appCtx, zap.NewNop(), &wsPIDGenerator{})
 	require.Equal(t, localNode, manager.node)
