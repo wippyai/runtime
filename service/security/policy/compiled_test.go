@@ -118,3 +118,41 @@ func TestDetachedConditionCollectionsPreserveCycles(t *testing.T) {
 	require.Equal(t, "changed", copied["value"])
 	require.Equal(t, "original", mapping["value"])
 }
+
+func TestExprPolicyActorFieldNames(t *testing.T) {
+	for _, expression := range []string{
+		`actor.ID == "a" && actor.Meta.role == "editor"`,
+		`actor.id == "a" && actor.meta.role == "editor"`,
+		`actor["ID"] == actor.id && actor.Meta.role == actor.meta.role && actor.id == "a" && actor.meta.role == "editor"`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			p, err := NewExprPolicy(registry.NewID("test", "actor-fields"), &cfg.ExprConfig{Policy: cfg.ExprDefinition{
+				Actions: "*", Resources: "*", Effect: cfg.Deny, Expression: expression,
+			}})
+			require.NoError(t, err)
+			actor := security.Actor{ID: "a", Meta: attrs.Bag{"role": "editor"}}
+			require.Equal(t, security.Deny, p.Evaluate(actor, "write", "entry", nil))
+			actor.ID = "b"
+			require.Equal(t, security.Undefined, p.Evaluate(actor, "write", "entry", nil))
+			actor.ID = "a"
+			actor.Meta["role"] = "reader"
+			require.Equal(t, security.Undefined, p.Evaluate(actor, "write", "entry", nil))
+		})
+	}
+}
+
+func TestExprEvaluatorPreservesActorEnvironment(t *testing.T) {
+	actor := security.Actor{ID: "a"}
+	env := map[string]any{"actor": actor}
+	evaluator, err := NewExprEvaluator(`actor.ID == actor.id && actor.Meta == nil && actor.meta == nil`)
+	require.NoError(t, err)
+	match, err := evaluator.Evaluate(env)
+	require.NoError(t, err)
+	require.True(t, match)
+	require.Equal(t, actor, env["actor"])
+
+	unknown, err := NewExprEvaluator(`actor.missing == nil`)
+	require.NoError(t, err)
+	_, err = unknown.Evaluate(env)
+	require.Error(t, err)
+}
