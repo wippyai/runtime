@@ -226,6 +226,17 @@ func performAuthenticatedServerHandshake(conn net.Conn, config NodeConnectionCon
 	if _, err := io.ReadFull(conn, clientNonce); err != nil {
 		return handshakeEndpoint{}, err
 	}
+	// Verify peer authorization and key availability before sending the server
+	// challenge. Rejecting an unrecognized or departing peer here fails the
+	// client's PerformClientHandshake instead of letting the client adopt the
+	// socket and reset its dial retry backoff on immediate server close.
+	peerKey, ok := config.ResolvePeerKey(remote.id)
+	if !ok || len(peerKey) != ed25519.PublicKeySize {
+		return handshakeEndpoint{}, fmt.Errorf("internode client authentication failed")
+	}
+	if config.AuthorizePeer == nil || !config.AuthorizePeer(remote.id, conn.RemoteAddr()) {
+		return handshakeEndpoint{}, newPeerNotAuthorizedError(remote.id)
+	}
 	serverNonce := make([]byte, handshakeNonceSize)
 	if _, err := rand.Read(serverNonce); err != nil {
 		return handshakeEndpoint{}, err
@@ -260,7 +271,7 @@ func performAuthenticatedServerHandshake(conn net.Conn, config NodeConnectionCon
 	}
 	clientTranscript := handshakeTranscript("client", remote, self, clientNonce, serverNonce)
 	expectedClientTag := handshakeTag(config.AuthenticationKey, clientTranscript)
-	peerKey, ok := config.ResolvePeerKey(remote.id)
+	peerKey, ok = config.ResolvePeerKey(remote.id)
 	if !ok || len(peerKey) != ed25519.PublicKeySize || !hmac.Equal(clientTag, expectedClientTag) ||
 		!ed25519.Verify(peerKey, clientTranscript, clientSignature) {
 		return handshakeEndpoint{}, fmt.Errorf("internode client authentication failed")
