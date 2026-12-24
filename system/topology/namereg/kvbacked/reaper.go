@@ -18,18 +18,25 @@ const RegistryHostID pid.HostID = "sysreg"
 // SetTopology wires the topology used to monitor registered PIDs for exit.
 func (s *Service) SetTopology(topo topology.Topology) { s.topo = topo }
 
-// ReleasePID synchronously releases global names held by a local process p
-// when backed by a local (non-replicated) KV engine. Replicated Raft engines
-// leave exit reaping to the topology watcher path so process completion does
-// not block on consensus.
+// ReleasePID releases global names held by a local process p. When backed by a
+// local (non-replicated) KV engine it runs synchronously. Replicated Raft
+// engines leave monitored processes to the topology exit watcher so completion
+// does not block on consensus, but still asynchronously reap any locally
+// tracked bindings for an unmonitored PID so names are never orphaned.
 func (s *Service) ReleasePID(p pid.PID) {
-	if !s.localOnly() {
-		return
-	}
 	if p.Node != "" && p.Node != s.selfNode {
 		return
 	}
-	s.reap(pidIndexBase(p))
+	if s.localOnly() {
+		_ = s.Remove(context.Background(), p)
+		return
+	}
+	if _, monitored := s.monitored.Load(p.String()); monitored {
+		return
+	}
+	if s.hasOwned(p) {
+		go func() { _ = s.Remove(context.Background(), p) }()
+	}
 }
 
 func (s *Service) localOnly() bool {

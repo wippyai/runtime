@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/wippyai/runtime/api/pid"
+	kvapi "github.com/wippyai/runtime/api/store/kv"
 	"go.uber.org/zap"
 )
 
@@ -87,5 +88,60 @@ func mustAcquire(t *testing.T, s *LockService, name string, holder pid.PID) {
 	t.Helper()
 	if ok, err := s.Acquire(name, holder); err != nil || !ok {
 		t.Fatalf("acquire %s: ok=%v err=%v", name, ok, err)
+	}
+}
+
+type staleFollowerLockKV struct {
+	kvapi.Engine
+	local  kvapi.Engine
+	leader kvapi.Engine
+}
+
+func (e *staleFollowerLockKV) Get(key string) (kvapi.Entry, error) {
+	return e.local.Get(key)
+}
+
+func (e *staleFollowerLockKV) Scan(prefix string, fn func(kvapi.Entry) bool) error {
+	return e.local.Scan(prefix, fn)
+}
+
+func (e *staleFollowerLockKV) GetViaLeader(key string) (kvapi.Entry, error) {
+	return e.leader.Get(key)
+}
+
+func TestLock_FollowerStaleReplica_ReleaseAndReapPID(t *testing.T) {
+	leader := NewService("lock-leader", zap.NewNop())
+	if _, err := leader.Start(context.Background()); err != nil {
+		t.Fatalf("leader start: %v", err)
+	}
+	t.Cleanup(func() { _ = leader.Stop(context.Background()) })
+
+	local := NewService("lock-stale-follower", zap.NewNop())
+	if _, err := local.Start(context.Background()); err != nil {
+		t.Fatalf("local start: %v", err)
+	}
+	t.Cleanup(func() { _ = local.Stop(context.Background()) })
+
+	followerKV := &staleFollowerLockKV{Engine: leader, local: local, leader: leader}
+	followerLock := NewLockService(followerKV, nil, "n1", zap.NewNop())
+	leaderLock := NewLockService(leader, nil, "n2", zap.NewNop())
+
+	a := pid.PID{Node: "n1", Host: "h", UniqID: "a"}
+	b := pid.PID{Node: "n1", Host: "h", UniqID: "b"}
+
+	// Explicit Release on follower with stale local Get.
+	mustAcquire(t, followerLock, "L-release", a)
+	if ok, err := followerLock.Release("L-release", a); err != nil || !ok {
+		t.Fatalf("follower Release with stale local replica failed: ok=%v err=%v", ok, err)
+	}
+	if _, held, _ := leaderLock.Holder("L-release"); held {
+		t.Fatalf("L-release still held on leader after follower Release")
+	}
+
+	// ReapPID on follower with stale local Scan.
+	mustAcquire(t, followerLock, "L-reap", b)
+	followerLock.ReapPID(b)
+	if _, held, _ := leaderLock.Holder("L-reap"); held {
+		t.Fatalf("L-reap still held on leader after follower ReapPID")
 	}
 }

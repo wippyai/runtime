@@ -22,6 +22,12 @@ import (
 // MaxVoters is rounded down to the nearest odd number; values <1 fall back
 // to 5.
 type HandlerConfig struct {
+	// OnNodeEvicted is invoked on the leader after RemoveServer commits the
+	// removal of a server that is no longer present in live cluster membership.
+	// Live nodes removed from Raft due to standby caps or raft_eligible=false
+	// do not trigger this callback.
+	OnNodeEvicted func(cluster.NodeID)
+
 	// MaxVoters caps the voter set regardless of cluster size. Must be odd.
 	// Default: 5.
 	MaxVoters int
@@ -111,10 +117,10 @@ type MembershipHandler struct {
 	// churnTimes records timestamps of recent voter ops so a sustained burst
 	// (>3 in 60s) can be flagged via the raft_voter_churn_burst counter.
 	churnTimes []time.Time
+	cfg        HandlerConfig
 	churnMu    sync.Mutex
 	wg         sync.WaitGroup
 	stopOnce   sync.Once
-	cfg        HandlerConfig
 }
 
 // NewMembershipHandler builds a handler. `membership` is required: the
@@ -323,6 +329,12 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 	if local := h.membership.LocalNode(); local.ID != "" {
 		nodes = append(nodes, local)
 	}
+	aliveNodes := make(map[cluster.NodeID]struct{}, len(nodes))
+	for _, n := range nodes {
+		if n.ID != "" {
+			aliveNodes[n.ID] = struct{}{}
+		}
+	}
 	candidates := candidatesFromMembership(nodes)
 
 	current, err := h.svc.GetConfiguration()
@@ -436,6 +448,14 @@ func (h *MembershipHandler) runReconcileOnce(ctx context.Context) {
 				zap.String("node", op.ID),
 				zap.Error(err))
 			// Continue: independent ops should not block each other.
+			continue
+		}
+		if op.Kind == opRemove && h.cfg.OnNodeEvicted != nil {
+			if _, alive := aliveNodes[op.ID]; !alive {
+				h.logger.Info("reconcile: dead member evicted from raft",
+					zap.String("node", op.ID))
+				h.cfg.OnNodeEvicted(op.ID)
+			}
 		}
 	}
 }

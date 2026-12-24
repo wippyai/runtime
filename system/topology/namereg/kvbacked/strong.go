@@ -90,6 +90,7 @@ type pendingHeader struct {
 	AttemptID        string       `codec:"a"`
 	NodeID           pid.NodeID   `codec:"d"`
 	RequiredNodes    []pid.NodeID `codec:"r"`
+	Incarnation      uint64       `codec:"i,omitempty"`
 	DeadlineUnixNano int64        `codec:"dl"`
 	CreatedAt        int64        `codec:"c"`
 }
@@ -282,10 +283,11 @@ func (st *strongState) register(ctx context.Context, name string, p pid.PID) (gl
 			return globalapi.RegisterOutcome{}, globalapi.ErrNotReady
 		}
 		hdr, err := encode(pendingHeader{
-			PID:       p.String(),
-			Name:      name,
-			AttemptID: attemptID,
-			NodeID:    nodeID,
+			PID:         p.String(),
+			Name:        name,
+			AttemptID:   attemptID,
+			NodeID:      nodeID,
+			Incarnation: st.svc.incarnationFor(p),
 			// The current leader stamps RequiredNodes after publication.
 			DeadlineUnixNano: deadline.UnixNano(),
 			CreatedAt:        st.clock().UnixNano(),
@@ -690,7 +692,7 @@ func (st *strongState) leaderPromote(name string, epoch, headerVer uint64, hdr p
 	if len(hdr.RequiredNodes) == 0 {
 		return false, fmt.Errorf("cannot promote an unstamped Strong attempt")
 	}
-	av, err := encode(activeValue{PID: hdr.PID, Name: name, AttemptID: hdr.AttemptID, RequiredNodes: hdr.RequiredNodes, Strong: true})
+	av, err := encode(activeValue{PID: hdr.PID, Name: name, AttemptID: hdr.AttemptID, RequiredNodes: hdr.RequiredNodes, Incarnation: hdr.Incarnation, Strong: true})
 	if err != nil {
 		return false, err
 	}
@@ -698,7 +700,7 @@ func (st *strongState) leaderPromote(name string, epoch, headerVer uint64, hdr p
 	if err != nil {
 		return false, err
 	}
-	idx, err := encode(indexValue{PID: hdr.PID, Name: name})
+	idx, err := encode(indexValue{PID: hdr.PID, Name: name, Incarnation: hdr.Incarnation})
 	if err != nil {
 		return false, err
 	}
@@ -815,6 +817,29 @@ func (st *strongState) unreserve(name string) (bool, error) {
 	return st.svc.UnregisterScope(context.Background(), name, globalapi.Consistent)
 }
 
+func (st *strongState) unreserveIfOwner(name string, owner pid.PID) (bool, error) {
+	removed := false
+	pe, err := st.svc.get(pendingKey(name))
+	if err == nil {
+		if hdr, derr := decodePending(pe.Value); derr == nil {
+			if existing, perr := pid.ParsePID(hdr.PID); perr == nil && existing.String() == owner.String() {
+				ok, err := st.leaderExpire(name, pe.Epoch, pe.Version, hdr, "unreserve")
+				if err != nil {
+					return false, err
+				}
+				removed = ok
+			}
+		}
+	} else if !errors.Is(err, kvapi.ErrKeyNotFound) {
+		return false, err
+	}
+	activeRemoved, err := st.svc.unregisterConsistentIfOwner(name, owner)
+	if err != nil {
+		return removed, err
+	}
+	return removed || activeRemoved, nil
+}
+
 // --- committed outcomes + waiters + timers ---
 
 func (st *strongState) onActive(name, attemptID string, epoch, observed uint64, ap pid.PID) {
@@ -828,6 +853,7 @@ func (st *strongState) recordActive(name, attemptID string, _, _ uint64, _ pid.P
 }
 
 func (st *strongState) notifyActive(name, attemptID string, epoch uint64, ap pid.PID) {
+	st.svc.trackOwned(ap, name)
 	st.svc.monitor(ap)
 	st.deliver(name, attemptID, strongCompletion{out: globalapi.RegisterOutcome{
 		PID: ap, Epoch: epoch, State: globalapi.RegisterStateActive,

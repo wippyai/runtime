@@ -91,11 +91,10 @@ func (n *Node) SetConnectionManager(connMgr internode.ConnectionManager) {
 	n.connMgr = connMgr
 }
 
-// OnNodeLeft clears accumulated per-peer failure state on the peer-state
-// tracker. Wired by boot to cluster.NodeLeft so a reborn pod (same NodeID,
-// fresh process) is not stuck behind the exponential dead-window backoff
-// that grew while its previous incarnation was failing.
-func (n *Node) OnNodeLeft(node cluster.NodeID) {
+// ForgetPeer clears accumulated per-peer failure state on the peer-state
+// tracker so a reborn or rejoining pod is not stuck behind an exponential
+// dead-window backoff accumulated while its previous incarnation was failing.
+func (n *Node) ForgetPeer(node cluster.NodeID) {
 	n.mu.Lock()
 	tracker, _ := n.transport.(*peerStateTracker)
 	n.mu.Unlock()
@@ -105,6 +104,12 @@ func (n *Node) OnNodeLeft(node cluster.NodeID) {
 	if tracker != nil {
 		tracker.forgetPeer(hraft.ServerAddress(node))
 	}
+}
+
+// OnNodeLeft clears accumulated per-peer failure state on the peer-state
+// tracker when gossip reports a peer departure.
+func (n *Node) OnNodeLeft(node cluster.NodeID) {
+	n.ForgetPeer(node)
 }
 
 // Telemetry exposes the internal telemetry handle so the MembershipHandler
@@ -963,7 +968,7 @@ func (n *Node) translateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, hraft.ErrNotLeader) {
+	if errors.Is(err, hraft.ErrNotLeader) || errors.Is(err, hraft.ErrLeadershipTransferInProgress) {
 		return raftapi.ErrNotLeader
 	}
 	if errors.Is(err, hraft.ErrLeadershipLost) {

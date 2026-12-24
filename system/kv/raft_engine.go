@@ -64,6 +64,7 @@ type RaftEngine struct { //nolint:govet // field order follows lock and lifecycl
 	fsm              *RaftFSM
 	logger           *zap.Logger
 	router           relay.Receiver
+	fallbackPeers    func() []raftapi.ServerID
 	deadlines        map[kvapi.LeaseID]time.Time
 	pending          map[uint64]chan applyResult
 	pendingReads     map[uint64]chan readResult
@@ -119,6 +120,15 @@ func NewRaftEngine(raft raftSubmitter, fsm *RaftFSM, localNode string, router re
 		authoritySem:     make(chan struct{}, maxAuthorityConcurrent),
 		forwardSem:       make(chan struct{}, maxForwardConcurrent),
 	}
+}
+
+// SetFallbackPeers configures a gossip-derived list of candidate Raft member
+// peers used when this node's local Raft instance has no known leader yet
+// (for example, while rejoining after eviction, waiting for AddVoter, or
+// running outside the bounded Raft member set). Candidate peers re-forward to
+// the current leader over the relay.
+func (e *RaftEngine) SetFallbackPeers(fn func() []raftapi.ServerID) {
+	e.fallbackPeers = fn
 }
 
 // Start launches the leader-side lease expiry sweeper.

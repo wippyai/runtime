@@ -35,6 +35,12 @@ func toHashicorpConfig(localID string, cfg raftapi.Config) *hraft.Config {
 	if cfg.MaxAppendEntries > 0 {
 		rc.MaxAppendEntries = cfg.MaxAppendEntries
 	}
+	// MembershipHandler reconciles Raft voters against live gossip and may
+	// remove a departed or standby-capped node and later re-add it via
+	// AddVoter. Keeping ShutdownOnRemove disabled ensures a restarting node
+	// replaying its own prior removal log entry does not permanently shut down
+	// its Raft instance before applying the subsequent AddVoter entry.
+	rc.ShutdownOnRemove = false
 	// Suppress raft internal logging by using a discard logger.
 	// Leadership changes are published via our event bus instead.
 	rc.LogLevel = "WARN"
