@@ -21,9 +21,9 @@ import (
 )
 
 type sseRemoteCapture struct {
-	mu     sync.Mutex
 	topics []relay.Topic
 	dests  []pid.PID
+	mu     sync.Mutex
 }
 
 func (r *sseRemoteCapture) Send(pkg *relay.Package) error {

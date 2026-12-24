@@ -22,9 +22,9 @@ import (
 )
 
 type crossNodeCaptureReceiver struct {
-	mu     sync.Mutex
 	topics []relay.Topic
 	dests  []pid.PID
+	mu     sync.Mutex
 }
 
 func (r *crossNodeCaptureReceiver) Send(pkg *relay.Package) error {
