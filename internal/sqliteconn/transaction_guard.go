@@ -40,14 +40,14 @@ func (c *managedConn) ExecContext(ctx context.Context, query string, args []driv
 	if c.lostTransaction() {
 		return nil, sql.ErrTxDone
 	}
-	return c.SQLiteConn.ExecContext(ctx, query, args)
+	return c.SQLiteConn.ExecContext(ctx, rewriteDollarPlaceholders(query), args)
 }
 
 func (c *managedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if c.lostTransaction() {
 		return nil, sql.ErrTxDone
 	}
-	return c.SQLiteConn.QueryContext(ctx, query, args)
+	return c.SQLiteConn.QueryContext(ctx, rewriteDollarPlaceholders(query), args)
 }
 
 func (c *managedConn) Prepare(query string) (driver.Stmt, error) {
@@ -58,7 +58,7 @@ func (c *managedConn) PrepareContext(ctx context.Context, query string) (driver.
 	if c.lostTransaction() {
 		return nil, sql.ErrTxDone
 	}
-	stmt, err := c.SQLiteConn.PrepareContext(ctx, query)
+	stmt, err := c.SQLiteConn.PrepareContext(ctx, rewriteDollarPlaceholders(query))
 	if err != nil {
 		return nil, err
 	}
@@ -90,14 +90,14 @@ func (c *managedConn) Exec(query string, args []driver.Value) (driver.Result, er
 	if c.lostTransaction() {
 		return nil, sql.ErrTxDone
 	}
-	return c.SQLiteConn.Exec(query, args)
+	return c.SQLiteConn.Exec(rewriteDollarPlaceholders(query), args)
 }
 
 func (c *managedConn) Query(query string, args []driver.Value) (driver.Rows, error) {
 	if c.lostTransaction() {
 		return nil, sql.ErrTxDone
 	}
-	return c.SQLiteConn.Query(query, args)
+	return c.SQLiteConn.Query(rewriteDollarPlaceholders(query), args)
 }
 
 func (s *managedStmt) Exec(args []driver.Value) (driver.Result, error) {
