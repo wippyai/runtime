@@ -33,7 +33,7 @@ func (r *crossNodeCaptureReceiver) Send(pkg *relay.Package) error {
 	for _, msg := range pkg.Messages {
 		r.topics = append(r.topics, msg.Topic)
 	}
-	r.dests = append(r.dests, pkg.To)
+	r.dests = append(r.dests, pkg.Target)
 	r.mu.Unlock()
 	relay.ReleasePackage(pkg)
 	return nil

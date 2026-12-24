@@ -41,7 +41,7 @@ func TestBindingResolveUsesRouterForRemoteTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, port.InputController().Start())
 
-	require.NoError(t, view.SendInput(ttyapi.Event{Type: "key", Key: "a"}))
+	require.NoError(t, view.Send(ttyapi.Event{Type: "key", Key: "a"}))
 	pkg := <-remoteInbox.packages
-	require.Equal(t, remotePID, pkg.To)
+	require.Equal(t, remotePID, pkg.Target)
 }

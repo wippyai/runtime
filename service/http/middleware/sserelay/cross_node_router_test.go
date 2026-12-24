@@ -30,7 +30,7 @@ func (r *sseRemoteCapture) Send(pkg *relay.Package) error {
 	for _, msg := range pkg.Messages {
 		r.topics = append(r.topics, msg.Topic)
 	}
-	r.dests = append(r.dests, pkg.To)
+	r.dests = append(r.dests, pkg.Target)
 	r.mu.Unlock()
 	relay.ReleasePackage(pkg)
 	return nil
@@ -60,7 +60,7 @@ func TestSSERelay_RoutesToRemoteNodeTargetViaRouter(t *testing.T) {
 	appCtx = relay.WithNode(appCtx, localNode)
 	appCtx = relay.WithRouter(appCtx, router)
 	appCtx = topology.WithTopology(appCtx, newMockTopology())
-	appCtx = payload.WithTranscoder(appCtx, mockTranscoder{})
+	appCtx = payload.WithTranscoder(appCtx, &mockTranscoder{})
 
 	mgr := NewSSERelay(appCtx, zap.NewNop(), &testPIDGen{})
 	handler := mgr.middlewareHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
