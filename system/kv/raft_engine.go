@@ -131,17 +131,46 @@ func (e *RaftEngine) SetFallbackPeers(fn func() []raftapi.ServerID) {
 	e.fallbackPeers = fn
 }
 
+// lifecycleCtx returns the engine's active run context, or nil before Start.
+func (e *RaftEngine) lifecycleCtx() context.Context {
+	e.forwardMu.Lock()
+	ctx := e.ctx
+	e.forwardMu.Unlock()
+	return ctx
+}
+
+// lifecycleDone returns the cancellation channel of the active run context, or
+// nil when Start has not been called. A nil channel blocks forever in select
+// without panicking, leaving operation deadlines in control.
+func (e *RaftEngine) lifecycleDone() <-chan struct{} {
+	if ctx := e.lifecycleCtx(); ctx != nil {
+		return ctx.Done()
+	}
+	return nil
+}
+
 // Start launches the leader-side lease expiry sweeper.
 func (e *RaftEngine) Start(ctx context.Context) error {
-	e.ctx, e.cancel = context.WithCancel(ctx)
-	e.wg.Add(1)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.forwardMu.Lock()
+	if e.forwardStop {
+		e.forwardMu.Unlock()
+		return kvapi.ErrKVClosed
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	e.ctx = runCtx
+	e.cancel = cancel
+	e.wg.Add(2)
+	e.forwardMu.Unlock()
+
 	go func() {
 		defer e.wg.Done()
-		<-e.ctx.Done()
+		<-runCtx.Done()
 		e.fsm.watch.stopOwner(e.watchOwner)
 	}()
-	e.wg.Add(1)
-	go e.leaseSweeper()
+	go e.leaseSweeper(runCtx)
 	return nil
 }
 
@@ -150,12 +179,13 @@ func (e *RaftEngine) Stop() error {
 	e.fsm.watch.stopOwner(e.watchOwner)
 	e.forwardMu.Lock()
 	e.forwardStop = true
+	cancel := e.cancel
 	e.forwardMu.Unlock()
 	e.authorityMu.Lock()
 	e.authorityStop = true
 	e.authorityMu.Unlock()
-	if e.cancel != nil {
-		e.cancel()
+	if cancel != nil {
+		cancel()
 	}
 	e.wg.Wait()
 	return nil
@@ -397,14 +427,14 @@ func (e *RaftEngine) forgetLease(id kvapi.LeaseID) {
 // deadline of each lease, so a lease honors its original expiry across any number
 // of leadership changes instead of having its clock reset. Followers never expire
 // leases.
-func (e *RaftEngine) leaseSweeper() {
+func (e *RaftEngine) leaseSweeper(ctx context.Context) {
 	defer e.wg.Done()
 	ticker := time.NewTicker(leaseSweepInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-e.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if !e.raft.IsLeader() {

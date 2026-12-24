@@ -64,8 +64,8 @@ func (e *RaftEngine) authorityContext(ctx context.Context) (context.Context, fun
 	}
 	opCtx, cancel := context.WithTimeout(ctx, e.forwardWait)
 	var stop func() bool
-	if e.ctx != nil {
-		stop = context.AfterFunc(e.ctx, cancel)
+	if engineCtx := e.lifecycleCtx(); engineCtx != nil {
+		stop = context.AfterFunc(engineCtx, cancel)
 	}
 	return opCtx, func() {
 		if stop != nil {

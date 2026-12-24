@@ -3,6 +3,7 @@
 package kv
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"sync/atomic"
@@ -175,7 +176,7 @@ func (e *RaftEngine) resolveForwardLeader(deadline time.Time, hop byte) (raftapi
 		}
 		timer := time.NewTimer(wait)
 		select {
-		case <-e.ctx.Done():
+		case <-e.lifecycleDone():
 			timer.Stop()
 			return "", staticErr("kv: engine stopped")
 		case <-changed:
@@ -246,7 +247,7 @@ func (e *RaftEngine) waitRetry(deadline time.Time) error {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
-	case <-e.ctx.Done():
+	case <-e.lifecycleDone():
 		return staticErr("kv: engine stopped")
 	case <-timer.C:
 		return nil
@@ -403,7 +404,7 @@ func (e *RaftEngine) sendForward(leaderNode string, data []byte, hop byte) (appl
 			default:
 				return applyResult{}, errForwardTimeout
 			}
-		case <-e.ctx.Done():
+		case <-e.lifecycleDone():
 			return applyResult{}, staticErr("kv: engine stopped")
 		}
 	}
@@ -553,7 +554,7 @@ func (e *RaftEngine) sendRead(leaderNode, key string, hop byte) (readResult, err
 			default:
 				return readResult{err: errForwardNotLeader}, nil
 			}
-		case <-e.ctx.Done():
+		case <-e.lifecycleDone():
 			return readResult{}, staticErr("kv: engine stopped")
 		}
 	}
@@ -595,6 +596,13 @@ func (e *RaftEngine) handleReadReq(source pid.PID, msg *relay.Message) {
 	key := string(env[9:])
 
 	if e.raft.IsLeader() {
+		e.forwardMu.Lock()
+		stopped := e.forwardStop
+		e.forwardMu.Unlock()
+		if stopped {
+			e.replyRead(source.Node, corr, readResult{err: errForwardNotLeader})
+			return
+		}
 		var res readResult
 		if ent, err := e.Get(key); err == nil {
 			res.found, res.value, res.version, res.epoch = true, ent.Value, ent.Version, ent.Epoch
@@ -606,7 +614,19 @@ func (e *RaftEngine) handleReadReq(source pid.PID, msg *relay.Message) {
 		e.replyRead(source.Node, corr, readResult{err: errForwardNotLeader})
 		return
 	}
+	// Reject inbound re-forwards before Start (e.ctx == nil) or after Stop so
+	// an early peer RPC arriving during boot never races Start or dereferences
+	// a nil engine context, and Stop waits for every active re-forward.
+	e.forwardMu.Lock()
+	if e.forwardStop || e.ctx == nil || e.ctx.Err() != nil {
+		e.forwardMu.Unlock()
+		e.replyRead(source.Node, corr, readResult{err: errForwardNotLeader})
+		return
+	}
+	e.wg.Add(1)
+	e.forwardMu.Unlock()
 	go func() {
+		defer e.wg.Done()
 		res, err := e.forwardReadHop(key, hop+1)
 		if err != nil {
 			res = readResult{err: errForwardNotLeader}
@@ -616,6 +636,9 @@ func (e *RaftEngine) handleReadReq(source pid.PID, msg *relay.Message) {
 }
 
 func (e *RaftEngine) replyRead(node pid.NodeID, corr uint64, res readResult) {
+	if e.router == nil {
+		return
+	}
 	var flags byte
 	if res.found {
 		flags |= 1
@@ -691,11 +714,17 @@ func (e *RaftEngine) handleForwardReq(source pid.PID, msg *relay.Message) {
 	// Admission must never wait on the shared internode receive pump: Raft
 	// replies needed to commit this write arrive through that same pump.
 	e.forwardMu.Lock()
-	if e.forwardStop || e.ctx == nil || e.ctx.Err() != nil {
+	if e.forwardStop || (e.ctx != nil && e.ctx.Err() != nil) {
 		e.forwardMu.Unlock()
 		e.replyForward(source.Node, corr, applyResult{Err: kvapi.ErrKVClosed})
 		return
 	}
+	if e.ctx == nil {
+		e.forwardMu.Unlock()
+		e.replyForward(source.Node, corr, applyResult{Err: raftapi.ErrNotLeader})
+		return
+	}
+	runCtx := e.ctx
 	select {
 	case e.forwardSem <- struct{}{}:
 	default:
@@ -707,10 +736,10 @@ func (e *RaftEngine) handleForwardReq(source pid.PID, msg *relay.Message) {
 	data := append([]byte(nil), env[9:]...)
 	e.wg.Add(1)
 	e.forwardMu.Unlock()
-	go e.serveForward(source.Node, corr, hop, data)
+	go e.serveForward(runCtx, source.Node, corr, hop, data)
 }
 
-func (e *RaftEngine) serveForward(node pid.NodeID, corr uint64, hop byte, data []byte) {
+func (e *RaftEngine) serveForward(ctx context.Context, node pid.NodeID, corr uint64, hop byte, data []byte) {
 	defer e.wg.Done()
 	result := make(chan applyResult, 1)
 	responseDone := make(chan struct{})
@@ -720,22 +749,22 @@ func (e *RaftEngine) serveForward(node pid.NodeID, corr uint64, hop byte, data [
 		// be canceled. Keep its permit until it actually completes so shutdown
 		// or a stalled future cannot bypass the concurrency bound.
 		defer func() { <-e.forwardSem }()
-		result <- e.applyForward(hop, data)
+		result <- e.applyForward(ctx, hop, data)
 		// Keep response delivery within the same budget as the future.
 		<-responseDone
 	}()
 	select {
-	case <-e.ctx.Done():
+	case <-ctx.Done():
 		return
 	case res := <-result:
-		if e.ctx.Err() == nil {
+		if ctx.Err() == nil {
 			e.replyForward(node, corr, res)
 		}
 	}
 }
 
-func (e *RaftEngine) applyForward(hop byte, data []byte) applyResult {
-	if e.ctx.Err() != nil {
+func (e *RaftEngine) applyForward(ctx context.Context, hop byte, data []byte) applyResult {
+	if ctx.Err() != nil {
 		return applyResult{Err: kvapi.ErrKVClosed}
 	}
 	if e.raft.IsLeader() {
@@ -762,6 +791,9 @@ func (e *RaftEngine) applyForward(hop byte, data []byte) applyResult {
 }
 
 func (e *RaftEngine) replyForward(node pid.NodeID, corr uint64, res applyResult) {
+	if e.router == nil {
+		return
+	}
 	kind, msg := errToKind(res.Err)
 	out := make([]byte, 18+len(msg))
 	binary.BigEndian.PutUint64(out[:8], corr)
