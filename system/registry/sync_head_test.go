@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	regapi "github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/internal/version"
@@ -31,7 +32,9 @@ func newSharedWatchHistory() *sharedWatchHistory {
 
 func (h *sharedWatchHistory) Save(v regapi.Version, cs regapi.ChangeSet, head bool) error {
 	if err := h.Storage.Save(v, cs, head); err != nil {
-		return err
+		// Mirror PostgreSQL shared history: duplicate version ID / head CAS
+		// races surface as retryable Conflict errors.
+		return apierror.New(apierror.Conflict, err.Error()).WithRetryable(apierror.True).WithCause(err)
 	}
 	if head {
 		h.broadcast(v)
@@ -319,4 +322,82 @@ func TestLoadState_SharedHistoryCatchesUpWhenHeadAdvancesDuringBoot(t *testing.T
 	require.NoError(t, err)
 	_, err = slowPeer.GetEntry(bootEntry2.ID)
 	require.NoError(t, err)
+}
+
+// TestApply_SharedHistoryRetriesOnConcurrentVersionConflict proves that when a
+// peer commits version N+1 to a shared history while this node is mid-Transition
+// on base N, Apply rolls back, resyncs to N+1, and commits cleanly as N+2.
+func TestApply_SharedHistoryRetriesOnConcurrentVersionConflict(t *testing.T) {
+	ctx := context.Background()
+	hist := newSharedWatchHistory()
+	v0 := version.New(regapi.RootVersion)
+
+	peer1, _ := newPeerRegistry(hist)
+	require.NoError(t, peer1.LoadState(ctx, nil, v0))
+	entry1 := regapi.Entry{ID: regapi.NewID("security", "scope_a"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "a"})}
+	entry2 := regapi.Entry{ID: regapi.NewID("security", "scope_b"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "b"})}
+
+	peer2Base := &recordingTransitionRunner{}
+	peer2Runner := &hookTransitionRunner{base: peer2Base}
+	resolver := topology.NewResolver()
+	builder := topology.NewStateBuilder(zap.NewNop(), resolver)
+	peer2 := NewRegistry(hist, peer2Runner, builder, resolver, zap.NewNop())
+	require.NoError(t, peer2.LoadState(ctx, nil, v0))
+
+	peer2Runner.onCall = func() {
+		// While peer2 is mid-Transition on v0 (having allocated v1), peer1
+		// wins v1 in the shared history.
+		v1, err := peer1.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry1}})
+		require.NoError(t, err)
+		require.Equal(t, uint(1), v1.ID())
+	}
+
+	v2, err := peer2.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry2}})
+	require.NoError(t, err)
+	require.Equal(t, uint(2), v2.ID())
+
+	// Both entries must exist on peer2, and syncing peer1 converges both nodes.
+	_, err = peer2.GetEntry(entry1.ID)
+	require.NoError(t, err)
+	_, err = peer2.GetEntry(entry2.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, peer1.SyncHead(ctx))
+	_, err = peer1.GetEntry(entry2.ID)
+	require.NoError(t, err)
+}
+
+// TestApplyAt_ReturnsRetryableConflictWithoutAutoRetry verifies that pinned
+// ApplyAt calls do NOT silently rebase on top of a concurrent peer commit, and
+// instead surface a structured retryable Conflict error.
+func TestApplyAt_ReturnsRetryableConflictWithoutAutoRetry(t *testing.T) {
+	ctx := context.Background()
+	hist := newSharedWatchHistory()
+	v0 := version.New(regapi.RootVersion)
+
+	peer1, _ := newPeerRegistry(hist)
+	require.NoError(t, peer1.LoadState(ctx, nil, v0))
+	entry1 := regapi.Entry{ID: regapi.NewID("security", "pinned_a"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "a"})}
+	entry2 := regapi.Entry{ID: regapi.NewID("security", "pinned_b"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "b"})}
+
+	peer2Base := &recordingTransitionRunner{}
+	peer2Runner := &hookTransitionRunner{base: peer2Base}
+	resolver := topology.NewResolver()
+	builder := topology.NewStateBuilder(zap.NewNop(), resolver)
+	peer2 := NewRegistry(hist, peer2Runner, builder, resolver, zap.NewNop())
+	require.NoError(t, peer2.LoadState(ctx, nil, v0))
+
+	peer2Runner.onCall = func() {
+		_, err := peer1.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry1}})
+		require.NoError(t, err)
+	}
+
+	base, err := peer2.Current()
+	require.NoError(t, err)
+	_, err = peer2.ApplyAt(ctx, base, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry2}})
+	require.Error(t, err)
+	var apiErr apierror.Error
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, apierror.Conflict, apiErr.Kind())
+	require.Equal(t, apierror.True, apiErr.Retryable())
 }

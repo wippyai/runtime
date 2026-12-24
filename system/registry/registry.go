@@ -8,9 +8,11 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.uber.org/zap"
 
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/registry"
 	"github.com/wippyai/runtime/internal/version"
 	regexp "github.com/wippyai/runtime/system/registry/expansion"
@@ -263,10 +265,48 @@ func (r *Reg) StateRevision() uint64 {
 
 // --- StateWriter Interface Implementation ---
 
+const maxSharedApplyRetries = 8
+
+func isRetryableVersionConflict(err error) bool {
+	var apiErr apierror.Error
+	return errors.As(err, &apiErr) && apiErr.Kind() == apierror.Conflict && apiErr.Retryable() == apierror.True
+}
+
 func (r *Reg) Apply(ctx context.Context, changes registry.ChangeSet) (registry.Version, error) {
 	r.applyMu.Lock()
 	defer r.applyMu.Unlock()
-	return r.applyLocked(ctx, changes, nil)
+
+	_, shared := r.history.(registry.HeadWatcher)
+	if !shared {
+		return r.applyLocked(ctx, changes, nil)
+	}
+
+	backoff := 10 * time.Millisecond
+	var lastErr error
+	for attempt := range maxSharedApplyRetries {
+		v, err := r.applyLocked(ctx, changes, nil)
+		if err == nil {
+			return v, nil
+		}
+		lastErr = err
+		if !isRetryableVersionConflict(err) || attempt+1 >= maxSharedApplyRetries {
+			return nil, err
+		}
+		r.log.Debug("shared registry apply conflicted with peer commit; resyncing and retrying",
+			zap.Int("attempt", attempt+1),
+			zap.Error(err))
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		if backoff < 80*time.Millisecond {
+			backoff *= 2
+		}
+	}
+	return nil, lastErr
 }
 
 // normalizeRegistryMetadata prevents entry-authored changes from assigning
