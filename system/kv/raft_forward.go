@@ -137,10 +137,12 @@ type leadershipObserver interface {
 	ObserveLeadership() raftapi.Leadership
 }
 
-// waitForLeader resolves a raft leader, waiting up to deadline (or engine stop)
-// when no leader is currently elected (e.g. during concurrent multi-node cold
-// boot or a normal Raft election).
-func (e *RaftEngine) waitForLeader(deadline time.Time) (raftapi.ServerID, error) {
+// resolveForwardLeader returns a known Raft leader if one is available. When
+// local Raft has no leader yet and hop == 0 with fallbackPeers configured, it
+// returns ("", nil) as soon as at least one gossip-derived candidate peer is
+// available so the caller can forward through a live Raft member immediately
+// instead of blocking on local Raft rejoin/AddVoter.
+func (e *RaftEngine) resolveForwardLeader(deadline time.Time, hop byte) (raftapi.ServerID, error) {
 	obs, hasObs := e.raft.(leadershipObserver)
 	for {
 		var changed <-chan struct{}
@@ -158,12 +160,15 @@ func (e *RaftEngine) waitForLeader(deadline time.Time) (raftapi.ServerID, error)
 		if err == nil && leaderID != "" {
 			return leaderID, nil
 		}
+		if hop == 0 && e.hasFallbackPeers() {
+			return "", nil
+		}
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			return "", errNoForwardLeader
 		}
 		wait := 50 * time.Millisecond
-		if hasObs {
+		if hasObs && (hop != 0 || e.fallbackPeers == nil) {
 			wait = rem
 		} else if rem < wait {
 			wait = rem
@@ -178,6 +183,55 @@ func (e *RaftEngine) waitForLeader(deadline time.Time) (raftapi.ServerID, error)
 		case <-timer.C:
 		}
 	}
+}
+
+func (e *RaftEngine) hasFallbackPeers() bool {
+	if e.fallbackPeers == nil {
+		return false
+	}
+	for _, peer := range e.fallbackPeers() {
+		if peer != "" && peer != e.localNode {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *RaftEngine) tryFallbackForward(data []byte, hop byte) (applyResult, bool, error) {
+	if e.fallbackPeers == nil {
+		return applyResult{}, false, nil
+	}
+	for _, peer := range e.fallbackPeers() {
+		if peer == "" || peer == e.localNode {
+			continue
+		}
+		res, err := e.sendForward(peer, data, hop)
+		if err == nil {
+			return res, true, nil
+		}
+		if errors.Is(err, errForwardTimeout) {
+			// Ambiguous outcome: the peer may have committed the write.
+			return applyResult{}, false, err
+		}
+	}
+	return applyResult{}, false, nil
+}
+
+func (e *RaftEngine) tryFallbackRead(key string, hop byte) (readResult, bool, error) {
+	if e.fallbackPeers == nil {
+		return readResult{}, false, nil
+	}
+	for _, peer := range e.fallbackPeers() {
+		if peer == "" || peer == e.localNode {
+			continue
+		}
+		res, transportErr := e.sendRead(peer, key, hop)
+		if transportErr != nil || errors.Is(res.err, errForwardNotLeader) {
+			continue
+		}
+		return res, true, res.err
+	}
+	return readResult{}, false, nil
 }
 
 func (e *RaftEngine) waitRetry(deadline time.Time) error {
@@ -209,9 +263,22 @@ func (e *RaftEngine) forwardToLeader(data []byte) (applyResult, error) {
 func (e *RaftEngine) forwardToLeaderHop(data []byte, hop byte) (applyResult, error) {
 	deadline := time.Now().Add(e.forwardWait)
 	for {
-		leaderID, err := e.waitForLeader(deadline)
+		leaderID, err := e.resolveForwardLeader(deadline, hop)
 		if err != nil {
 			return applyResult{}, err
+		}
+		if leaderID == "" {
+			res, ok, ferr := e.tryFallbackForward(data, hop)
+			if ok {
+				return res, nil
+			}
+			if ferr != nil {
+				return applyResult{}, ferr
+			}
+			if werr := e.waitRetry(deadline); werr != nil {
+				return applyResult{}, werr
+			}
+			continue
 		}
 		if hop == 0 && leaderID == e.localNode && e.raft.IsLeader() {
 			resp, applyErr := e.raft.Apply(data, raftApplyTimeout)
@@ -321,9 +388,19 @@ func (e *RaftEngine) forwardReadHop(key string, hop byte) (readResult, error) {
 	deadline := time.Now().Add(e.forwardWait)
 	transportAttempts := 0
 	for {
-		leaderID, err := e.waitForLeader(deadline)
+		leaderID, err := e.resolveForwardLeader(deadline, hop)
 		if err != nil {
 			return readResult{}, err
+		}
+		if leaderID == "" {
+			res, ok, rerr := e.tryFallbackRead(key, hop)
+			if ok {
+				return res, rerr
+			}
+			if werr := e.waitRetry(deadline); werr != nil {
+				return readResult{}, werr
+			}
+			continue
 		}
 		if hop == 0 && leaderID == e.localNode && e.raft.IsLeader() {
 			ent, ok := e.fsm.get(key)

@@ -142,3 +142,54 @@ func TestRaftEngine_LocalNodeBecomesLeaderDuringElectionWait(t *testing.T) {
 		t.Fatalf("self-elected leader write failed: v=%d err=%v", v, err)
 	}
 }
+
+// TestRaftEngine_FallbackPeersForwardWriteAndReadWhenLocalLeaderUnknown proves
+// that a rejoining or non-member node whose local Raft instance has no leader
+// yet (before AddVoter lands) still forwards writes and reads through
+// gossip-derived fallback peers (including 2-hop via a follower to the leader).
+func TestRaftEngine_FallbackPeersForwardWriteAndReadWhenLocalLeaderUnknown(t *testing.T) {
+	router := &routerTo{engines: map[string]*RaftEngine{}}
+
+	leaderFSM := NewRaftFSM()
+	leaderRaft := newElectingRaft(leaderFSM)
+	leaderRaft.elect("node-3", true)
+	leaderEng := NewRaftEngine(leaderRaft, leaderFSM, "node-3", router, nil)
+	leaderEng.forwardWait = 3 * time.Second
+
+	peerFSM := NewRaftFSM()
+	peerRaft := newElectingRaft(peerFSM)
+	peerRaft.elect("node-3", false)
+	peerEng := NewRaftEngine(peerRaft, peerFSM, "node-2", router, nil)
+	peerEng.forwardWait = 3 * time.Second
+
+	// Rejoining node-1 has NO local Raft leader yet (evicted & waiting for AddVoter).
+	rejoinFSM := NewRaftFSM()
+	rejoinRaft := newElectingRaft(rejoinFSM)
+	rejoinEng := NewRaftEngine(rejoinRaft, rejoinFSM, "node-1", router, nil)
+	rejoinEng.forwardWait = 3 * time.Second
+	rejoinEng.SetFallbackPeers(func() []raftapi.ServerID {
+		return []raftapi.ServerID{"node-2", "node-3"}
+	})
+
+	router.engines["node-1"] = rejoinEng
+	router.engines["node-2"] = peerEng
+	router.engines["node-3"] = leaderEng
+
+	for _, e := range []*RaftEngine{leaderEng, peerEng, rejoinEng} {
+		if err := e.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		eng := e
+		t.Cleanup(func() { _ = eng.Stop() })
+	}
+
+	// Write via 2-hop fallback (node-1 -> follower node-2 -> leader node-3).
+	v, err := rejoinEng.Set("rejoin:boot", []byte("ok"))
+	if err != nil || v == 0 {
+		t.Fatalf("rejoining node write via fallback peer failed: v=%d err=%v", v, err)
+	}
+	got, err := rejoinEng.GetViaLeader("rejoin:boot")
+	if err != nil || string(got.Value) != "ok" {
+		t.Fatalf("rejoining node GetViaLeader via fallback peer failed: got=%+v err=%v", got, err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wippyai/runtime/api/cluster"
+	raftapi "github.com/wippyai/runtime/api/cluster/raft"
 	"github.com/wippyai/runtime/api/event"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/runtime"
@@ -423,4 +424,90 @@ func TestE2E_KVRegistry_FollowerShortLivedRegisterUnregisterAndExitReap(t *testi
 		nreg := kvbacked.NewService(n.KV, n.ID, nil, nil)
 		waitLookup(t, nreg, name, peerPID, 5*time.Second)
 	}
+}
+
+// TestE2E_KVRegistry_EvictedNodeRejoinsWithExistingDataDir reproduces the
+// rolling-restart / double-kill rejoin scenario on a real 3-node Raft quorum:
+// a follower is killed, evicted via RemoveServer while down, and restarted
+// with its existing durable Raft DataDir (whose log predates RemoveServer).
+// It proves:
+//  1. Before AddVoter re-adds the restarted node, SetFallbackPeers allows KV
+//     writes and leader reads to succeed immediately without "no raft leader".
+//  2. Once the leader calls AddVoter, ShutdownOnRemove=false allows the
+//     restarted node to replay its own prior RemoveServer log entry without
+//     shutting down its Raft instance, converge to Follower with a live leader,
+//     and replicate all post-eviction KV state.
+func TestE2E_KVRegistry_EvictedNodeRejoinsWithExistingDataDir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real multi-node evicted rejoin test")
+	}
+	c := NewCluster(t, 3)
+
+	victimIdx := -1
+	for i, n := range c.Nodes() {
+		if !n.Raft.IsLeader() {
+			victimIdx = i
+			break
+		}
+	}
+	if victimIdx < 0 {
+		t.Fatalf("no follower found")
+	}
+	victimID := c.Node(victimIdx).ID
+
+	// Kill victim while keeping its durable Raft DataDir intact.
+	c.Kill(victimIdx)
+
+	// Surviving leader evicts dead victim from Raft configuration and commits
+	// new KV state after the removal entry.
+	leader := c.WaitLeader(10 * time.Second)
+	if err := leader.Raft.RemoveServer(victimID, 5*time.Second); err != nil {
+		t.Fatalf("leader RemoveServer(%s): %v", victimID, err)
+	}
+	if _, err := leader.KV.Set("post-evict:key", []byte("after-remove")); err != nil {
+		t.Fatalf("leader KV.Set after eviction: %v", err)
+	}
+
+	// Restart victim with the SAME DataDir (pre-eviction Raft config on disk).
+	c.Restart(victimIdx)
+	rejoined := c.Node(victimIdx)
+
+	var survivors []raftapi.ServerID
+	for i, n := range c.Nodes() {
+		if i != victimIdx {
+			survivors = append(survivors, n.ID)
+		}
+	}
+	rejoined.KV.SetFallbackPeers(func() []raftapi.ServerID { return survivors })
+
+	// 1. Even BEFORE AddVoter re-adds victim to Raft, KV writes and leader
+	//    reads on the restarting node must succeed immediately via fallback peers.
+	if _, err := rejoined.KV.Set("rejoin:boot:key", []byte("booted")); err != nil {
+		t.Fatalf("rejoined node KV.Set before AddVoter failed: %v", err)
+	}
+	got, err := rejoined.KV.GetViaLeader("post-evict:key")
+	if err != nil || string(got.Value) != "after-remove" {
+		t.Fatalf("rejoined node GetViaLeader before AddVoter failed: got=%+v err=%v", got, err)
+	}
+
+	// 2. Leader re-adds victim via AddVoter. Victim must replay RemoveServer +
+	//    AddVoter without shutting down (ShutdownOnRemove=false) and catch up.
+	leader = c.WaitLeader(10 * time.Second)
+	if err := leader.Raft.AddVoter(victimID, victimID, 5*time.Second); err != nil {
+		t.Fatalf("leader AddVoter(%s): %v", victimID, err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		lid, _, lerr := rejoined.Raft.Leader()
+		ent, gerr := rejoined.KV.Get("post-evict:key")
+		if lerr == nil && lid != "" && rejoined.Raft.IsMember() && gerr == nil && string(ent.Value) == "after-remove" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	lid, _, lerr := rejoined.Raft.Leader()
+	ent, gerr := rejoined.KV.Get("post-evict:key")
+	t.Fatalf("rejoined node failed to rejoin Raft & catch up: state=%v leader=%q (err=%v) isMember=%v post-evict=(%q, %v)",
+		rejoined.Raft.State(), lid, lerr, rejoined.Raft.IsMember(), string(ent.Value), gerr)
 }

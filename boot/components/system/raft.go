@@ -327,6 +327,21 @@ func Raft() boot.Component {
 			// kv engine forwards follower writes to the leader over the relay;
 			// register it as a relay host so forwarded requests/responses land.
 			kvEngine = systemkv.NewRaftEngine(raftNode, kvFSM, node.ID(), router, logger.Named("kv"))
+			if mem := clusterapi.GetMembership(ctx); mem != nil {
+				maxVoters := handlerCfg.MaxVoters
+				maxStandbys := handlerCfg.MaxStandbys
+				selfID := node.ID()
+				kvEngine.SetFallbackPeers(func() []raftapi.ServerID {
+					members := sysraft.DeriveMembers(mem.Nodes(), maxVoters, maxStandbys)
+					out := make([]raftapi.ServerID, 0, len(members))
+					for _, id := range members {
+						if id != selfID {
+							out = append(out, id)
+						}
+					}
+					return out
+				})
+			}
 			if err := node.RegisterHost(systemkv.KVRaftHostID, kvEngine); err != nil {
 				return ctx, fmt.Errorf("raft: register kv relay host: %w", err)
 			}
@@ -658,24 +673,27 @@ func Raft() boot.Component {
 				}
 				nodeLeftSub = sub
 
-				if useKVRegistry && kvReg != nil {
-					joinedSub, err := eventbus.NewSubscriber(ctx, bus, clusterapi.System, clusterapi.NodeJoined,
-						func(e event.Event) {
-							ne, ok := e.Data.(clusterapi.NodeEvent)
-							if !ok {
-								return
-							}
+				joinedSub, err := eventbus.NewSubscriber(ctx, bus, clusterapi.System, clusterapi.NodeJoined,
+					func(e event.Event) {
+						ne, ok := e.Data.(clusterapi.NodeEvent)
+						if !ok {
+							return
+						}
+						raftNode.ForgetPeer(ne.Node.ID)
+						if useKVRegistry && kvReg != nil {
 							supersedeWG.Add(1)
 							go func(info clusterapi.NodeInfo) {
 								defer supersedeWG.Done()
 								supersedeNode(info)
 							}(ne.Node)
-						})
-					if err != nil {
-						return fmt.Errorf("subscribe raft node-joined: %w", err)
-					}
-					nodeJoinedSub = joinedSub
+						}
+					})
+				if err != nil {
+					return fmt.Errorf("subscribe raft node-joined: %w", err)
+				}
+				nodeJoinedSub = joinedSub
 
+				if useKVRegistry && kvReg != nil {
 					leaderSub, err := eventbus.NewSubscriber(ctx, bus, clusterapi.System, clusterapi.LeaderElected,
 						func(_ event.Event) {
 							supersedeWG.Add(1)
