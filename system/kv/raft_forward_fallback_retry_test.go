@@ -27,6 +27,14 @@ func TestRaftEngine_ErrToKindMapsNoLeaderToRetryableNotLeader(t *testing.T) {
 	require.Equal(t, apierror.True, apiErr.Retryable())
 }
 
+type blindFallbackRaft struct {
+	*fakeRaft
+}
+
+func (*blindFallbackRaft) Leader() (raftapi.ServerID, raftapi.ServerAddress, error) {
+	return "", "", raftapi.ErrNoLeader
+}
+
 // TestRaftEngine_FallbackForwardSkipsPeerWithoutLeaderAndSucceedsOnLivePeer
 // proves that when a rejoining node's first fallback peer cannot resolve a
 // leader, that peer promptly rejects with retryable errNotLeaderCode instead of
@@ -41,12 +49,12 @@ func TestRaftEngine_FallbackForwardSkipsPeerWithoutLeaderAndSucceedsOnLivePeer(t
 	leaderEng.forwardWait = 400 * time.Millisecond
 
 	blindFSM := NewRaftFSM()
-	blindRaft := &fakeRaft{fsm: blindFSM, leader: false, leaderID: ""}
+	blindRaft := &blindFallbackRaft{fakeRaft: &fakeRaft{fsm: blindFSM, leader: false}}
 	blindEng := NewRaftEngine(blindRaft, blindFSM, "node-2", router, nil)
 	blindEng.forwardWait = 400 * time.Millisecond
 
 	rejoinFSM := NewRaftFSM()
-	rejoinRaft := &fakeRaft{fsm: rejoinFSM, leader: false, leaderID: ""}
+	rejoinRaft := &blindFallbackRaft{fakeRaft: &fakeRaft{fsm: rejoinFSM, leader: false}}
 	rejoinEng := NewRaftEngine(rejoinRaft, rejoinFSM, "node-1", router, nil)
 	rejoinEng.forwardWait = 600 * time.Millisecond
 	rejoinEng.SetFallbackPeers(func() []raftapi.ServerID {
