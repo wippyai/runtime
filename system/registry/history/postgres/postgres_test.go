@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
 	_ "github.com/lib/pq"
@@ -81,6 +82,18 @@ func TestBuildQueriesUseImmutableRowsCASAndCorruptionAwareResolutionRead(t *test
 	assert.Contains(t, queries.queryMaxVersionID, `"wippy_registry"."versions"`, "max ID lookup must respect the configured schema")
 	assert.Contains(t, queries.queryVersionLineage, "UNION", "target lookup must deduplicate cycles")
 	assert.NotContains(t, queries.queryVersionLineage, "UNION ALL", "target lookup must terminate on cycles")
+	assert.Contains(t, queries.notifyHead, "pg_notify", "head mutations must emit PostgreSQL NOTIFY")
+}
+
+func TestNotifyChannelName_DeterministicAndSchemaScoped(t *testing.T) {
+	chA1 := notifyChannelName("wippy_registry")
+	chA2 := notifyChannelName("wippy_registry")
+	chB := notifyChannelName("tenant_b_registry")
+
+	assert.Equal(t, chA1, chA2)
+	assert.NotEqual(t, chA1, chB)
+	assert.LessOrEqual(t, len(chA1), 63)
+	assert.True(t, strings.HasPrefix(chA1, "wippy_registry_head_"))
 }
 
 func TestHistoryRejectsParentlessNonRootVersionBeforeDatabaseAccess(t *testing.T) {
@@ -464,4 +477,82 @@ func TestPostgresHistory_ReferencedResolutionRoundTrips(t *testing.T) {
 	require.Equal(t, referenced, got)
 	require.Len(t, got.References, 1)
 	require.True(t, got.Valid())
+}
+
+func TestPostgresHistory_WatchHead_NotifyAcrossConnections(t *testing.T) {
+	dsn := os.Getenv("WIPPY_POSTGRES_HISTORY_TEST_DSN")
+	if strings.TrimSpace(dsn) == "" {
+		t.Skip("WIPPY_POSTGRES_HISTORY_TEST_DSN is not set")
+	}
+
+	schemaName := fmt.Sprintf("wippy_registry_watch_%d", os.Getpid())
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schemaName))
+	require.NoError(t, err)
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schemaName))
+	}()
+
+	writer, err := NewPostgres(dsn, schemaName, zap.NewNop())
+	require.NoError(t, err)
+	defer func() { _ = writer.Close() }()
+
+	peer, err := NewPostgres(dsn, schemaName, zap.NewNop())
+	require.NoError(t, err)
+	defer func() { _ = peer.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	observed := make(chan uint, 16)
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- peer.WatchHead(ctx, func(v registry.Version) {
+			observed <- v.ID()
+		})
+	}()
+
+	// Give LISTEN a moment to establish before committing.
+	time.Sleep(150 * time.Millisecond)
+
+	waitVersion := func(want uint) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case got := <-observed:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("peer WatchHead did not observe head version %d in time", want)
+			}
+		}
+	}
+
+	v0, err := writer.Head()
+	require.NoError(t, err)
+	v1 := version.FromParent(v0, 1)
+	require.NoError(t, writer.Save(v1, registry.ChangeSet{{
+		Kind: registry.EntryCreate,
+		Entry: registry.Entry{
+			ID:   registry.NewID("workflows", "run"),
+			Kind: "http.endpoint",
+			Data: payload.New(map[string]any{"path": "/api/v1/workflows/run"}),
+		},
+	}}, true))
+	waitVersion(1)
+
+	// CompareAndSetHead rollback also notifies peers.
+	require.NoError(t, writer.CompareAndSetHead(v1, v0))
+	waitVersion(0)
+
+	// SetHead also notifies peers.
+	require.NoError(t, writer.SetHead(v1))
+	waitVersion(1)
+
+	cancel()
+	require.NoError(t, <-watchDone)
 }

@@ -5,7 +5,9 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
-	_ "github.com/lib/pq" // Register PostgreSQL database driver
+	"github.com/lib/pq"
 	"github.com/wippyai/runtime/api/attrs"
 	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
@@ -28,15 +31,30 @@ import (
 	"go.uber.org/zap"
 )
 
-const defaultSchema = "wippy_registry"
+const (
+	defaultSchema            = "wippy_registry"
+	defaultHeadPollInterval  = 5 * time.Second
+	listenerMinReconnectWait = 250 * time.Millisecond
+	listenerMaxReconnectWait = 10 * time.Second
+)
 
 type History struct {
-	db      *sql.DB
-	handle  *codec.MsgpackHandle
-	log     *zap.Logger
-	queries postgresQueries
-	tables  postgresTables
-	mu      sync.RWMutex
+	db            *sql.DB
+	handle        *codec.MsgpackHandle
+	log           *zap.Logger
+	closedCh      chan struct{}
+	dsn           string
+	notifyChannel string
+	queries       postgresQueries
+	tables        postgresTables
+	pollInterval  time.Duration
+	closeOnce     sync.Once
+	mu            sync.RWMutex
+}
+
+func notifyChannelName(schemaName string) string {
+	sum := sha256.Sum256([]byte(schemaName))
+	return "wippy_registry_head_" + hex.EncodeToString(sum[:8])
 }
 
 type postgresTables struct {
@@ -68,6 +86,7 @@ type postgresQueries struct {
 	setHead              string
 	setInitialHead       string
 	updateHeadCAS        string
+	notifyHead           string
 	versionExists        string
 	replayChanges        string
 }
@@ -145,11 +164,15 @@ func NewPostgres(dsn string, schemaName string, log *zap.Logger) (*History, erro
 	}
 
 	h := &History{
-		db:      db,
-		handle:  newMsgpackHandle(),
-		log:     log,
-		queries: buildQueries(schemaName),
-		tables:  buildTables(schemaName),
+		db:            db,
+		handle:        newMsgpackHandle(),
+		log:           log,
+		dsn:           dsn,
+		notifyChannel: notifyChannelName(schemaName),
+		closedCh:      make(chan struct{}),
+		pollInterval:  defaultHeadPollInterval,
+		queries:       buildQueries(schemaName),
+		tables:        buildTables(schemaName),
 	}
 
 	if err := h.ensureRootVersion(); err != nil {
@@ -222,6 +245,7 @@ func buildQueries(schemaName string) postgresQueries {
 		setHead:              "UPDATE " + metadata + " SET value = $1 WHERE key = 'head' AND EXISTS (SELECT 1 FROM " + versions + " WHERE id = $2)",
 		setInitialHead:       "INSERT INTO " + metadata + " (key, value) VALUES ('head', '0') ON CONFLICT(key) DO NOTHING",
 		updateHeadCAS:        "UPDATE " + metadata + " SET value = $1 WHERE key = 'head' AND value = $2 AND EXISTS (SELECT 1 FROM " + versions + " WHERE id = $3)",
+		notifyHead:           "SELECT pg_notify($1, $2)",
 		versionExists:        "SELECT 1 FROM " + versions + " WHERE id = $1",
 		replayChanges: `WITH RECURSIVE lineage(id, parent_id) AS (
 			SELECT id, parent_id FROM ` + versions + ` WHERE id = $1
@@ -669,6 +693,9 @@ func (h *History) SaveWithDependencyResolution(v registry.Version, cs registry.C
 		if updated != 1 {
 			return NewUpdateHeadError(fmt.Errorf("history head changed: expected version %d", v.Previous().ID()))
 		}
+		if err := h.notifyHeadTx(ctx, tx, v.ID()); err != nil {
+			return NewUpdateHeadError(err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -779,7 +806,13 @@ func (h *History) SetHead(v registry.Version) error {
 	defer h.mu.Unlock()
 
 	ctx := context.Background()
-	result, err := h.db.ExecContext(ctx, h.queries.setHead, strconv.FormatUint(uint64(v.ID()), 10), v.ID())
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return NewBeginTransactionError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, h.queries.setHead, strconv.FormatUint(uint64(v.ID()), 10), v.ID())
 	if err != nil {
 		return NewSetHeadError(err)
 	}
@@ -789,6 +822,12 @@ func (h *History) SetHead(v registry.Version) error {
 	}
 	if updated != 1 {
 		return NewSetHeadError(fmt.Errorf("version %d does not exist", v.ID()))
+	}
+	if err := h.notifyHeadTx(ctx, tx, v.ID()); err != nil {
+		return NewSetHeadError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return NewCommitTransactionError(err)
 	}
 
 	return nil
@@ -857,12 +896,124 @@ func (h *History) compareAndSetHead(ctx context.Context, expected, target regist
 	if err != nil {
 		return err
 	}
+	if expected.ID() != target.ID() {
+		if err := h.notifyHeadTx(ctx, tx, target.ID()); err != nil {
+			return NewSetHeadError(err)
+		}
+	}
 
 	if err = tx.Commit(); err != nil {
 		return NewCommitTransactionError(err)
 	}
 	return nil
 }
+
+func (h *History) notifyHeadTx(ctx context.Context, tx *sql.Tx, versionID uint) error {
+	if h.notifyChannel == "" || h.queries.notifyHead == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, h.queries.notifyHead, h.notifyChannel, strconv.FormatUint(uint64(versionID), 10))
+	return err
+}
+
+// NotifyChannel returns the PostgreSQL LISTEN/NOTIFY channel scoped to this
+// history's schema.
+func (h *History) NotifyChannel() string {
+	return h.notifyChannel
+}
+
+// WatchHead subscribes to PostgreSQL LISTEN/NOTIFY on this schema's head
+// channel (with a periodic Head() poll fallback for poolers or missed events)
+// and invokes onHead whenever the stored head changes or after reconnect.
+func (h *History) WatchHead(ctx context.Context, onHead func(registry.Version)) error {
+	if onHead == nil {
+		return nil
+	}
+	if strings.TrimSpace(h.dsn) == "" {
+		return NewInvalidConfigError("history DSN is required")
+	}
+
+	log := h.log
+	if log == nil {
+		log = zap.NewNop()
+	}
+
+	pollInterval := h.pollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultHeadPollInterval
+	}
+
+	listener := pq.NewListener(h.dsn, listenerMinReconnectWait, listenerMaxReconnectWait, func(ev pq.ListenerEventType, err error) {
+		if err != nil {
+			log.Debug("postgres registry head listener event", zap.Int("event", int(ev)), zap.Error(err))
+		}
+	})
+	defer func() { _ = listener.Close() }()
+
+	listening := false
+	tryListen := func() {
+		if listening || ctx.Err() != nil {
+			return
+		}
+		if err := listener.Listen(h.notifyChannel); err != nil {
+			log.Warn("postgres registry LISTEN failed; falling back to polling until retry",
+				zap.String("channel", h.notifyChannel), zap.Error(err))
+			return
+		}
+		listening = true
+	}
+	tryListen()
+
+	var (
+		hasLast    bool
+		lastHeadID uint
+	)
+	if initial, err := h.Head(); err == nil {
+		hasLast = true
+		lastHeadID = initial.ID()
+	}
+
+	emit := func(force bool) {
+		if ctx.Err() != nil {
+			return
+		}
+		head, err := h.Head()
+		if err != nil {
+			log.Debug("postgres registry head poll failed", zap.Error(err))
+			return
+		}
+		if force || !hasLast || head.ID() != lastHeadID {
+			hasLast = true
+			lastHeadID = head.ID()
+			onHead(head)
+		}
+	}
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-h.closedCh:
+			return nil
+		case n, ok := <-listener.Notify:
+			if !ok {
+				return nil
+			}
+			// n == nil signals reconnect (possible missed notifications);
+			// non-nil signals an explicit pg_notify from a peer commit.
+			_ = n
+			emit(true)
+		case <-ticker.C:
+			tryListen()
+			emit(false)
+		}
+	}
+}
+
+var _ registry.HeadWatcher = (*History)(nil)
 
 func (h *History) ensureResolutionGraph(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -958,6 +1109,11 @@ func (h *History) rebindVersionResolution(ctx context.Context, tx *sql.Tx, versi
 }
 
 func (h *History) Close() error {
+	if h.closedCh != nil {
+		h.closeOnce.Do(func() {
+			close(h.closedCh)
+		})
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 

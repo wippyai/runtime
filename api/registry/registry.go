@@ -293,6 +293,22 @@ type (
 		CompareAndSetHead(expected, target Version) error
 	}
 
+	// HeadWatcher is an optional history capability for shared durable stores
+	// (such as PostgreSQL) that can notify peers when another node moves the
+	// stored history head. WatchHead blocks until ctx is canceled, invoking
+	// onHead whenever the stored head changes or may have changed after a
+	// connection reconnect.
+	HeadWatcher interface {
+		WatchHead(ctx context.Context, onHead func(Version)) error
+	}
+
+	// HeadSynchronizer is an optional registry capability that synchronizes
+	// the local resident registry state to the current head in a shared history
+	// without mutating the stored history head.
+	HeadSynchronizer interface {
+		SyncHead(ctx context.Context) error
+	}
+
 	// Runner defines how ChangeSets are applied to a State to produce a new State
 	Runner interface {
 		// Transition applies a given ChangeSet to a State and returns the

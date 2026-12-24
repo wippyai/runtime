@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -38,13 +39,18 @@ func Registry() boot.Component {
 // operations. A nil client retains the default registry and live credentials.
 func RegistryWithClient(client hubdeps.HubClient) boot.Component {
 	var histCloser io.Closer
+	var hist regapi.History
+	var reg *registry.Reg
 	var depHandler *hubdeps.DependencyHandler
+	var logger *zap.Logger
+	var watchCancel context.CancelFunc
+	var watchWG sync.WaitGroup
 
 	return boot.New(boot.P{
 		Name:      RegistryName,
 		DependsOn: []boot.Name{ArtifactName},
 		Load: func(ctx context.Context) (context.Context, error) {
-			logger := logapi.GetLogger(ctx).Named("registry")
+			logger = logapi.GetLogger(ctx).Named("registry")
 			bus := event.GetBus(ctx)
 
 			// Create dependency resolver with default patterns
@@ -61,7 +67,9 @@ func RegistryWithClient(client hubdeps.HubClient) boot.Component {
 			}
 
 			cfg := boot.GetConfig(ctx)
-			hist, closer, err := OpenRegistryHistory(cfg, logger.Named("history"))
+			var err error
+			var closer io.Closer
+			hist, closer, err = OpenRegistryHistory(cfg, logger.Named("history"))
 			if err != nil {
 				return nil, err
 			}
@@ -107,7 +115,7 @@ func RegistryWithClient(client hubdeps.HubClient) boot.Component {
 			}
 
 			// Create registry with resolver
-			reg := registry.NewRegistry(
+			reg = registry.NewRegistry(
 				hist,
 				runner.NewBusRunner(bus, logger.Named("runner"), stateBuilder,
 					runner.WithDispatchPolicy(runner.NewKindDispatchPolicy(internalKinds)),
@@ -138,7 +146,78 @@ func RegistryWithClient(client hubdeps.HubClient) boot.Component {
 
 			return ctx, nil
 		},
+		Start: func(ctx context.Context) error {
+			watcher, ok := hist.(regapi.HeadWatcher)
+			if !ok || reg == nil {
+				return nil
+			}
+			watchCtx, cancel := context.WithCancel(ctx)
+			watchCancel = cancel
+			syncCtx := regapi.WithDependencyAccess(watchCtx, regapi.DependencyAccessOnline)
+			syncTrigger := make(chan struct{}, 1)
+			signalSync := func() {
+				select {
+				case syncTrigger <- struct{}{}:
+				default:
+				}
+			}
+
+			watchWG.Add(2)
+			go func() {
+				defer watchWG.Done()
+				if err := watcher.WatchHead(watchCtx, func(_ regapi.Version) {
+					signalSync()
+				}); err != nil && watchCtx.Err() == nil {
+					logger.Warn("registry head watcher stopped with error", zap.Error(err))
+				}
+			}()
+			go func() {
+				defer watchWG.Done()
+				if !reg.WaitLoaded(watchCtx) {
+					return
+				}
+				syncOnce := func() bool {
+					if err := reg.SyncHead(syncCtx); err != nil {
+						if watchCtx.Err() == nil {
+							logger.Warn("failed to synchronize registry to shared head", zap.Error(err))
+						}
+						return false
+					}
+					return true
+				}
+				syncLoop := func() {
+					backoff := 250 * time.Millisecond
+					for !syncOnce() {
+						timer := time.NewTimer(backoff)
+						select {
+						case <-watchCtx.Done():
+							timer.Stop()
+							return
+						case <-timer.C:
+						}
+						if backoff < 5*time.Second {
+							backoff *= 2
+						}
+					}
+				}
+				// Initial catch-up for any commits that landed during boot LoadState.
+				syncLoop()
+				for {
+					select {
+					case <-watchCtx.Done():
+						return
+					case <-syncTrigger:
+						syncLoop()
+					}
+				}
+			}()
+			return nil
+		},
 		Stop: func(_ context.Context) error {
+			if watchCancel != nil {
+				watchCancel()
+			}
+			watchWG.Wait()
 			depHandler.Close()
 			if histCloser != nil {
 				return histCloser.Close()
