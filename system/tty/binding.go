@@ -32,7 +32,10 @@ func (b *binding) Resolve(ctx context.Context) (ttyapi.Port, error) {
 	if !ok {
 		return nil, ttyapi.ErrInvalidGrant
 	}
-	router := relay.GetNode(ctx)
+	router := relay.GetRouter(ctx)
+	if router == nil {
+		router = relay.GetNode(ctx)
+	}
 	if router == nil {
 		return nil, ttyapi.ErrServiceUnavailable
 	}

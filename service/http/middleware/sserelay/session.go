@@ -29,7 +29,7 @@ import (
 type Session struct {
 	connectedAt       time.Time
 	pidGen            process.PIDGenerator
-	node              relay.Node
+	node              relay.Receiver
 	topo              topology.Topology
 	transcoder        payload.Transcoder
 	ctx               context.Context
@@ -64,7 +64,7 @@ func NewSession(
 	config RelayCommand,
 	serverID registry.ID,
 	host relay.AttachableReceiver,
-	node relay.Node,
+	node relay.Receiver,
 	topo topology.Topology,
 	transcoder payload.Transcoder,
 	pidGen process.PIDGenerator,
