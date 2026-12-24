@@ -18,7 +18,7 @@ func TestRewriteDollarPlaceholders(t *testing.T) {
 		want string
 	}{
 		{name: "no dollar", in: "SELECT ?, ?", want: "SELECT ?, ?"},
-		{name: "in order", in: "SELECT $1, $2", want: "SELECT ?1, ?2"},
+		{name: "in order", in: "SELECT $1, $2", want: "SELECT $1, $2"},
 		{name: "out of order", in: "SELECT $2 AS a, $1 AS b", want: "SELECT ?2 AS a, ?1 AS b"},
 		{name: "repeated out of order", in: "SELECT $2 AS b, $1 AS a, $1 AS a2", want: "SELECT ?2 AS b, ?1 AS a, ?1 AS a2"},
 		{name: "gap", in: "SELECT $1 AS a, $3 AS c", want: "SELECT ?1 AS a, ?3 AS c"},
@@ -30,7 +30,9 @@ func TestRewriteDollarPlaceholders(t *testing.T) {
 		{name: "line comment", in: "-- $2 before $1\nSELECT $2, $1", want: "-- $2 before $1\nSELECT ?2, ?1"},
 		{name: "block comment", in: "/* $2 and $3 */ SELECT $2, $1", want: "/* $2 and $3 */ SELECT ?2, ?1"},
 		{name: "identifier containing dollar", in: "SELECT foo$1, v$2, $2, $1 FROM t", want: "SELECT foo$1, v$2, ?2, ?1 FROM t"},
-		{name: "named dollar parameter", in: "SELECT $name, $1foo, $1_a, $1(k), $1::ns, $2", want: "SELECT $name, $1foo, $1_a, $1(k), $1::ns, ?2"},
+		{name: "named dollar parameter", in: "SELECT $name, $1foo, $1_a, $1(k), $1::ns, $2", want: "SELECT $name, $1foo, $1_a, $1(k), $1::ns, $2"},
+		{name: "quoted markers", in: "SELECT '? : @', $2, $1 /* ? */", want: "SELECT '? : @', ?2, ?1 /* ? */"},
+		{name: "late mixed parameter", in: "SELECT $2, $1, :name", want: "SELECT $2, $1, :name"},
 		{name: "adjacent operators", in: "SELECT ($2+$1), $10-$2", want: "SELECT (?2+?1), ?10-?2"},
 	}
 	for _, tc := range cases {
@@ -158,4 +160,30 @@ func TestDollarPlaceholdersBindByNumber(t *testing.T) {
 		require.Equal(t, "one", txB)
 		require.NoError(t, tx.Rollback())
 	})
+}
+
+func TestMixedSQLiteParameterSlots(t *testing.T) {
+	db, err := Open(":memory:", defaultCheckpoint())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	for _, query := range []string{"SELECT ?, $1", "SELECT :value, $1", "SELECT @value, $1", "SELECT $name, $1", "SELECT ?1, $1", "SELECT $2, ?"} {
+		t.Run(query, func(t *testing.T) {
+			var a, b string
+			require.NoError(t, db.QueryRowContext(t.Context(), query, "x", "y").Scan(&a, &b))
+			require.Equal(t, "x", a)
+			require.Equal(t, "y", b)
+		})
+	}
+}
+
+func TestDollarPlaceholdersPreserveExistingColumnNames(t *testing.T) {
+	db, err := Open(":memory:", defaultCheckpoint())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	rows, err := db.QueryContext(t.Context(), "SELECT $1, $2, $1", "x", "y")
+	require.NoError(t, err)
+	defer rows.Close()
+	names, err := rows.Columns()
+	require.NoError(t, err)
+	require.Equal(t, []string{"$1", "$2", "$1"}, names)
 }
