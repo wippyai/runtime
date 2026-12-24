@@ -330,25 +330,27 @@ func TestLoadState_SharedHistoryCatchesUpWhenHeadAdvancesDuringBoot(t *testing.T
 func TestApply_SharedHistoryRetriesOnConcurrentVersionConflict(t *testing.T) {
 	ctx := context.Background()
 	hist := newSharedWatchHistory()
+	v0 := version.New(regapi.RootVersion)
 
 	peer1, _ := newPeerRegistry(hist)
+	require.NoError(t, peer1.LoadState(ctx, nil, v0))
 	entry1 := regapi.Entry{ID: regapi.NewID("security", "scope_a"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "a"})}
 	entry2 := regapi.Entry{ID: regapi.NewID("security", "scope_b"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "b"})}
 
 	peer2Base := &recordingTransitionRunner{}
-	peer2Runner := &hookTransitionRunner{
-		base: peer2Base,
-		onCall: func() {
-			// While peer2 is mid-Transition on v0 (having allocated v1), peer1
-			// wins v1 in the shared history.
-			v1, err := peer1.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry1}})
-			require.NoError(t, err)
-			require.Equal(t, uint(1), v1.ID())
-		},
-	}
+	peer2Runner := &hookTransitionRunner{base: peer2Base}
 	resolver := topology.NewResolver()
 	builder := topology.NewStateBuilder(zap.NewNop(), resolver)
 	peer2 := NewRegistry(hist, peer2Runner, builder, resolver, zap.NewNop())
+	require.NoError(t, peer2.LoadState(ctx, nil, v0))
+
+	peer2Runner.onCall = func() {
+		// While peer2 is mid-Transition on v0 (having allocated v1), peer1
+		// wins v1 in the shared history.
+		v1, err := peer1.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry1}})
+		require.NoError(t, err)
+		require.Equal(t, uint(1), v1.ID())
+	}
 
 	v2, err := peer2.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry2}})
 	require.NoError(t, err)
@@ -371,22 +373,24 @@ func TestApply_SharedHistoryRetriesOnConcurrentVersionConflict(t *testing.T) {
 func TestApplyAt_ReturnsRetryableConflictWithoutAutoRetry(t *testing.T) {
 	ctx := context.Background()
 	hist := newSharedWatchHistory()
+	v0 := version.New(regapi.RootVersion)
 
 	peer1, _ := newPeerRegistry(hist)
+	require.NoError(t, peer1.LoadState(ctx, nil, v0))
 	entry1 := regapi.Entry{ID: regapi.NewID("security", "pinned_a"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "a"})}
 	entry2 := regapi.Entry{ID: regapi.NewID("security", "pinned_b"), Kind: "security.policy", Data: payload.New(map[string]any{"scope": "b"})}
 
 	peer2Base := &recordingTransitionRunner{}
-	peer2Runner := &hookTransitionRunner{
-		base: peer2Base,
-		onCall: func() {
-			_, err := peer1.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry1}})
-			require.NoError(t, err)
-		},
-	}
+	peer2Runner := &hookTransitionRunner{base: peer2Base}
 	resolver := topology.NewResolver()
 	builder := topology.NewStateBuilder(zap.NewNop(), resolver)
 	peer2 := NewRegistry(hist, peer2Runner, builder, resolver, zap.NewNop())
+	require.NoError(t, peer2.LoadState(ctx, nil, v0))
+
+	peer2Runner.onCall = func() {
+		_, err := peer1.Apply(ctx, regapi.ChangeSet{{Kind: regapi.EntryCreate, Entry: entry1}})
+		require.NoError(t, err)
+	}
 
 	base, err := peer2.Current()
 	require.NoError(t, err)
