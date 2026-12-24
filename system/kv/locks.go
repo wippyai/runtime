@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	ctxapi "github.com/wippyai/runtime/api/context"
 	"github.com/wippyai/runtime/api/pid"
@@ -113,16 +114,48 @@ func NewLockService(engine kvapi.Engine, topo topology.Topology, localNode strin
 func lockKey(name string) string { return lockPrefix + name }
 
 // Acquire takes the lock for holder if free; returns true when acquired.
+// Pre-tracks and monitors local holders before proposing so an uncertain Raft
+// write (e.g. forwarded write timing out during leader failover after commit)
+// is reconciled against the leader and never leaves an orphaned lock if holder
+// exits.
 func (s *LockService) Acquire(name string, holder pid.PID) (bool, error) {
-	_, stored, err := s.engine.SetIfAbsent(lockKey(name), []byte(holder.String()))
-	if err != nil {
-		return false, err
-	}
-	if stored {
+	const maxUncertainRetries = 3
+	for attempt := 0; attempt < maxUncertainRetries; attempt++ {
 		s.trackHeld(holder, name)
 		s.monitor(holder)
+		_, stored, err := s.engine.SetIfAbsent(lockKey(name), []byte(holder.String()))
+		if err == nil {
+			if !stored {
+				s.untrackHeld(holder, name)
+			}
+			return stored, nil
+		}
+		if errors.Is(err, kvapi.ErrKVClosed) {
+			return false, err
+		}
+		e, gerr := s.get(lockKey(name))
+		if gerr == nil {
+			if string(e.Value) == holder.String() {
+				return true, nil
+			}
+			s.untrackHeld(holder, name)
+			return false, nil
+		}
+		if errors.Is(gerr, kvapi.ErrKeyNotFound) {
+			// The uncertain write provably did not commit; SetIfAbsent is
+			// idempotent for the same holder, so retry on the new leader.
+			if attempt+1 < maxUncertainRetries {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			s.untrackHeld(holder, name)
+			return false, err
+		}
+		// Reconciliation failed (quorum unavailable); leave holder tracked and
+		// monitored so ReapPID cleans up if the write did commit and holder exits.
+		return false, err
 	}
-	return stored, nil
+	return false, nil
 }
 
 // Release frees the lock iff held by holder; returns true when released. The

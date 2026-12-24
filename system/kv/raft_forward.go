@@ -337,29 +337,75 @@ func (e *RaftEngine) sendForward(leaderNode string, data []byte, hop byte) (appl
 		return applyResult{}, err
 	}
 
-	select {
-	case res := <-ch:
-		if errors.Is(res.Err, errForwardNotLeader) {
-			return applyResult{}, errForwardNotLeader
+	timer := time.NewTimer(e.forwardWait)
+	defer timer.Stop()
+
+	obs, hasObs := e.raft.(leadershipObserver)
+	var leaderChanged <-chan struct{}
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
 		}
-		return res, nil
-	case <-time.After(e.forwardWait):
-		// Final non-blocking check: a response that arrived simultaneously with
-		// the timeout must not be dropped (else an applied write is mistaken for a
-		// timeout). A genuine timeout returns errForwardTimeout, which the caller
-		// does NOT retry — the write may have committed, so retrying could
-		// double-apply.
+	}()
+	armLeadershipWatch := func() {
+		if !hasObs || graceTimer != nil {
+			leaderChanged = nil
+			return
+		}
+		l := obs.ObserveLeadership()
+		if l.LeaderID != "" && l.LeaderID != leaderNode {
+			grace := 500 * time.Millisecond
+			if e.forwardWait < grace {
+				grace = e.forwardWait
+			}
+			graceTimer = time.NewTimer(grace)
+			graceCh = graceTimer.C
+			leaderChanged = nil
+			return
+		}
+		leaderChanged = l.Changed
+	}
+	armLeadershipWatch()
+
+	for {
 		select {
 		case res := <-ch:
 			if errors.Is(res.Err, errForwardNotLeader) {
 				return applyResult{}, errForwardNotLeader
 			}
 			return res, nil
-		default:
-			return applyResult{}, errForwardTimeout
+		case <-leaderChanged:
+			armLeadershipWatch()
+		case <-graceCh:
+			select {
+			case res := <-ch:
+				if errors.Is(res.Err, errForwardNotLeader) {
+					return applyResult{}, errForwardNotLeader
+				}
+				return res, nil
+			default:
+				return applyResult{}, errForwardTimeout
+			}
+		case <-timer.C:
+			// Final non-blocking check: a response that arrived simultaneously with
+			// the timeout must not be dropped (else an applied write is mistaken for a
+			// timeout). A genuine timeout returns errForwardTimeout, which the caller
+			// does NOT retry — the write may have committed, so retrying could
+			// double-apply.
+			select {
+			case res := <-ch:
+				if errors.Is(res.Err, errForwardNotLeader) {
+					return applyResult{}, errForwardNotLeader
+				}
+				return res, nil
+			default:
+				return applyResult{}, errForwardTimeout
+			}
+		case <-e.ctx.Done():
+			return applyResult{}, staticErr("kv: engine stopped")
 		}
-	case <-e.ctx.Done():
-		return applyResult{}, staticErr("kv: engine stopped")
 	}
 }
 
@@ -455,18 +501,61 @@ func (e *RaftEngine) sendRead(leaderNode, key string, hop byte) (readResult, err
 		relay.ReleasePackage(pkg)
 		return readResult{}, err
 	}
-	select {
-	case res := <-ch:
-		return res, nil
-	case <-time.After(e.forwardWait):
+	timer := time.NewTimer(e.forwardWait)
+	defer timer.Stop()
+
+	obs, hasObs := e.raft.(leadershipObserver)
+	var leaderChanged <-chan struct{}
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+	armLeadershipWatch := func() {
+		if !hasObs || graceTimer != nil {
+			leaderChanged = nil
+			return
+		}
+		l := obs.ObserveLeadership()
+		if l.LeaderID != "" && l.LeaderID != leaderNode {
+			grace := 200 * time.Millisecond
+			if e.forwardWait < grace {
+				grace = e.forwardWait
+			}
+			graceTimer = time.NewTimer(grace)
+			graceCh = graceTimer.C
+			leaderChanged = nil
+			return
+		}
+		leaderChanged = l.Changed
+	}
+	armLeadershipWatch()
+
+	for {
 		select {
 		case res := <-ch:
 			return res, nil
-		default:
-			return readResult{err: errForwardNotLeader}, nil
+		case <-leaderChanged:
+			armLeadershipWatch()
+		case <-graceCh:
+			select {
+			case res := <-ch:
+				return res, nil
+			default:
+				return readResult{err: errForwardNotLeader}, nil
+			}
+		case <-timer.C:
+			select {
+			case res := <-ch:
+				return res, nil
+			default:
+				return readResult{err: errForwardNotLeader}, nil
+			}
+		case <-e.ctx.Done():
+			return readResult{}, staticErr("kv: engine stopped")
 		}
-	case <-e.ctx.Done():
-		return readResult{}, staticErr("kv: engine stopped")
 	}
 }
 

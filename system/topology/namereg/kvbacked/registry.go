@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
 	"github.com/wippyai/runtime/api/pid"
@@ -36,6 +37,15 @@ const (
 // ResolveFunc awards a contested name to the incoming claimant. Exhaustion under
 // sustained contention returns a retryable error rather than a hard failure.
 const maxResolveRetries = 32
+
+// maxUncertainRegisterRetries bounds retries when a Consistent register
+// receives an ambiguous transport/leadership error and leader verification
+// proves the write did not commit.
+const maxUncertainRegisterRetries = 3
+
+// reapRetryDeadline bounds background retries when a local process exits during
+// a transient Raft leader election and its initial reap Txn fails.
+const reapRetryDeadline = 15 * time.Second
 
 func activeKey(name string) string { return activePrefix + name }
 
@@ -278,7 +288,7 @@ func (s *Service) Register(ctx context.Context, name string, p pid.PID) (pid.PID
 func (s *Service) RegisterScope(ctx context.Context, name string, p pid.PID, mode globalapi.RegistrationMode) (globalapi.RegisterOutcome, error) {
 	switch mode {
 	case globalapi.Consistent:
-		return s.registerConsistent(name, p)
+		return s.registerConsistent(ctx, name, p)
 	case globalapi.Strong:
 		return s.registerStrong(ctx, name, p)
 	default:
@@ -286,7 +296,57 @@ func (s *Service) RegisterScope(ctx context.Context, name string, p pid.PID, mod
 	}
 }
 
-func (s *Service) registerConsistent(name string, p pid.PID) (globalapi.RegisterOutcome, error) {
+// checkConsistentConflict performs a read-only fast path before proposing a Raft
+// write when the local replica already shows another owner. Confirming against
+// the leader avoids appending failed CondAbsent Txn entries to the Raft log
+// when standby processes contend on an already-owned singleton name.
+func (s *Service) checkConsistentConflict(name string, incoming pid.PID) (globalapi.RegisterOutcome, bool, error) {
+	localEnt, err := s.engine.Get(activeKey(name))
+	if err != nil {
+		return globalapi.RegisterOutcome{}, false, nil
+	}
+	localAV, derr := decodeActive(localEnt.Value)
+	if derr != nil || localAV.PID == incoming.String() {
+		return globalapi.RegisterOutcome{}, false, nil
+	}
+	e := localEnt
+	if s.leaderRead != nil {
+		le, lerr := s.leaderRead.GetViaLeader(activeKey(name))
+		if lerr != nil {
+			return globalapi.RegisterOutcome{}, false, nil
+		}
+		e = le
+	}
+	av, derr := decodeActive(e.Value)
+	if derr != nil {
+		return globalapi.RegisterOutcome{}, false, nil
+	}
+	existing, perr := pid.ParsePID(av.PID)
+	if perr != nil {
+		return globalapi.RegisterOutcome{}, false, nil
+	}
+	if existing.String() == incoming.String() {
+		s.trackOwned(incoming, name)
+		s.monitor(incoming)
+		return globalapi.RegisterOutcome{PID: incoming, Epoch: e.Epoch, State: globalapi.RegisterStateActive}, true, nil
+	}
+	if av.Strong {
+		return globalapi.RegisterOutcome{ExistingPID: existing}, true, globalapi.ErrNameAlreadyRegistered
+	}
+	winner := s.resolve(name, existing, incoming)
+	if winner.String() == existing.String() {
+		return globalapi.RegisterOutcome{PID: existing, ExistingPID: existing}, true, globalapi.ErrNameAlreadyRegistered
+	}
+	return globalapi.RegisterOutcome{}, false, nil
+}
+
+func (s *Service) registerConsistent(ctx context.Context, name string, p pid.PID) (globalapi.RegisterOutcome, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if out, handled, err := s.checkConsistentConflict(name, p); handled {
+		return out, err
+	}
 	inc := s.incarnationFor(p)
 	val, err := encode(activeValue{PID: p.String(), Name: name, Incarnation: inc})
 	if err != nil {
@@ -297,47 +357,109 @@ func (s *Service) registerConsistent(name string, p pid.PID) (globalapi.Register
 		return globalapi.RegisterOutcome{}, err
 	}
 
-	committed, err := s.engine.Txn([]kvapi.TxnOp{
-		// A STRONG reservation in flight for this name blocks a CONSISTENT bind
-		// Strong and Consistent share the global owner record: a pending Strong
-		// attempt owns this global name until it promotes or expires.
-		{Kind: kvapi.TxnCheck, Cond: kvapi.CondAbsent, Key: pendingKey(name)},
-		{Kind: kvapi.TxnPut, Cond: kvapi.CondAbsent, Key: activeKey(name), Value: val},
-		{Kind: kvapi.TxnPut, Cond: kvapi.CondAny, Key: pidIndexKey(p, name), Value: idx},
-		{Kind: kvapi.TxnPut, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name), Value: idx},
-	})
-	if err != nil {
-		return globalapi.RegisterOutcome{}, err
-	}
-	if committed {
-		s.trackOwned(p, name)
-		e, gerr := s.get(activeKey(name))
-		if gerr != nil {
-			return globalapi.RegisterOutcome{}, gerr
+	for attempt := 0; attempt < maxUncertainRegisterRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return globalapi.RegisterOutcome{}, err
 		}
+		// Track and monitor local ownership BEFORE proposing the Raft Txn so
+		// an uncertain write (e.g. forwarded write timing out after commit
+		// during leader failover) is always reaped if p exits.
+		s.trackOwned(p, name)
 		s.monitor(p)
-		return globalapi.RegisterOutcome{PID: p, Epoch: e.Epoch, State: globalapi.RegisterStateActive}, nil
+
+		committed, err := s.engine.Txn([]kvapi.TxnOp{
+			// A STRONG reservation in flight for this name blocks a CONSISTENT bind
+			// Strong and Consistent share the global owner record: a pending Strong
+			// attempt owns this global name until it promotes or expires.
+			{Kind: kvapi.TxnCheck, Cond: kvapi.CondAbsent, Key: pendingKey(name)},
+			{Kind: kvapi.TxnPut, Cond: kvapi.CondAbsent, Key: activeKey(name), Value: val},
+			{Kind: kvapi.TxnPut, Cond: kvapi.CondAny, Key: pidIndexKey(p, name), Value: idx},
+			{Kind: kvapi.TxnPut, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name), Value: idx},
+		})
+		if err != nil {
+			if errors.Is(err, kvapi.ErrKVClosed) || ctx.Err() != nil {
+				return globalapi.RegisterOutcome{}, err
+			}
+			// Reconcile the uncertain outcome against the leader. Because the
+			// Txn guards CondAbsent on both pending and active keys, a write
+			// that committed returns Active (never crashing the caller or
+			// leaking an owner), a conflict enters resolveConflict, and a
+			// provably uncommitted write can safely retry on the new leader.
+			e, gerr := s.get(activeKey(name))
+			if gerr == nil {
+				av, derr := decodeActive(e.Value)
+				if derr == nil && av.PID == p.String() && (inc == 0 || av.Incarnation == inc) {
+					return globalapi.RegisterOutcome{PID: p, Epoch: e.Epoch, State: globalapi.RegisterStateActive}, nil
+				}
+				s.untrackOwned(p, name)
+				return s.resolveConflict(ctx, name, p)
+			}
+			if errors.Is(gerr, kvapi.ErrKeyNotFound) {
+				if pe, perr := s.get(pendingKey(name)); perr == nil {
+					s.untrackOwned(p, name)
+					existing := pid.PID{}
+					if ph, derr := decodePending(pe.Value); derr == nil {
+						existing, _ = pid.ParsePID(ph.PID)
+					}
+					return globalapi.RegisterOutcome{ExistingPID: existing}, globalapi.ErrPendingConflict
+				}
+				if attempt+1 < maxUncertainRegisterRetries {
+					timer := time.NewTimer(50 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return globalapi.RegisterOutcome{}, ctx.Err()
+					case <-timer.C:
+					}
+					continue
+				}
+				s.untrackOwned(p, name)
+				return globalapi.RegisterOutcome{}, err
+			}
+			// Leader read also failed; keep p tracked and monitored so exit
+			// reaping cleans up if the uncertain Txn did commit.
+			return globalapi.RegisterOutcome{}, err
+		}
+		if committed {
+			return s.committedOutcome(name, p), nil
+		}
+		return s.resolveConflict(ctx, name, p)
 	}
-	return s.resolveConflict(name, p)
+	return globalapi.RegisterOutcome{}, globalapi.ErrNotReady
+}
+
+// committedOutcome reads the committed epoch for a newly registered binding.
+// Because the Txn already succeeded, a transient post-commit read failure must
+// never fail the registration and orphan the committed binding.
+func (s *Service) committedOutcome(name string, p pid.PID) globalapi.RegisterOutcome {
+	for i := 0; i < 3; i++ {
+		if e, err := s.get(activeKey(name)); err == nil {
+			return globalapi.RegisterOutcome{PID: p, Epoch: e.Epoch, State: globalapi.RegisterStateActive}
+		}
+	}
+	if e, err := s.engine.Get(activeKey(name)); err == nil {
+		return globalapi.RegisterOutcome{PID: p, Epoch: e.Epoch, State: globalapi.RegisterStateActive}
+	}
+	return globalapi.RegisterOutcome{PID: p, State: globalapi.RegisterStateActive}
 }
 
 // resolveConflict handles a contested Consistent register: dedupe on identical
 // PID, otherwise consult ResolveFunc and CAS-swap if the incoming claimant wins.
-func (s *Service) resolveConflict(name string, incoming pid.PID) (globalapi.RegisterOutcome, error) {
+func (s *Service) resolveConflict(ctx context.Context, name string, incoming pid.PID) (globalapi.RegisterOutcome, error) {
 	for attempt := 0; attempt < maxResolveRetries; attempt++ {
 		e, err := s.get(activeKey(name))
 		if errors.Is(err, kvapi.ErrKeyNotFound) {
 			// Active absent but the register was rejected: a STRONG reservation is
 			// pending for this name. Report it rather than re-registering forever.
 			if pe, perr := s.get(pendingKey(name)); perr == nil {
+				s.untrackOwned(incoming, name)
 				existing := pid.PID{}
 				if ph, derr := decodePending(pe.Value); derr == nil {
 					existing, _ = pid.ParsePID(ph.PID)
 				}
 				return globalapi.RegisterOutcome{ExistingPID: existing}, globalapi.ErrPendingConflict
 			}
-			out, rerr := s.registerConsistent(name, incoming)
-			return out, rerr
+			return s.registerConsistent(ctx, name, incoming)
 		}
 		if err != nil {
 			return globalapi.RegisterOutcome{}, err
@@ -356,29 +478,36 @@ func (s *Service) resolveConflict(name string, incoming pid.PID) (globalapi.Regi
 			return globalapi.RegisterOutcome{PID: incoming, Epoch: e.Epoch, State: globalapi.RegisterStateActive}, nil
 		}
 		if av.Strong {
+			s.untrackOwned(incoming, name)
 			// Precedence: a CONSISTENT register can never displace a STRONG owner,
 			// regardless of what a custom ResolveFunc returns.
 			return globalapi.RegisterOutcome{ExistingPID: existing}, globalapi.ErrNameAlreadyRegistered
 		}
 		winner := s.resolve(name, existing, incoming)
 		if winner.String() == existing.String() {
+			s.untrackOwned(incoming, name)
 			return globalapi.RegisterOutcome{PID: existing, ExistingPID: existing}, globalapi.ErrNameAlreadyRegistered
 		}
+		s.trackOwned(incoming, name)
+		s.monitor(incoming)
 		swapped, serr := s.swapOwner(name, e.Version, existing, incoming)
 		if serr != nil {
+			if !errors.Is(serr, kvapi.ErrKVClosed) {
+				if ne, gerr := s.get(activeKey(name)); gerr == nil {
+					if nav, nderr := decodeActive(ne.Value); nderr == nil && nav.PID == incoming.String() {
+						s.untrackOwned(existing, name)
+						return globalapi.RegisterOutcome{PID: incoming, Epoch: ne.Epoch, State: globalapi.RegisterStateActive}, nil
+					}
+				}
+			}
 			return globalapi.RegisterOutcome{}, serr
 		}
 		if swapped {
 			s.untrackOwned(existing, name)
-			s.trackOwned(incoming, name)
-			ne, gerr := s.get(activeKey(name))
-			if gerr != nil {
-				return globalapi.RegisterOutcome{}, gerr
-			}
-			s.monitor(incoming)
-			return globalapi.RegisterOutcome{PID: incoming, Epoch: ne.Epoch, State: globalapi.RegisterStateActive}, nil
+			return s.committedOutcome(name, incoming), nil
 		}
 	}
+	s.untrackOwned(incoming, name)
 	return globalapi.RegisterOutcome{}, globalapi.ErrNotReady
 }
 
@@ -681,14 +810,31 @@ func (s *Service) reap(base string) {
 // deleteBinding reaps p's binding for name. p's stale reverse-index keys are
 // always removed, but the active binding is deleted only if it still belongs to
 // p (version-guarded) — so reaping a dead PID never clobbers a name that a live
-// PID has since taken over.
+// PID has since taken over. When a transient Raft/KV error prevents immediate
+// reaping on a replicated engine (e.g. process exit during leader election), a
+// bounded background retry finishes reaping without blocking the relay pump.
 func (s *Service) deleteBinding(p pid.PID, name string) {
+	if s.deleteBindingOnce(p, name) || s.localOnly() {
+		return
+	}
+	go s.retryDeleteBinding(p, name)
+}
+
+func (s *Service) deleteBindingOnce(p pid.PID, name string) bool {
 	for attempt := 0; attempt < 4; attempt++ {
 		ops := []kvapi.TxnOp{
 			{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: pidIndexKey(p, name)},
 			{Kind: kvapi.TxnDelete, Cond: kvapi.CondAny, Key: nodeIndexKey(p, name)},
 		}
-		if e, err := s.get(activeKey(name)); err == nil {
+		e, gerr := s.get(activeKey(name))
+		if gerr != nil && !errors.Is(gerr, kvapi.ErrKeyNotFound) {
+			if errors.Is(gerr, kvapi.ErrKVClosed) {
+				return true
+			}
+			s.logger.Debug("kvreg reap active lookup failed", zap.String("name", name), zap.Error(gerr))
+			return false
+		}
+		if gerr == nil {
 			if av, derr := decodeActive(e.Value); derr == nil {
 				if owner, perr := pid.ParsePID(av.PID); perr == nil && owner.String() == p.String() {
 					ops = append(ops,
@@ -700,12 +846,43 @@ func (s *Service) deleteBinding(p pid.PID, name string) {
 		}
 		committed, err := s.engine.Txn(ops)
 		if err != nil {
+			if errors.Is(err, kvapi.ErrKVClosed) {
+				return true
+			}
 			s.logger.Debug("kvreg reap delete failed", zap.String("name", name), zap.Error(err))
-			return
+			return false
 		}
 		if committed {
 			s.untrackOwned(p, name)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) retryDeleteBinding(p pid.PID, name string) {
+	deadline := time.Now().Add(reapRetryDeadline)
+	backoff := 50 * time.Millisecond
+	for time.Now().Before(deadline) {
+		timer := time.NewTimer(backoff)
+		if run := s.reconciler.Load(); run != nil {
+			select {
+			case <-run.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		} else {
+			<-timer.C
+		}
+		if s.deleteBindingOnce(p, name) {
 			return
+		}
+		if backoff < 500*time.Millisecond {
+			backoff *= 2
+			if backoff > 500*time.Millisecond {
+				backoff = 500 * time.Millisecond
+			}
 		}
 	}
 }

@@ -968,7 +968,7 @@ func (n *Node) translateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, hraft.ErrNotLeader) {
+	if errors.Is(err, hraft.ErrNotLeader) || errors.Is(err, hraft.ErrLeadershipTransferInProgress) {
 		return raftapi.ErrNotLeader
 	}
 	if errors.Is(err, hraft.ErrLeadershipLost) {
