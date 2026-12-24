@@ -28,6 +28,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -99,6 +100,7 @@ end
 func asyncCancellationHistory(t *testing.T, dc converter.DataConverter, workflowName string) *historypb.History {
 	t.Helper()
 	queue := &taskqueuepb.TaskQueue{Name: "async-cancel-replay"}
+	// The SDK processes event payloads concurrently. Give each event its own copy as on the wire.
 	result, err := dc.ToPayloads(payload.Payloads{payload.NewString("done")})
 	require.NoError(t, err)
 	return &historypb.History{Events: []*historypb.HistoryEvent{
@@ -173,7 +175,7 @@ func asyncCancellationHistory(t *testing.T, dc converter.DataConverter, workflow
 		{EventId: 19, EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
 			Attributes: &historypb.HistoryEvent_WorkflowExecutionCompletedEventAttributes{
 				WorkflowExecutionCompletedEventAttributes: &historypb.WorkflowExecutionCompletedEventAttributes{
-					WorkflowTaskCompletedEventId: 18, Result: result,
+					WorkflowTaskCompletedEventId: 18, Result: proto.CloneOf(result),
 				}}},
 	}}
 }
