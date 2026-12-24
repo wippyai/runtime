@@ -62,6 +62,8 @@ func (f *observableFakeRaft) Leader() (raftapi.ServerID, raftapi.ServerAddress, 
 
 func (f *observableFakeRaft) Barrier(_ time.Duration) error { return nil }
 
+func (f *observableFakeRaft) CommitIndex() uint64 { return 1 }
+
 func (f *observableFakeRaft) ObserveLeadership() raftapi.Leadership {
 	f.mu.Lock()
 	defer f.mu.Unlock()
