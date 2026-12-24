@@ -113,18 +113,22 @@ type RelayManager struct {
 	appCtx     context.Context
 	logger     *zap.Logger
 	pidGen     process.PIDGenerator
-	node       relay.Node
+	node       relay.Receiver
 	topo       topology.Topology
 	transcoder payload.Transcoder
 }
 
 // NewWebSocketRelay creates a new WebSocket relay manager
 func NewWebSocketRelay(ctx context.Context, logger *zap.Logger, pidGen process.PIDGenerator) *RelayManager {
+	sender := relay.GetRouter(ctx)
+	if sender == nil {
+		sender = relay.GetNode(ctx)
+	}
 	return &RelayManager{
 		appCtx:     ctx,
 		logger:     logger,
 		pidGen:     pidGen,
-		node:       relay.GetNode(ctx),
+		node:       sender,
 		topo:       topology.GetTopology(ctx),
 		transcoder: payload.GetTranscoder(ctx),
 	}

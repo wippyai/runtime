@@ -32,7 +32,7 @@ type sessionFactory func(
 	config RelayCommand,
 	serverID registry.ID,
 	host relay.AttachableReceiver,
-	node relay.Node,
+	node relay.Receiver,
 	topo topology.Topology,
 	transcoder payload.Transcoder,
 	pidGen process.PIDGenerator,
@@ -85,7 +85,7 @@ type RelayManager struct {
 	appCtx     context.Context
 	logger     *zap.Logger
 	pidGen     process.PIDGenerator
-	node       relay.Node
+	node       relay.Receiver
 	topo       topology.Topology
 	transcoder payload.Transcoder
 	newSession sessionFactory
@@ -96,11 +96,15 @@ func NewSSERelay(ctx context.Context, logger *zap.Logger, pidGen process.PIDGene
 	if logger == nil {
 		logger = zap.NewNop()
 	}
+	sender := relay.GetRouter(ctx)
+	if sender == nil {
+		sender = relay.GetNode(ctx)
+	}
 	return &RelayManager{
 		appCtx:     ctx,
 		logger:     logger,
 		pidGen:     pidGen,
-		node:       relay.GetNode(ctx),
+		node:       sender,
 		topo:       topology.GetTopology(ctx),
 		transcoder: payload.GetTranscoder(ctx),
 		newSession: func(
@@ -108,7 +112,7 @@ func NewSSERelay(ctx context.Context, logger *zap.Logger, pidGen process.PIDGene
 			config RelayCommand,
 			serverID registry.ID,
 			host relay.AttachableReceiver,
-			node relay.Node,
+			node relay.Receiver,
 			topo topology.Topology,
 			transcoder payload.Transcoder,
 			pidGen process.PIDGenerator,

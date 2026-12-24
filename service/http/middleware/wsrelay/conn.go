@@ -32,7 +32,7 @@ type Connection struct {
 	closeReason         atomic.Value
 	frameCtx            contextapi.FrameContext
 	host                relay.AttachableReceiver
-	node                relay.Node
+	node                relay.Receiver
 	topo                topology.Topology
 	transcoder          payload.Transcoder
 	logger              *zap.Logger
@@ -61,7 +61,7 @@ func NewConnection(
 	messageTopic relay.Topic,
 	serverID registry.ID,
 	host relay.AttachableReceiver,
-	node relay.Node,
+	node relay.Receiver,
 	topo topology.Topology,
 	transcoder payload.Transcoder,
 	pidGen process.PIDGenerator,
@@ -620,6 +620,7 @@ func (c *Connection) sendHeartbeat() {
 	)
 
 	if err := c.node.Send(heartbeatMsg); err != nil {
+		relay.ReleasePackage(heartbeatMsg)
 		c.logger.Warn("error sending heartbeat", zap.Error(err))
 	}
 }
