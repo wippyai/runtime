@@ -4,11 +4,13 @@ package kv
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	raftapi "github.com/wippyai/runtime/api/cluster/raft"
+	apierror "github.com/wippyai/runtime/api/error"
 )
 
 func TestRaftEngine_ErrToKindMapsNoLeaderToRetryableNotLeader(t *testing.T) {
@@ -18,6 +20,11 @@ func TestRaftEngine_ErrToKindMapsNoLeaderToRetryableNotLeader(t *testing.T) {
 		require.Empty(t, msg)
 		require.ErrorIs(t, kindToErr(kind, msg), errForwardNotLeader)
 	}
+
+	var apiErr apierror.Error
+	require.True(t, errors.As(errNoForwardLeader, &apiErr))
+	require.Equal(t, apierror.Unavailable, apiErr.Kind())
+	require.Equal(t, apierror.True, apiErr.Retryable())
 }
 
 // TestRaftEngine_FallbackForwardSkipsPeerWithoutLeaderAndSucceedsOnLivePeer

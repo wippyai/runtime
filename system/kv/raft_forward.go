@@ -9,6 +9,7 @@ import (
 	"time"
 
 	raftapi "github.com/wippyai/runtime/api/cluster/raft"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/relay"
@@ -78,7 +79,7 @@ var errForwardNotLeader = staticErr("kv: forwarded write reached a non-leader")
 var errForwardTimeout = staticErr("kv: forwarded write timed out")
 
 // errNoForwardLeader is returned when no leader can be resolved within retries.
-var errNoForwardLeader = staticErr("kv: no raft leader for forwarded write")
+var errNoForwardLeader = apierror.New(apierror.Unavailable, "kv: no raft leader for forwarded write").WithRetryable(apierror.True)
 
 type staticErr string
 
