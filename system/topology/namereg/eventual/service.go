@@ -90,6 +90,9 @@ type Config struct {
 	ShardRequestCooldown time.Duration
 	// BroadcastCap is the per-node cap on pending deltas before drop. Default 4096.
 	BroadcastCap int
+	// Standalone disables replication housekeeping only when no membership
+	// or transport is configured. An empty peer list is not sufficient.
+	Standalone bool
 }
 
 // Service is the gossip-based name registry.
@@ -153,6 +156,7 @@ func NewService(cfg Config) *Service {
 		cfg.ShardRequestCooldown = 5 * time.Second
 	}
 
+	cfg.Standalone = cfg.Standalone && cfg.Peers == nil && cfg.Sender == nil
 	state := NewState(cfg.LocalNodeID)
 	queue := NewBroadcastQueue(cfg.LocalNodeID, cfg.BroadcastCap, state.NodeString)
 	tracker := NewTombstoneTracker()
@@ -294,7 +298,7 @@ func (s *Service) register(name string, p pid.PID, opts ...RegisterOption) (pid.
 		if res.Lost != nil {
 			// Cross-origin loss: the local dot was minted and installed, so
 			// broadcast it for cluster convergence, then signal the loser.
-			s.queue.Push(res.Entry)
+			s.broadcast(res.Entry)
 			s.emitRevoke(res.Lost)
 			s.tel.recordRegister("conflict_cross_origin")
 			s.tel.setEntries(s.state.LiveCount(), s.state.TombstoneCount())
@@ -305,11 +309,18 @@ func (s *Service) register(name string, p pid.PID, opts ...RegisterOption) (pid.
 		}
 		return res.Winner.PID, ErrNameAlreadyRegistered
 	}
-	s.queue.Push(res.Entry)
+	s.broadcast(res.Entry)
 	s.tel.recordRegister("ok")
 	s.tel.setEntries(s.state.LiveCount(), s.state.TombstoneCount())
 	s.tel.setQueueDepth(s.queue.Depth())
 	return p, nil
+}
+
+// A standalone service has no transport to drain the delta queue.
+func (s *Service) broadcast(e *Entry) {
+	if !s.cfg.Standalone {
+		s.queue.Push(e)
+	}
 }
 
 // emitRevoke delivers a name_revoked notification to the local process named by
@@ -341,7 +352,7 @@ func (s *Service) Unregister(name string) bool {
 	}
 	mutation := &s.ownedMutations[ShardFor(name)]
 	mutation.Lock()
-	e := s.state.Unregister(name, time.Now().UnixMilli())
+	e := s.state.unregister(name, time.Now().UnixMilli(), s.cfg.Standalone)
 	s.ownedMu.Lock()
 	s.forgetOwnedLocked(name)
 	s.ownedMu.Unlock()
@@ -350,7 +361,7 @@ func (s *Service) Unregister(name string) bool {
 		s.tel.recordUnregister("not_found")
 		return false
 	}
-	s.queue.Push(e)
+	s.broadcast(e)
 	s.tel.recordUnregister("ok")
 	s.tel.setEntries(s.state.LiveCount(), s.state.TombstoneCount())
 	s.tel.setQueueDepth(s.queue.Depth())
@@ -387,13 +398,13 @@ func (s *Service) releaseOwned(name string, p pid.PID) {
 	}
 	s.forgetOwnedLocked(name)
 	s.ownedMu.Unlock()
-	e := s.state.Unregister(name, time.Now().UnixMilli())
+	e := s.state.unregister(name, time.Now().UnixMilli(), s.cfg.Standalone)
 	mutation.Unlock()
 	if e == nil {
 		s.tel.recordUnregister("not_found")
 		return
 	}
-	s.queue.Push(e)
+	s.broadcast(e)
 	s.tel.recordUnregister("ok")
 	s.tel.setEntries(s.state.LiveCount(), s.state.TombstoneCount())
 	s.tel.setQueueDepth(s.queue.Depth())
@@ -793,7 +804,7 @@ func (s *Service) onNodeLeftEvent(e event.Event) {
 func (s *Service) handleNodeLeft(node string) {
 	tombstones := s.state.ReapNode(node)
 	for _, e := range tombstones {
-		s.queue.Push(e)
+		s.broadcast(e)
 	}
 	if len(tombstones) > 0 {
 		s.tel.setEntries(s.state.LiveCount(), s.state.TombstoneCount())
@@ -847,7 +858,7 @@ func (s *Service) applyIncoming(e *Entry, originStr string) {
 	// the forwarded dot and may mutate it on later merges.
 	if fwd != nil {
 		cp := *fwd
-		s.queue.Push(&cp)
+		s.broadcast(&cp)
 		s.tel.setQueueDepth(s.queue.Depth())
 	}
 
@@ -907,7 +918,7 @@ func (s *Service) reassertOwned(name string) {
 		return
 	}
 	s.waiters.wake(name)
-	s.queue.Push(res.Entry)
+	s.broadcast(res.Entry)
 	s.tel.recordReregistration()
 	s.tel.setEntries(s.state.LiveCount(), s.state.TombstoneCount())
 	s.tel.setQueueDepth(s.queue.Depth())
