@@ -296,10 +296,14 @@ func (f *ProcessFactory) isolationBinder(
 // preserves the old shared-_G migration DSL behavior without leaking declared
 // imports into _G. Undeclared modules resolve to nil and require fails closed.
 func buildChunkEnv(l *lua.LState, base *lua.LTable, imports []code.Import, valueByNode map[registry.ID]lua.LValue) *lua.LTable {
-	env := l.NewTable()
+	// Both tables start with one string field and no array entries.
+	env := l.CreateTable(0, 1)
 
-	resolved := make(map[string]lua.LValue, len(imports))
-	baseHadAlias := make(map[string]bool, len(imports))
+	type binding struct {
+		value        lua.LValue
+		baseHadAlias bool
+	}
+	resolved := make(map[string]binding, len(imports))
 	for _, imp := range imports {
 		v, ok := valueByNode[imp.ID]
 		if !ok {
@@ -309,38 +313,28 @@ func buildChunkEnv(l *lua.LState, base *lua.LTable, imports []code.Import, value
 		if alias == "" {
 			alias = imp.ID.Name
 		}
-		resolved[alias] = v
-		baseHadAlias[alias] = base.RawGetString(alias) != lua.LNil
+		resolved[alias] = binding{value: v, baseHadAlias: base.RawGetString(alias) != lua.LNil}
 	}
 
-	mt := l.NewTable()
+	mt := l.CreateTable(0, 1)
 	mt.RawSetString("__index", l.NewFunction(func(s *lua.LState) int {
 		name := s.CheckString(2)
 		baseValue := base.RawGetString(name)
-		if baseValue != lua.LNil && !baseHadAlias[name] {
-			// Dynamic globals installed after chunk creation, such as the
-			// migration DSL's migration/up/down helpers, must be visible to
-			// closures running in this chunk environment.
+		// A declared import shadows an existing global. Globals added later
+		// (for example by the migration DSL) must remain visible to closures.
+		if b, ok := resolved[name]; ok && (b.baseHadAlias || baseValue == lua.LNil) {
+			s.Push(b.value)
+		} else {
 			s.Push(baseValue)
-			return 1
 		}
-		if v, ok := resolved[name]; ok {
-			s.Push(v)
-			return 1
-		}
-		if baseValue != lua.LNil {
-			s.Push(baseValue)
-			return 1
-		}
-		s.Push(lua.LNil)
 		return 1
 	}))
 	l.SetMetatable(env, mt)
 
 	env.RawSetString("require", l.NewFunction(func(s *lua.LState) int {
 		name := s.CheckString(1)
-		if v, ok := resolved[name]; ok {
-			s.Push(v)
+		if b, ok := resolved[name]; ok {
+			s.Push(b.value)
 			return 1
 		}
 		// Fall back to the always-available base (core libs, extra/preloaded
