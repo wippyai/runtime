@@ -60,10 +60,14 @@ type CredentialsFile struct {
 	Default     string                       `yaml:"default,omitempty"`
 }
 
+// Different Store instances can target the same file. Serialize the whole
+// read-modify-write operation within this process, including reads during
+// replacement on Windows. A single lock also covers aliased paths.
+var storeFilesMu sync.RWMutex
+
 // Store manages credential persistence.
 type Store struct {
 	config *Config
-	mu     sync.RWMutex
 }
 
 // NewStore creates a credential store.
@@ -93,8 +97,8 @@ func (s *Store) Get(registry string) (*auth.Credential, error) {
 		}, nil
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	storeFilesMu.RLock()
+	defer storeFilesMu.RUnlock()
 
 	// Local credentials
 	if cred := s.loadCredential(s.config.LocalPath(), registry); cred != nil {
@@ -111,8 +115,8 @@ func (s *Store) Get(registry string) (*auth.Credential, error) {
 
 // Set stores a credential.
 func (s *Store) Set(cred *auth.Credential, global bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	storeFilesMu.Lock()
+	defer storeFilesMu.Unlock()
 
 	path := s.config.LocalPath()
 	if global {
@@ -152,8 +156,8 @@ func (s *Store) Set(cred *auth.Credential, global bool) error {
 
 // Remove removes a credential.
 func (s *Store) Remove(registry string, global bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	storeFilesMu.Lock()
+	defer storeFilesMu.Unlock()
 
 	path := s.config.LocalPath()
 	if global {
@@ -191,8 +195,8 @@ func (s *Store) DefaultRegistry() string {
 		return reg
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	storeFilesMu.RLock()
+	defer storeFilesMu.RUnlock()
 
 	if file, _ := s.loadFile(s.config.GlobalPath()); file != nil && file.Default != "" {
 		return file.Default
