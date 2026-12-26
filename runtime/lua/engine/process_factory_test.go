@@ -289,3 +289,32 @@ func compileTestProto(t *testing.T, source string) *lua.FunctionProto {
 	require.NoError(t, err)
 	return fn.Proto
 }
+
+func TestChunkEnvironmentStorageAndLookup(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	base := l.NewTable()
+	id := registry.NewID("test", "mod")
+	base.RawSetString("existing", lua.LString("base"))
+	env := buildChunkEnv(l, base, []code.Import{{ID: id, Alias: "existing"}, {ID: id, Alias: "later"}}, map[registry.ID]lua.LValue{id: lua.LString("module")})
+	require.Equal(t, lua.LString("module"), l.GetField(env, "existing"))
+	require.Equal(t, lua.LString("module"), l.GetField(env, "later"))
+	base.RawSetString("later", lua.LString("dynamic"))
+	require.Equal(t, lua.LString("dynamic"), l.GetField(env, "later"))
+	require.Equal(t, lua.LNil, l.GetField(env, "missing"))
+	require.Zero(t, cap(env.Array))
+	require.Zero(t, cap(env.Metatable.(*lua.LTable).Array))
+}
+
+func BenchmarkChunkEnvironment(b *testing.B) {
+	l := lua.NewState()
+	defer l.Close()
+	base := l.NewTable()
+	id := registry.NewID("test", "mod")
+	imports := []code.Import{{ID: id}}
+	values := map[registry.ID]lua.LValue{id: lua.LTrue}
+	b.ReportAllocs()
+	for b.Loop() {
+		buildChunkEnv(l, base, imports, values)
+	}
+}
