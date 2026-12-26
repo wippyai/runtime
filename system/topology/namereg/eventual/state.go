@@ -364,6 +364,10 @@ func (s *State) Register(name string, p pid.PID, wallMs int64, priority uint32) 
 // Unregister tombstones a local registration. Returns the tombstone entry
 // that callers should broadcast, or nil if the name wasn't held live locally.
 func (s *State) Unregister(name string, wallMs int64) *Entry {
+	return s.unregister(name, wallMs, false)
+}
+
+func (s *State) unregister(name string, wallMs int64, standalone bool) *Entry {
 	sh := &s.shards[ShardFor(name)]
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -377,6 +381,17 @@ func (s *State) Unregister(name string, wallMs int64) *Entry {
 		return nil
 	}
 	prevWinner := s.winnerOf(rec)
+	// No remote replica can replay this registration. Remove it while
+	// holding the shard lock so a subsequent registration cannot be lost.
+	if standalone {
+		delete(rec.dots, s.localNode)
+		s.release(s.localNode)
+		if len(rec.dots) == 0 {
+			delete(sh.entries, name)
+		}
+		s.adjustCounts(sh, name, prevWinner, s.winnerOf(rec))
+		return cur
+	}
 	counter := s.nextCounter()
 	e := &Entry{
 		Name:     name,

@@ -57,6 +57,8 @@ func EventualReg() boot.Component {
 			} else if bootCfg := boot.GetConfig(ctx); bootCfg != nil && bootCfg.Sub(ClusterName).GetBool(ClusterEnabled, false) {
 				return ctx, fmt.Errorf("eventualreg: cluster enabled but membership not available")
 			}
+			// Only a runtime without cluster membership can discard deletes immediately.
+			cfg.Standalone = memSvc == nil
 			svc = eventual.NewService(cfg)
 			if memSvc != nil {
 				if err := memSvc.RegisterUserDelegate(eventual.NewDelegate(svc, logger)); err != nil {
