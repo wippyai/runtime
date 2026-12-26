@@ -4,6 +4,7 @@ package auth
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -414,4 +415,25 @@ func TestStore_SaveFileConcurrentAndFailureCleanup(t *testing.T) {
 		require.Len(t, entries, 1)
 		require.Equal(t, GlobalCredentialsFile, entries[0].Name())
 	})
+}
+
+func TestSeparateStoresPreserveConcurrentRegistries(t *testing.T) {
+	cfg := &Config{GlobalDir: t.TempDir()}
+	const writers = 8
+	start := make(chan struct{})
+	errs := make(chan error, writers)
+	for i := range writers {
+		s := NewStore(cfg)
+		go func() {
+			<-start
+			errs <- s.Set(&authapi.Credential{Registry: fmt.Sprintf("https://registry-%d.example.com", i), Token: "test"}, true)
+		}()
+	}
+	close(start)
+	for range writers {
+		require.NoError(t, <-errs)
+	}
+	saved, err := NewStore(cfg).loadFile(cfg.GlobalPath())
+	require.NoError(t, err)
+	require.Len(t, saved.Credentials, writers)
 }
