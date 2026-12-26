@@ -254,6 +254,7 @@ func (d *Dissem) enqueue(delta bindingDelta) {
 	if len(d.queue) >= dissemQueueCap {
 		// Drop oldest. The newest entry's higher RaftIndex wins on merge so a
 		// receiver that missed the drop heals from the next anti-entropy.
+		d.queue[0] = bindingDelta{}
 		d.queue = d.queue[1:]
 		d.qDropped++
 	}
@@ -352,6 +353,7 @@ func (d *Dissem) GetBroadcasts(headerOverhead, byteBudget int) [][]byte {
 		}
 		keep = append(keep, e)
 	}
+	clear(d.queue[len(keep):])
 	d.queue = keep
 	return out
 }

@@ -131,6 +131,7 @@ type Process struct {
 	threads           []*Task
 	yieldSeq          uint64
 	messageSeq        uint64
+	scannedPrefix     int    // retained prefix checked by a general mailbox flush
 	stallRevision     uint64 // subscription revision of the last mailbox scan
 	// epoch is the monotonic incarnation counter. Incremented on every
 	// Init / clearExecution / Close drain and on Abort. Producers stamp
@@ -570,8 +571,7 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 	p.drainSubscriptionChannels()
 
 	// Clear state from previous execution (for pooled processes)
-	p.threads = p.threads[:0]
-	p.queue.Drain()
+	p.resetTaskStorage()
 	p.mainTask = nil
 	p.pendingYields = nil
 	p.upgradeRequest = nil
@@ -612,9 +612,6 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 		clear(p.subs.byChannel)
 	}
 	clear(p.handlers)
-	if p.channelQueue != nil {
-		p.channelQueue.Drain()
-	}
 
 	// Clear message queue and all accounting, including payload references in
 	// the retained backing array. Processes are pooled, so truncating the slice
@@ -1220,10 +1217,25 @@ func (p *Process) flushMessageQueue(subs *subscribeContext, receiving *Channel) 
 	}
 }
 
+// A general flush already tried the retained prefix. Appending a message
+// cannot make it deliverable. A receiver, buffer space, closure or routing
+// change can. Check each blocked channel once instead of every payload.
+func (p *Process) prefixStillBlocked(revision uint64) bool {
+	if p.scannedPrefix == 0 || p.scannedPrefix > len(p.messageQueue) || p.stallRevision != revision {
+		return false
+	}
+	for ch := range p.stalledChans {
+		if ch.IsClosed() || ch.CanSend() {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Process) flushMixedQueue(subs *subscribeContext, receiving *Channel) {
 	// Queued sequence numbers survive compaction and upgrades. After a
 	// scan, each destination points to its earliest retained message.
-	// A new subscription or admission requires routing the queue again.
+	// Only the appended suffix needs routing while the prefix is blocked.
 	revision := subs.revision.Load()
 	if p.selectData != nil && (receiving == nil || p.stallRevision != revision) {
 		p.finishSelectDataBatch()
@@ -1233,7 +1245,14 @@ func (p *Process) flushMixedQueue(subs *subscribeContext, receiving *Channel) {
 	}
 	queued := p.messageQueue
 	start := 0
-	if receiving != nil && revision != 0 && p.stallRevision == revision {
+	if receiving == nil && p.prefixStillBlocked(revision) {
+		start = p.scannedPrefix
+		if start == len(queued) {
+			return
+		}
+	} else if receiving != nil && revision != 0 && p.stallRevision == revision &&
+		(p.scannedPrefix == 0 || p.scannedPrefix == len(queued)) {
+		p.scannedPrefix = 0
 		first, exists := p.stalledChans[receiving]
 		if !exists {
 			return
@@ -1257,6 +1276,7 @@ func (p *Process) flushMixedQueue(subs *subscribeContext, receiving *Channel) {
 	} else {
 		clear(p.stalledChans)
 	}
+	p.scannedPrefix = 0
 	p.stallRevision = revision // callbacks below may invalidate it
 	remaining := queued[:start]
 	p.flushingMessages = true
@@ -1271,6 +1291,9 @@ func (p *Process) flushMixedQueue(subs *subscribeContext, receiving *Channel) {
 	p.messageQueue = remaining
 	clear(queued[len(remaining):])
 	p.finishDiscardedTopics()
+	if receiving == nil && p.stallRevision == revision {
+		p.scannedPrefix = len(p.messageQueue)
+	}
 }
 
 // clearMessageQueue releases queued payload references before truncating the
@@ -1278,6 +1301,7 @@ func (p *Process) flushMixedQueue(subs *subscribeContext, receiving *Channel) {
 // reuse; otherwise a single large message remains reachable through the
 // backing array until that slice grows past its old capacity.
 func (p *Process) clearMessageQueue() {
+	p.scannedPrefix = 0
 	p.stallRevision = 0
 	for _, qm := range p.messageQueue {
 		p.releaseQueuedMessage(qm)
@@ -1298,7 +1322,9 @@ func (p *Process) clearMessageQueue() {
 // mailbox. Limits are opt-in: only messages carrying MaxItems/MaxBytes are
 // bounded, so unrelated process topics retain their historical behavior.
 func (p *Process) enqueueMessage(qm queuedMessage) {
-	p.stallRevision = 0
+	if p.scannedPrefix == 0 {
+		p.stallRevision = 0
+	}
 	p.messageSeq++
 	qm.sequence = p.messageSeq
 	if qm.MaxItems <= 0 {
@@ -1466,6 +1492,8 @@ func (p *Process) topicHasBoundedMessages(topic string) bool {
 }
 
 func (p *Process) discardMessageTopic(topic string) {
+	p.scannedPrefix = 0
+	p.stallRevision = 0
 	p.finishSelectDataBatch()
 	queued := p.messageQueue
 	remaining := queued[:0]
@@ -1711,6 +1739,11 @@ func (p *Process) deliverMessage(subs *subscribeContext, receiving *Channel, qm 
 				p.closeSubscription(sub.channel, true)
 			}
 			return false
+		}
+		// Eager handlers can consume a message on a later attempt even
+		// without channel capacity. Preserve their retry behavior.
+		if hasHandler && !handler.onDelivery {
+			p.stallRevision = 0
 		}
 		// Full bounded buffer, no waiting receiver, not a routed frame: retain
 		// in the queue and mark the channel stalled so later messages for it
@@ -2098,11 +2131,7 @@ func (p *Process) Close() {
 	}
 
 	// Reset slices but keep capacity
-	p.threads = p.threads[:0]
-	p.queue.Drain()
-	p.yieldBuf = p.yieldBuf[:0]
-	p.externalTasks = p.externalTasks[:0]
-	p.outTasks = p.outTasks[:0]
+	p.resetTaskStorage()
 	p.clearMessageQueue()
 	clear(p.upgradeMessages)
 	p.upgradeMessages = nil
@@ -2136,6 +2165,7 @@ func (p *Process) Close() {
 	p.flushingMessages = false
 	p.messageBatchTopic = ""
 	p.messageBatchActive = false
+	p.scannedPrefix = 0
 	p.stallRevision = 0
 	p.stalledChans = nil
 	p.trapLinks = false
@@ -2222,6 +2252,20 @@ func (p *Process) resumeTaskWithResult(task *Task, data any, err error) {
 	}
 }
 
+// resetTaskStorage drops borrowed task pointers at execution boundaries.
+// Shorter steps can leave pointers beyond the current slice lengths, and
+// the subscription pass may reuse the same array for external and out tasks.
+func (p *Process) resetTaskStorage() {
+	p.threads = resetTasks(p.threads)
+	p.yieldBuf = resetTasks(p.yieldBuf)
+	p.externalTasks = resetTasks(p.externalTasks)
+	p.outTasks = resetTasks(p.outTasks)
+	p.queue.reset()
+	if p.channelQueue != nil {
+		p.channelQueue.reset()
+	}
+}
+
 // clearExecution clears coroutine tracking after execution completes.
 // Called automatically by Step when returning StepDone.
 // The Lua state is preserved for reuse.
@@ -2235,14 +2279,11 @@ func (p *Process) clearExecution() {
 	clear(p.closedMailboxes)
 	p.closedMailboxes = nil
 
-	// Close all spawned threads but keep them referenced for GC
+	// Return spawned threads to the task pool.
 	for _, task := range p.threads {
 		task.Close()
 	}
-	p.threads = p.threads[:0]
-
-	// Drain queue
-	p.queue.Drain()
+	p.resetTaskStorage()
 
 	// Clear main task reference and result
 	p.mainTask = nil
@@ -2256,15 +2297,9 @@ func (p *Process) clearExecution() {
 	// concurrent Stats() / HasSubscriptions reader.
 	clear(p.channels)
 	clear(p.handlers)
-	if p.channelQueue != nil {
-		p.channelQueue.Drain()
-	}
 	// Keep undelivered ordinary messages observable until the scheduler retires
 	// or reinitializes this execution. Init and Close clear the backing storage,
 	// including bounded retention leases, before a pooled process can be reused.
-
-	// Clear yield buffer
-	p.yieldBuf = p.yieldBuf[:0]
 
 	// Clear context from LState to release all references
 	if p.state != nil {

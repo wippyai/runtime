@@ -76,6 +76,20 @@ func (q *TaskQueue) Pop() *Task {
 	return task
 }
 
+func resetTasks(tasks []*Task) []*Task {
+	clear(tasks[:cap(tasks)])
+	return tasks[:0]
+}
+
+// reset discards queued tasks without copying them into the drain buffer.
+func (q *TaskQueue) reset() {
+	for q.count > 0 {
+		q.Pop()
+	}
+	q.head, q.tail = 0, 0
+	q.drainBuf = resetTasks(q.drainBuf)
+}
+
 // Drain removes and returns all tasks from the queue.
 // Reuses internal buffer to avoid allocations.
 func (q *TaskQueue) Drain() []*Task {

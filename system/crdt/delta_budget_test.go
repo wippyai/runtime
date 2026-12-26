@@ -33,6 +33,7 @@ func TestBroadcastQueue_DrainHonorsBudget(t *testing.T) {
 	const headerOverhead = 3
 	const byteBudget = 1398
 
+	slots := q.pending
 	frames := q.Drain(headerOverhead, byteBudget)
 	if len(frames) == 0 {
 		t.Fatalf("expected at least one frame, got 0")
@@ -52,6 +53,11 @@ func TestBroadcastQueue_DrainHonorsBudget(t *testing.T) {
 	// The remaining entries must still be queued — Bug 7 was that Drain
 	// nuked all `pending` regardless of whether frames fit the budget.
 	remaining := q.Depth()
+	for i, e := range slots[remaining:] {
+		if e.Key != "" || e.Value != nil {
+			t.Fatalf("drained slot %d retains data", remaining+i)
+		}
+	}
 	if remaining == 0 {
 		t.Fatalf("Drain removed all entries despite tight budget; expected leftovers")
 	}

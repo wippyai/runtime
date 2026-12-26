@@ -136,21 +136,24 @@ func (c *Connection) Serve() {
 	err := c.topo.Register(c.wsPID)
 	if err != nil {
 		c.logger.Error("failed to register WebSocket PID", zap.Error(err))
-		c.Close("Failed to register WebSocket PID")
+		c.closeWith(websocket.StatusInternalError, "Failed to register WebSocket PID")
+		c.cleanupResources(false, false, false)
 		return
 	}
 
 	// Start monitoring the target PID
 	if err := c.topo.Monitor(c.wsPID, c.currentTargetPID); err != nil {
 		c.logger.Error("failed to monitor target PID", zap.Error(err))
-		c.Close("Failed to monitor target PID")
+		c.closeWith(websocket.StatusServiceRestart, "Failed to monitor target PID")
+		c.cleanupResources(true, false, false)
 		return
 	}
 
 	// Send initial join notification with metadata
 	if err := c.sendJoinNotification(c.currentTargetPID); err != nil {
 		c.logger.Error("failed to send join notification", zap.Error(err))
-		c.Close("Failed to send join notification")
+		c.closeWith(websocket.StatusServiceRestart, "Failed to send join notification")
+		c.cleanupResources(true, true, false)
 		return
 	}
 
@@ -394,7 +397,7 @@ func (c *Connection) handleTargetPIDChange(command RelayCommand) {
 		// Start monitoring the new target
 		if err := c.topo.Monitor(c.wsPID, newTarget); err != nil {
 			c.logger.Error("failed to monitor new target PID", zap.Error(err))
-			c.Close("Failed to monitor new target PID")
+			c.closeWith(websocket.StatusServiceRestart, "Failed to monitor new target PID")
 			return
 		}
 
@@ -419,7 +422,7 @@ func (c *Connection) handleTargetPIDChange(command RelayCommand) {
 			if err := c.topo.Demonitor(c.wsPID, newTarget); err != nil {
 				c.logger.Warn("error releasing failed target monitor", zap.Error(err))
 			}
-			c.Close("Failed to join new target PID")
+			c.closeWith(websocket.StatusServiceRestart, "Failed to join new target PID")
 			return
 		}
 	}
@@ -645,6 +648,10 @@ func (c *Connection) closeWith(status websocket.StatusCode, reason string) {
 
 // cleanup performs cleanup operations when the connection is closed
 func (c *Connection) cleanup() {
+	c.cleanupResources(true, true, true)
+}
+
+func (c *Connection) cleanupResources(registered, monitored, joined bool) {
 	// Stop the heartbeat ticker
 	c.heartbeatTicker.Stop()
 
@@ -653,25 +660,31 @@ func (c *Connection) cleanup() {
 	targetPID := c.currentTargetPID
 	c.mu.RUnlock()
 
-	// Release monitoring of the target PID
-	if err := c.topo.Demonitor(c.wsPID, targetPID); err != nil {
-		c.logger.Warn("error releasing monitor during cleanup", zap.Error(err))
+	if monitored {
+		// Release monitoring of the target PID
+		if err := c.topo.Demonitor(c.wsPID, targetPID); err != nil {
+			c.logger.Warn("error releasing monitor during cleanup", zap.Error(err))
+		}
 	}
 
-	// Send leave notification
-	if err := c.sendLeaveNotification(targetPID); err != nil {
-		c.logger.Error("error sending leave message", zap.Error(err))
+	if joined {
+		// Send leave notification
+		if err := c.sendLeaveNotification(targetPID); err != nil {
+			c.logger.Error("error sending leave message", zap.Error(err))
+		}
 	}
 
 	_ = c.conn.CloseNow()
 
-	// Notify topology about our exit
-	result := &runtime.Result{
-		Value: payload.NewString("websocket connection closed"),
-		Error: nil,
-	}
+	if registered {
+		// Notify topology about our exit
+		result := &runtime.Result{
+			Value: payload.NewString("websocket connection closed"),
+			Error: nil,
+		}
 
-	c.topo.Complete(c.wsPID, result)
+		c.topo.Complete(c.wsPID, result)
+	}
 
 	// Detach from host (must happen before closing msgCh)
 	c.host.Detach(c.wsPID)
