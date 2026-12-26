@@ -570,8 +570,7 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 	p.drainSubscriptionChannels()
 
 	// Clear state from previous execution (for pooled processes)
-	p.threads = p.threads[:0]
-	p.queue.Drain()
+	p.resetTaskStorage()
 	p.mainTask = nil
 	p.pendingYields = nil
 	p.upgradeRequest = nil
@@ -612,9 +611,6 @@ func (p *Process) Init(ctx context.Context, method string, input payload.Payload
 		clear(p.subs.byChannel)
 	}
 	clear(p.handlers)
-	if p.channelQueue != nil {
-		p.channelQueue.Drain()
-	}
 
 	// Clear message queue and all accounting, including payload references in
 	// the retained backing array. Processes are pooled, so truncating the slice
@@ -2098,11 +2094,7 @@ func (p *Process) Close() {
 	}
 
 	// Reset slices but keep capacity
-	p.threads = p.threads[:0]
-	p.queue.Drain()
-	p.yieldBuf = p.yieldBuf[:0]
-	p.externalTasks = p.externalTasks[:0]
-	p.outTasks = p.outTasks[:0]
+	p.resetTaskStorage()
 	p.clearMessageQueue()
 	clear(p.upgradeMessages)
 	p.upgradeMessages = nil
@@ -2222,6 +2214,20 @@ func (p *Process) resumeTaskWithResult(task *Task, data any, err error) {
 	}
 }
 
+// resetTaskStorage drops borrowed task pointers at execution boundaries.
+// Shorter steps can leave pointers beyond the current slice lengths, and
+// the subscription pass may reuse the same array for external and out tasks.
+func (p *Process) resetTaskStorage() {
+	p.threads = resetTasks(p.threads)
+	p.yieldBuf = resetTasks(p.yieldBuf)
+	p.externalTasks = resetTasks(p.externalTasks)
+	p.outTasks = resetTasks(p.outTasks)
+	p.queue.reset()
+	if p.channelQueue != nil {
+		p.channelQueue.reset()
+	}
+}
+
 // clearExecution clears coroutine tracking after execution completes.
 // Called automatically by Step when returning StepDone.
 // The Lua state is preserved for reuse.
@@ -2235,14 +2241,11 @@ func (p *Process) clearExecution() {
 	clear(p.closedMailboxes)
 	p.closedMailboxes = nil
 
-	// Close all spawned threads but keep them referenced for GC
+	// Return spawned threads to the task pool.
 	for _, task := range p.threads {
 		task.Close()
 	}
-	p.threads = p.threads[:0]
-
-	// Drain queue
-	p.queue.Drain()
+	p.resetTaskStorage()
 
 	// Clear main task reference and result
 	p.mainTask = nil
@@ -2256,15 +2259,9 @@ func (p *Process) clearExecution() {
 	// concurrent Stats() / HasSubscriptions reader.
 	clear(p.channels)
 	clear(p.handlers)
-	if p.channelQueue != nil {
-		p.channelQueue.Drain()
-	}
 	// Keep undelivered ordinary messages observable until the scheduler retires
 	// or reinitializes this execution. Init and Close clear the backing storage,
 	// including bounded retention leases, before a pooled process can be reused.
-
-	// Clear yield buffer
-	p.yieldBuf = p.yieldBuf[:0]
 
 	// Clear context from LState to release all references
 	if p.state != nil {
