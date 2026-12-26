@@ -626,3 +626,69 @@ func TestCloseReleasesCachedValues(t *testing.T) {
 		t.Fatal("closed cache retains entries")
 	}
 }
+
+func TestCostAndEntryLimits(t *testing.T) {
+	c := New[string, int](WithCapacity(3), WithMaxCost(10))
+	defer c.Close()
+	set := func(key string, cost uint64) {
+		t.Helper()
+		if err := c.SetWithCost(key, 1, cost); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("a", 4)
+	set("b", 4)
+	c.Get("a")
+	set("c", 5)
+	if _, ok := c.Get("b"); ok || c.cost != 9 {
+		t.Fatal("wrong LRU eviction")
+	}
+	set("c", 6)
+	if c.cost != 10 || c.Len() != 2 {
+		t.Fatal("replacement double counted")
+	}
+	set("huge", 11)
+	if c.Len() != 2 || c.cost != 10 {
+		t.Fatal("oversized value disturbed other keys")
+	}
+	set("c", 11)
+	if _, ok := c.Get("c"); ok || c.cost != 4 {
+		t.Fatal("stale value after oversized replacement")
+	}
+	set("b", 1)
+	set("d", 1)
+	set("e", 10)
+	if c.Len() != 1 || c.cost != 10 {
+		t.Fatal("failed to evict multiple entries")
+	}
+	c.Delete("e")
+	for _, key := range []string{"a", "b", "c", "d"} {
+		set(key, 1)
+	}
+	if c.Len() != 3 || c.cost != 3 {
+		t.Fatal("count limit or deletion accounting failed")
+	}
+	c.Close()
+	if c.cost != 0 {
+		t.Fatal("close retained cost")
+	}
+}
+
+func TestCostExpiryAndOverflow(t *testing.T) {
+	c := New[int, int](WithMaxCost(^uint64(0)), WithTTL(time.Hour), WithGCInterval(0))
+	defer c.Close()
+	if err := c.SetWithCost(1, 1, ^uint64(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetWithCost(2, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	if c.Len() != 1 || c.cost != 1 {
+		t.Fatal("cost overflow")
+	}
+	c.items[2].Value.(*entry[int, int]).expiration = time.Now().Add(-time.Minute)
+	c.cleanup()
+	if c.Len() != 0 || c.cost != 0 {
+		t.Fatal("expiry retained cost")
+	}
+}

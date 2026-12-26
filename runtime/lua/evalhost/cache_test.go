@@ -4,6 +4,7 @@ package evalhost
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,4 +280,48 @@ func TestHostCloseReleasesCompileCache(t *testing.T) {
 	require.NoError(t, err)
 	require.NotSame(t, first, second)
 	require.Zero(t, h.programCache.Len())
+}
+
+func TestProgramByteBudget(t *testing.T) {
+	cmds := makeEvalSources(3)
+	compile := func(h *Host, i int) *Program {
+		t.Helper()
+		cmd := cmds[i]
+		p, err := h.Compile(t.Context(), CompileCmd{Source: cmd.Source, Method: cmd.Method, Modules: cmd.Modules})
+		require.NoError(t, err)
+		return p
+	}
+	newHost := func(limit uint64) *Host {
+		h := NewHost(zap.NewNop(), safeModulesProvider(), WithProgramCache(HostConfig{CacheSize: 256, CacheMaxBytes: limit}))
+		t.Cleanup(h.Close)
+		return h
+	}
+	unrestricted := newHost(0)
+	size := compile(unrestricted, 0).cacheBytes()
+	require.Positive(t, size)
+	h := newHost(2 * size)
+	first, second := compile(h, 0), compile(h, 1)
+	require.Same(t, first, compile(h, 0))
+	compile(h, 2)
+	require.Equal(t, 2, h.programCache.Len())
+	require.Same(t, first, compile(h, 0))
+	require.NotSame(t, second, compile(h, 1))
+	tiny := newHost(1)
+	for range 2 {
+		result, err := tiny.Run(t.Context(), cmds[1])
+		require.NoError(t, err)
+		require.Equal(t, lua.LInteger(3), result)
+		require.Zero(t, tiny.programCache.Len())
+	}
+	for i := range cmds {
+		compile(unrestricted, i)
+	}
+	require.Equal(t, len(cmds), unrestricted.programCache.Len())
+}
+
+func TestProgramCostIncludesNestedConstants(t *testing.T) {
+	h := NewHost(zap.NewNop(), safeModulesProvider())
+	p, err := h.Compile(t.Context(), CompileCmd{Source: "return {f=function() return '" + strings.Repeat("x", 8192) + "' end}", Method: "f", Modules: []string{"json"}})
+	require.NoError(t, err)
+	require.Greater(t, p.cacheBytes(), uint64(8192))
 }

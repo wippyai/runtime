@@ -18,6 +18,8 @@ type Cache[K comparable, V any] struct {
 	evictList   *list.List
 	stopCleanup chan struct{}
 	onEvict     func(K, V)
+	maxCost     uint64
+	cost        uint64
 	capacity    int
 	ttl         time.Duration
 	mu          sync.RWMutex
@@ -28,6 +30,7 @@ type entry[K comparable, V any] struct {
 	key        K
 	value      V
 	expiration time.Time
+	cost       uint64
 }
 
 // Option defines functional options for Cache.
@@ -41,6 +44,7 @@ type config struct {
 	capacity   int
 	ttl        time.Duration
 	gcInterval time.Duration
+	maxCost    uint64
 }
 
 // WithCapacity sets cache capacity.
@@ -48,6 +52,12 @@ func WithCapacity(capacity int) Option {
 	return func(c *config) {
 		c.capacity = capacity
 	}
+}
+
+// WithMaxCost limits the total cost of entries added with SetWithCost.
+// Zero leaves only the entry count limit in effect.
+func WithMaxCost(maxCost uint64) Option {
+	return func(c *config) { c.maxCost = maxCost }
 }
 
 // WithTTL sets time-to-live for cache entries.
@@ -95,6 +105,7 @@ func New[K comparable, V any](opts ...Option) *Cache[K, V] {
 
 	cache := &Cache[K, V]{
 		capacity:    cfg.capacity,
+		maxCost:     cfg.maxCost,
 		ttl:         cfg.ttl,
 		items:       make(map[K]*list.Element),
 		evictList:   list.New(),
@@ -183,38 +194,48 @@ func (c *Cache[K, V]) Get(key K) (V, bool) {
 // Set adds or updates a value in the cache.
 // Returns ErrCacheClosed if the cache is closed.
 func (c *Cache[K, V]) Set(key K, value V) error {
+	return c.SetWithCost(key, value, 0)
+}
+
+// SetWithCost inserts an entry subject to both limits. A value larger than
+// the entire budget invalidates a prior value for its key without displacing
+// unrelated entries.
+func (c *Cache[K, V]) SetWithCost(key K, value V, cost uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
 	if c.closed {
 		return ErrCacheClosed
 	}
-
-	if element, exists := c.items[key]; exists {
-		c.evictList.MoveToFront(element)
-		e := element.Value.(*entry[K, V])
-		e.value = value
-		if c.ttl > 0 {
-			e.expiration = time.Now().Add(c.ttl)
+	element := c.items[key]
+	if c.maxCost == 0 {
+		cost = 0
+	}
+	if cost > c.maxCost {
+		if element != nil {
+			c.removeElement(element)
 		}
 		return nil
 	}
-
-	e := &entry[K, V]{
-		key:   key,
-		value: value,
+	var e *entry[K, V]
+	if element != nil {
+		c.evictList.MoveToFront(element)
+		e = element.Value.(*entry[K, V])
+		c.cost -= e.cost
+	} else {
+		e = &entry[K, V]{key: key}
+		c.items[key] = c.evictList.PushFront(e)
 	}
+	e.value = value
+	e.cost = cost
 	if c.ttl > 0 {
 		e.expiration = time.Now().Add(c.ttl)
 	}
-
-	element := c.evictList.PushFront(e)
-	c.items[key] = element
-
-	if c.evictList.Len() > c.capacity {
+	// The new entry fits on its own and is at the front. Evict older
+	// entries before adding its cost so the sum cannot overflow.
+	for c.evictList.Len() > c.capacity || c.cost > c.maxCost-cost {
 		c.evictOldest()
 	}
-
+	c.cost += cost
 	return nil
 }
 
@@ -247,6 +268,7 @@ func (c *Cache[K, V]) Len() int {
 
 func (c *Cache[K, V]) removeElement(element *list.Element) {
 	e := element.Value.(*entry[K, V])
+	c.cost -= e.cost
 	delete(c.items, e.key)
 	c.evictList.Remove(element)
 	if c.onEvict != nil {
@@ -279,6 +301,7 @@ func (c *Cache[K, V]) Close() {
 		close(c.stopCleanup)
 		c.closed = true
 		c.items = nil
+		c.cost = 0
 		c.evictList.Init()
 	}
 }
