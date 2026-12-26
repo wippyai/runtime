@@ -113,6 +113,7 @@ func (m *UpdateManager) FlushPending() []*updateEntry {
 		m.active[upd.ID] = upd
 		result = append(result, upd)
 	}
+	clear(m.pending)
 	m.pending = m.pending[:0]
 	return result
 }
