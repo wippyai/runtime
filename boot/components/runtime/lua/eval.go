@@ -48,6 +48,7 @@ func evalImportLoader(cm *code.Manager) evalhost.ImportLoader {
 
 // Eval creates the eval host boot component.
 func Eval() boot.Component {
+	var host *evalhost.Host
 	return boot.New(boot.P{
 		Name:      EvalHostName,
 		DependsOn: []boot.Name{dispatchers.ClockDispatcherName, EngineName},
@@ -83,7 +84,7 @@ func Eval() boot.Component {
 
 			// Create eval host with dynamic module provider
 			evalLogger := logger.Named("eval")
-			host := evalhost.NewHost(
+			host = evalhost.NewHost(
 				evalLogger,
 				cm.ModuleDefsByName,
 				evalhost.WithProgramCache(evalhost.HostConfig{
@@ -100,6 +101,12 @@ func Eval() boot.Component {
 			d.RegisterAll(reg.Register)
 
 			return ctx, nil
+		},
+		Stop: func(context.Context) error {
+			if host != nil {
+				host.Close()
+			}
+			return nil
 		},
 	})
 }

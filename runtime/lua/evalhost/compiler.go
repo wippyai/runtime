@@ -40,7 +40,6 @@ type ModuleProvider func() map[string]*luaapi.ModuleDef
 // Program represents a compiled Lua program.
 type Program struct {
 	proto   *lua.FunctionProto
-	source  string
 	method  string
 	modules []string
 }
@@ -132,7 +131,6 @@ func (c *Compiler) Compile(cmd CompileCmd) (*Program, error) {
 	}
 
 	return &Program{
-		source:  cmd.Source,
 		method:  cmd.Method,
 		modules: modules,
 		proto:   proto,

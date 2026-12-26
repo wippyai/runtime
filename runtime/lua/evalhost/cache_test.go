@@ -169,6 +169,7 @@ func TestHost_CompileCache_EvictionRecompiles(t *testing.T) {
 
 func TestHost_CompileCache_TTLExpiry(t *testing.T) {
 	host := NewHost(zap.NewNop(), safeModulesProvider(), WithProgramCache(HostConfig{CacheSize: 8, CacheTTL: 30 * time.Millisecond}))
+	t.Cleanup(host.Close)
 	cmd := CompileCmd{Source: `return { f = function() return 1 end }`, Method: "f", Modules: []string{"json"}}
 
 	p1, err := host.Compile(context.Background(), cmd)
@@ -263,4 +264,19 @@ func TestHost_Run_ImportsNotInCacheKey(t *testing.T) {
 
 	// Only one compiled program exists despite the differing imports.
 	assert.Equal(t, 1, host.programCache.Len(), "imports must not be part of the compile key")
+}
+
+func TestHostCloseReleasesCompileCache(t *testing.T) {
+	h := NewHost(zap.NewNop(), safeModulesProvider(), WithProgramCache(HostConfig{CacheSize: 2, CacheTTL: time.Hour}))
+	cmd := CompileCmd{Source: "return { f = function() return 1 end }", Method: "f", Modules: []string{"json"}}
+	first, err := h.Compile(t.Context(), cmd)
+	require.NoError(t, err)
+	require.Equal(t, 1, h.programCache.Len())
+	h.Close()
+	h.Close()
+	require.Zero(t, h.programCache.Len())
+	second, err := h.Compile(t.Context(), cmd)
+	require.NoError(t, err)
+	require.NotSame(t, first, second)
+	require.Zero(t, h.programCache.Len())
 }

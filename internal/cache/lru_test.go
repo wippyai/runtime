@@ -614,3 +614,15 @@ func TestOnEvict(t *testing.T) {
 		}
 	})
 }
+
+func TestCloseReleasesCachedValues(t *testing.T) {
+	c := New[string, []byte](WithTTL(time.Hour))
+	if err := c.Set("value", make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	c.Close()
+	if len(c.items) != 0 || c.evictList.Len() != 0 {
+		t.Fatal("closed cache retains entries")
+	}
+}

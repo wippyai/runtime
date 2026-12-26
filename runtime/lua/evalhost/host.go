@@ -580,3 +580,11 @@ func privilegedImportEnv(l *lua.LState, granted []string, available map[string]*
 
 	return env, nil
 }
+
+// Close stops TTL cleanup and releases cached programs. Existing callers
+// can still use programs they hold. Future compiles bypass the closed cache.
+func (h *Host) Close() {
+	if h.programCache != nil {
+		h.programCache.Close()
+	}
+}

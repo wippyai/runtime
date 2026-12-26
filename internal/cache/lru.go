@@ -270,7 +270,7 @@ func (c *Cache[K, V]) EvictOldest() {
 	}
 }
 
-// Close shuts down the cleanup goroutine
+// Close stops cleanup and releases entries without invoking eviction callbacks.
 func (c *Cache[K, V]) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -278,6 +278,8 @@ func (c *Cache[K, V]) Close() {
 	if !c.closed {
 		close(c.stopCleanup)
 		c.closed = true
+		c.items = nil
+		c.evictList.Init()
 	}
 }
 
