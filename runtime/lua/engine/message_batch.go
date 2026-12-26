@@ -24,7 +24,8 @@ func (p *Process) beginMessageBatch() []queuedMessage {
 	if strings.HasPrefix(topic, "@") {
 		return nil
 	}
-	if _, exists := p.subs.match(topic); !exists {
+	sub, exists := p.subs.match(topic)
+	if !exists || (!sub.channel.CanSend() && !sub.channel.IsClosed()) {
 		return nil // preserve inbox fallback and late subscription semantics
 	}
 	if _, exists := p.GetTopicHandler(topic); exists {
@@ -43,6 +44,7 @@ func (p *Process) beginMessageBatch() []queuedMessage {
 			}
 		}
 	}
+	p.scannedPrefix = 0
 	p.messageBatchTopic = topic
 	p.messageBatchActive = true
 	return queued
