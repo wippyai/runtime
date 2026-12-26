@@ -303,10 +303,14 @@ func TestDissem_GetBroadcasts_PacksAndDrains(t *testing.T) {
 			Wall: time.Now().UnixNano(),
 		})
 	}
+	slots := d.queue
 	frames := d.GetBroadcasts(40, dissemMaxFrameBytes)
 	require.NotEmpty(t, frames)
 	// Drained.
 	require.Equal(t, 0, len(d.queue))
+	for _, slot := range slots {
+		require.Zero(t, slot)
+	}
 
 	// All four deltas should round-trip.
 	count := 0
