@@ -5,7 +5,6 @@ package lua
 import (
 	"context"
 	"fmt"
-	"time"
 
 	glua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/boot"
@@ -21,6 +20,21 @@ import (
 const defaultEvalCacheSize = 256
 
 const EvalHostName boot.Name = "runtime.lua.eval"
+
+func evalCacheConfig(cfg boot.Config) (evalhost.HostConfig, error) {
+	settings := evalhost.HostConfig{CacheSize: defaultEvalCacheSize}
+	if cfg == nil {
+		return settings, nil
+	}
+	settings.CacheSize = cfg.GetInt("eval.cache_size", settings.CacheSize)
+	settings.CacheTTL = cfg.GetDuration("eval.cache_ttl", 0)
+	n := cfg.GetInt("eval.cache_max_bytes", 0)
+	if n < 0 {
+		return settings, fmt.Errorf("lua.eval.cache_max_bytes cannot be negative")
+	}
+	settings.CacheMaxBytes = uint64(n)
+	return settings, nil
+}
 
 func evalMaxSteps(luaCfg boot.Config) (uint64, error) {
 	if luaCfg == nil {
@@ -65,21 +79,17 @@ func Eval() boot.Component {
 				return ctx, ErrCodeManagerNotFound
 			}
 
-			// Resolve compile-cache settings (bounds recompilation of frequently
-			// evaluated source).
-			evalCacheSize := defaultEvalCacheSize
-			var evalCacheTTL time.Duration
-			maxSteps := evalhost.DefaultMaxSteps
+			var luaCfg boot.Config
 			if cfg := boot.GetConfig(ctx); cfg != nil {
-				if luaCfg := cfg.Sub("lua"); luaCfg != nil {
-					evalCacheSize = luaCfg.GetInt("eval.cache_size", evalCacheSize)
-					evalCacheTTL = luaCfg.GetDuration("eval.cache_ttl", evalCacheTTL)
-					resolvedMaxSteps, err := evalMaxSteps(luaCfg)
-					if err != nil {
-						return ctx, err
-					}
-					maxSteps = resolvedMaxSteps
-				}
+				luaCfg = cfg.Sub("lua")
+			}
+			cache, err := evalCacheConfig(luaCfg)
+			if err != nil {
+				return ctx, err
+			}
+			maxSteps, err := evalMaxSteps(luaCfg)
+			if err != nil {
+				return ctx, err
 			}
 
 			// Create eval host with dynamic module provider
@@ -87,10 +97,7 @@ func Eval() boot.Component {
 			host = evalhost.NewHost(
 				evalLogger,
 				cm.ModuleDefsByName,
-				evalhost.WithProgramCache(evalhost.HostConfig{
-					CacheSize: evalCacheSize,
-					CacheTTL:  evalCacheTTL,
-				}),
+				evalhost.WithProgramCache(cache),
 				evalhost.WithDefaultMaxSteps(maxSteps),
 			)
 

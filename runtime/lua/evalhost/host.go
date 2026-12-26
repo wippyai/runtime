@@ -165,6 +165,7 @@ type Host struct {
 	importLoader ImportLoader
 	programCache *lru.Cache[string, *Program]
 	defaultSteps uint64
+	budgeted     bool
 }
 
 // HostConfig configures optional Host behavior.
@@ -172,6 +173,8 @@ type HostConfig struct {
 	// CacheSize bounds the number of compiled eval programs kept in the LRU
 	// compile cache. Zero disables caching (every run recompiles).
 	CacheSize int
+	// CacheMaxBytes limits estimated compiled storage. Zero disables the byte limit.
+	CacheMaxBytes uint64
 	// CacheTTL optionally expires cached programs after a duration. Zero keeps
 	// entries until evicted by the size bound.
 	CacheTTL time.Duration
@@ -188,6 +191,10 @@ func WithProgramCache(cfg HostConfig) HostOption {
 			return
 		}
 		opts := []lru.Option{lru.WithCapacity(cfg.CacheSize)}
+		h.budgeted = cfg.CacheMaxBytes > 0
+		if h.budgeted {
+			opts = append(opts, lru.WithMaxCost(cfg.CacheMaxBytes))
+		}
 		if cfg.CacheTTL > 0 {
 			opts = append(opts, lru.WithTTL(cfg.CacheTTL))
 		}
@@ -251,7 +258,11 @@ func (h *Host) compile(cmd CompileCmd) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = h.programCache.Set(key, program)
+	var cost uint64
+	if h.budgeted {
+		cost = program.cacheBytes()
+	}
+	_ = h.programCache.SetWithCost(key, program, cost)
 	return program, nil
 }
 

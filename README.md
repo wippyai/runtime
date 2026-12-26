@@ -196,6 +196,10 @@ profiler:
   address: localhost:6060
 
 lua:
+  eval:
+    cache_size: 256 # LRU entries per host, 0 disables eval caching
+    cache_ttl: 0s # time since compilation, 0s disables expiry
+    cache_max_bytes: 0 # optional estimated byte budget, e.g. 33554432 for 32 MiB
   type_system:
     enabled: true
     strict: false
@@ -290,6 +294,11 @@ disable:
 shutdown:
   timeout: 30s
 ```
+
+The eval cache evicts the least recently used programs when either limit is reached.
+A program larger than the byte budget still runs and skips caching. The estimate
+covers compiled code and metadata. Active runs and Lua VM state use additional
+memory. Keep frequently used programs within both limits to avoid recompilation.
 
 Native applications may ship a `cmd/app.LuaCacheSeed`. Startup checks its
 SHA-256 archive digest, cache schema and linked Lua toolchain identity, then

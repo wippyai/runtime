@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -434,4 +435,21 @@ func TestBuildBootConfig(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, cfg)
 	})
+}
+
+func TestEvalCacheYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "boot.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`version: "1.0"
+lua:
+  eval:
+    cache_size: 37
+    cache_max_bytes: 33554432
+    cache_ttl: 5m
+`), 0600))
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	section := cfg.Sub("lua")
+	assert.Equal(t, 37, section.GetInt("eval.cache_size", 0))
+	assert.Equal(t, 32<<20, section.GetInt("eval.cache_max_bytes", 0))
+	assert.Equal(t, 5*time.Minute, section.GetDuration("eval.cache_ttl", 0))
 }

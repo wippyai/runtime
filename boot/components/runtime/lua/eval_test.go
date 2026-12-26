@@ -4,6 +4,7 @@ package lua
 
 import (
 	"testing"
+	"time"
 
 	"github.com/wippyai/runtime/api/boot"
 	"github.com/wippyai/runtime/runtime/lua/evalhost"
@@ -41,6 +42,37 @@ func TestEvalMaxSteps(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("evalMaxSteps = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEvalCacheConfig(t *testing.T) {
+	defaults := evalhost.HostConfig{CacheSize: 256}
+	for _, tc := range []struct {
+		values  map[string]any
+		name    string
+		want    evalhost.HostConfig
+		invalid bool
+	}{
+		{name: "no config", want: defaults},
+		{name: "omitted", values: map[string]any{}, want: defaults},
+		{name: "disabled", values: map[string]any{"eval.cache_size": 0}},
+		{
+			name:   "custom",
+			values: map[string]any{"eval.cache_size": 37, "eval.cache_ttl": "5m", "eval.cache_max_bytes": 32 << 20},
+			want:   evalhost.HostConfig{CacheSize: 37, CacheTTL: 5 * time.Minute, CacheMaxBytes: 32 << 20},
+		},
+		{name: "invalid budget", values: map[string]any{"eval.cache_max_bytes": -1}, want: defaults, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg boot.Config
+			if tc.values != nil {
+				cfg = boot.NewConfig(boot.WithSection("lua", tc.values)).Sub("lua")
+			}
+			got, err := evalCacheConfig(cfg)
+			if got != tc.want || (err != nil) != tc.invalid {
+				t.Fatalf("got %+v, %v", got, err)
 			}
 		})
 	}
