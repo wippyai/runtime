@@ -550,3 +550,20 @@ func TestUpdateManager_MultipleUpdates(t *testing.T) {
 	assert.True(t, cb1.completed)
 	assert.False(t, cb2.accepted)
 }
+
+func TestFlushPendingReleasesCompletedAndRejectedUpdates(t *testing.T) {
+	m := newTestUpdateManager()
+	rejected := &mockUpdateCallbacks{}
+	m.QueueRejection("invalid", "invalid", &mockUpdateCallbacks{})
+	m.QueueUpdate("write", "valid", payload.Payloads{payload.NewString("body")}, rejected)
+	backing := m.pending
+	batch := m.FlushPending()
+	require.Len(t, batch, 1)
+	require.Same(t, batch[0], m.active["valid"])
+	m.HandleResponse("valid", updateTopicNak, nil, func(_ any, err error) { require.NoError(t, err) })
+	require.True(t, rejected.rejected)
+	require.Empty(t, m.active)
+	for _, entry := range backing {
+		require.Nil(t, entry)
+	}
+}
