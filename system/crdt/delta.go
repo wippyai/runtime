@@ -262,6 +262,7 @@ func (q *BroadcastQueue) Drain(headerOverhead, byteBudget int) [][]byte {
 		}
 		keep = append(keep, e)
 	}
+	clear(q.pending[len(keep):])
 	q.pending = keep
 	return frames
 }
