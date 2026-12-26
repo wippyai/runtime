@@ -312,7 +312,7 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 
 	// Create memberlist
-	ml, linked, err := createMemberlist(s.ctx, mlConfig, s.config.Link, memberlist.NewNetTransport)
+	ml, linked, err := createMemberlist(s.ctx, mlConfig, s.gossipSender(), memberlist.NewNetTransport)
 	if err != nil {
 		return NewCreateMemberlistError(err)
 	}

@@ -30,6 +30,32 @@ type GossipLink interface {
 	RegisterClassReceiver(class internode.Class, recv func(node string, data []byte)) bool
 }
 
+type linkSender func(memberlist.Address, []byte) bool
+
+func (s *Service) gossipSender() linkSender {
+	link := s.config.Link
+	if link == nil {
+		return nil
+	}
+	return func(addr memberlist.Address, packet []byte) bool {
+		if addr.Name == "" {
+			return false
+		}
+		// An indirect probe can name an old endpoint after a restart.
+		// Mirroring it to the new link would let the new node acknowledge
+		// the old address. Replies to linkAddr only carry a node name.
+		if addr.Addr != addr.Name {
+			s.mu.RLock()
+			node, known := s.nodes[addr.Name]
+			s.mu.RUnlock()
+			if !known || node.Addr != addr.Addr {
+				return false
+			}
+		}
+		return link.SendConnected(addr.Name, append([]byte(nil), packet...), internode.ClassGossip)
+	}
+}
+
 // linkPacketBuffer bounds packets that arrived on links and wait for
 // memberlist. Gossip is lossy, so a full buffer drops the newest packet
 // instead of stalling the link's reader, which also carries reliable classes.
@@ -41,13 +67,13 @@ const linkPacketBuffer = 256
 // once, and broadcasts are idempotent.
 type linkTransport struct {
 	memberlist.NodeAwareTransport
-	link    GossipLink
+	link    linkSender
 	packets chan *memberlist.Packet
 	done    chan struct{}
 	stop    sync.Once
 }
 
-func newLinkTransport(inner memberlist.NodeAwareTransport, link GossipLink) *linkTransport {
+func newLinkTransport(inner memberlist.NodeAwareTransport, link linkSender) *linkTransport {
 	t := &linkTransport{
 		NodeAwareTransport: inner,
 		link:               link,
@@ -80,7 +106,7 @@ func (t *linkTransport) WriteTo(b []byte, addr string) (time.Time, error) {
 // call returns and the link sends asynchronously. A packet the link accepted is
 // sent even when the inner transport fails.
 func (t *linkTransport) WriteToAddress(b []byte, addr memberlist.Address) (time.Time, error) {
-	linked := addr.Name != "" && t.link.SendConnected(addr.Name, append([]byte(nil), b...), internode.ClassGossip)
+	linked := t.link(addr, b)
 	sent, err := t.NodeAwareTransport.WriteToAddress(b, addr)
 	if err != nil && linked {
 		return time.Now(), nil
@@ -224,7 +250,7 @@ func (c *cancelableConn) Close() error {
 // newTransport binds inner to ctx and, when a link is present, routes packets
 // over connected links. It returns the link transport so the caller can
 // register its receiver.
-func newTransport(ctx context.Context, inner memberlist.Transport, link GossipLink) (memberlist.NodeAwareTransport, *linkTransport) {
+func newTransport(ctx context.Context, inner memberlist.Transport, link linkSender) (memberlist.NodeAwareTransport, *linkTransport) {
 	cancelable := newCancelableTransport(ctx, inner)
 	if link == nil {
 		return cancelable, nil
@@ -233,7 +259,7 @@ func newTransport(ctx context.Context, inner memberlist.Transport, link GossipLi
 	return linked, linked
 }
 
-func createMemberlist(ctx context.Context, cfg *memberlist.Config, link GossipLink, open func(*memberlist.NetTransportConfig) (*memberlist.NetTransport, error)) (*memberlist.Memberlist, *linkTransport, error) {
+func createMemberlist(ctx context.Context, cfg *memberlist.Config, link linkSender, open func(*memberlist.NetTransportConfig) (*memberlist.NetTransport, error)) (*memberlist.Memberlist, *linkTransport, error) {
 	if cfg.Transport != nil {
 		var linked *linkTransport
 		cfg.Transport, linked = newTransport(ctx, cfg.Transport, link)
@@ -303,7 +329,7 @@ func openAutomaticTransport(ctx context.Context, transportConfig *memberlist.Net
 	return nil, fmt.Errorf("could not allocate membership TCP/UDP listeners after 32 attempts: %w", lastErr)
 }
 
-func createWithTransport(ctx context.Context, cfg *memberlist.Config, link GossipLink, transport *memberlist.NetTransport) (*memberlist.Memberlist, *linkTransport, error) {
+func createWithTransport(ctx context.Context, cfg *memberlist.Config, link linkSender, transport *memberlist.NetTransport) (*memberlist.Memberlist, *linkTransport, error) {
 	var linked *linkTransport
 	cfg.Transport, linked = newTransport(ctx, transport, link)
 	ml, err := memberlist.Create(cfg)

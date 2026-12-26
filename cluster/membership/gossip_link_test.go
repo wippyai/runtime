@@ -215,3 +215,37 @@ func TestStalledGossipLinkKeepsReachableNodeAlive(t *testing.T) {
 	require.Never(t, func() bool { return !hasNode(a, "node-b") || !hasNode(b, "node-a") }, 2*time.Second, 20*time.Millisecond)
 	require.Zero(t, transportA.dials.Load()-before, "probes to a reachable peer fell back to TCP")
 }
+
+// An indirect probe carries the requester's address for the target. A helper
+// may already know a different address for the same name after a restart.
+func TestGossipLinkPreservesProbeEndpoint(t *testing.T) {
+	links := &testLinks{receivers: map[string]func(string, []byte){}}
+	a, b := startOneWayPair(t.Context(), t, links)
+	current := b.LocalNode()
+	host, port, err := net.SplitHostPort(current.Addr)
+	require.NoError(t, err)
+	oldPort := "23456"
+	if port == oldPort {
+		oldPort = "23457"
+	}
+	var copies atomic.Int32
+	links.mu.Lock()
+	recv := links.receivers[current.ID]
+	links.receivers[current.ID] = func(from string, packet []byte) {
+		if string(packet) == "probe" {
+			copies.Add(1)
+			return
+		}
+		recv(from, packet)
+	}
+	links.mu.Unlock()
+	send := func(addr string) error {
+		_, err := a.linked.WriteToAddress([]byte("probe"), memberlist.Address{Name: current.ID, Addr: addr})
+		return err
+	}
+	require.NoError(t, send(net.JoinHostPort(host, oldPort)))
+	require.Zero(t, copies.Load())
+	require.NoError(t, send(current.Addr))
+	require.NoError(t, send(current.ID))
+	require.Equal(t, int32(2), copies.Load())
+}
