@@ -5,6 +5,7 @@ package lazy
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +26,7 @@ type Pool struct {
 	dispatcher  dispatcher.Dispatcher
 	hooks       pool.ExecutionHooks
 	gate        *pool.AdmissionGate
-	reaperDone  chan struct{}
-	reaper      *time.Ticker
+	reaper      *time.Timer
 	done        chan struct{}
 	factory     process.FactoryFunc
 	activeExec  sync.Map
@@ -35,7 +35,7 @@ type Pool struct {
 	idleTimeout time.Duration
 	active      int
 	maxWorkers  int
-	startOnce   sync.Once
+	started     bool
 	mu          sync.Mutex
 	closed      atomic.Bool
 }
@@ -68,7 +68,6 @@ func New(factory process.FactoryFunc, d dispatcher.Dispatcher, cfg Config, hooks
 		idleTimeout: cfg.IdleTimeout,
 		idle:        make([]process.Process, 0, cfg.MaxWorkers),
 		done:        make(chan struct{}),
-		reaperDone:  make(chan struct{}),
 		gate:        pool.NewAdmissionGate(),
 	}
 	l.executors.New = func() any {
@@ -77,14 +76,19 @@ func New(factory process.FactoryFunc, d dispatcher.Dispatcher, cfg Config, hooks
 	return l, nil
 }
 
-// Start begins the idle reaper.
+// Start enables idle expiry. A registered but unused function needs no
+// background goroutine or timer.
 func (l *Pool) Start() {
-	l.startOnce.Do(func() {
-		l.mu.Lock()
-		l.reaper = time.NewTicker(l.idleTimeout / 2)
-		l.mu.Unlock()
-		go l.runReaper()
-	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.started = true
+	l.armReaperLocked()
+}
+
+func (l *Pool) armReaperLocked() {
+	if l.started && !l.closed.Load() && l.reaper == nil && l.active == 0 && len(l.idle) != 0 {
+		l.reaper = time.AfterFunc(l.idleTimeout, l.reapIdle)
+	}
 }
 
 // Stop shuts down and destroys all processes.
@@ -94,13 +98,11 @@ func (l *Pool) Stop() {
 	}
 
 	l.mu.Lock()
-	reaper := l.reaper
-	l.mu.Unlock()
-
-	if reaper != nil {
-		reaper.Stop()
-		close(l.reaperDone)
+	if l.reaper != nil {
+		l.reaper.Stop()
+		l.reaper = nil
 	}
+	l.mu.Unlock()
 
 	l.gate.Stop()
 
@@ -183,6 +185,7 @@ func (l *Pool) acquire(ctx context.Context) (process.Process, error) {
 		// Try to get idle process
 		if len(l.idle) > 0 {
 			proc := l.idle[len(l.idle)-1]
+			l.idle[len(l.idle)-1] = nil
 			l.idle = l.idle[:len(l.idle)-1]
 			l.active++
 			l.mu.Unlock()
@@ -199,9 +202,11 @@ func (l *Pool) acquire(ctx context.Context) (process.Process, error) {
 			if err != nil {
 				l.mu.Lock()
 				l.active--
+				l.armReaperLocked()
 				// Wake one waiter on factory error
 				if len(l.waiters) > 0 {
 					waiter := l.waiters[0]
+					l.waiters[0] = nil
 					l.waiters = l.waiters[1:]
 					l.mu.Unlock()
 					select {
@@ -231,7 +236,7 @@ func (l *Pool) acquire(ctx context.Context) (process.Process, error) {
 			l.mu.Lock()
 			for i, w := range l.waiters {
 				if w == waiter {
-					l.waiters = append(l.waiters[:i], l.waiters[i+1:]...)
+					l.waiters = slices.Delete(l.waiters, i, i+1)
 					break
 				}
 			}
@@ -250,8 +255,10 @@ func (l *Pool) release(proc process.Process, replace bool) {
 	l.active--
 	l.lastUsed = time.Now()
 	if replace {
+		l.armReaperLocked()
 		if len(l.waiters) > 0 {
 			waiter := l.waiters[0]
+			l.waiters[0] = nil
 			l.waiters = l.waiters[1:]
 			l.mu.Unlock()
 			proc.Close()
@@ -269,7 +276,9 @@ func (l *Pool) release(proc process.Process, replace bool) {
 	// Wake one waiter if any
 	if len(l.waiters) > 0 {
 		l.idle = append(l.idle, proc)
+		l.armReaperLocked()
 		waiter := l.waiters[0]
+		l.waiters[0] = nil
 		l.waiters = l.waiters[1:]
 		l.mu.Unlock()
 		select {
@@ -286,38 +295,27 @@ func (l *Pool) release(proc process.Process, replace bool) {
 	}
 
 	l.idle = append(l.idle, proc)
+	l.armReaperLocked()
 	l.mu.Unlock()
 }
 
-// runReaper periodically destroys idle processes.
-func (l *Pool) runReaper() {
-	for {
-		select {
-		case <-l.reaperDone:
-			return
-		case <-l.reaper.C:
-			l.reapIdle()
-		}
-	}
-}
-
-// reapIdle destroys all processes if pool has been idle long enough.
+// reapIdle checks lastUsed again since another call may have finished
+// during the timeout. Only the last release after activity arms a new timer.
 func (l *Pool) reapIdle() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Don't reap if there's active work or recent activity
-	if l.active > 0 {
+	l.reaper = nil
+	if l.closed.Load() || l.active > 0 || len(l.idle) == 0 {
 		return
 	}
-
-	if time.Since(l.lastUsed) < l.idleTimeout {
+	if remaining := l.idleTimeout - time.Since(l.lastUsed); remaining > 0 {
+		l.reaper = time.AfterFunc(remaining, l.reapIdle)
 		return
 	}
-
-	// Destroy all idle processes
 	for _, proc := range l.idle {
 		proc.Close()
 	}
+	clear(l.idle)
 	l.idle = l.idle[:0]
 }
