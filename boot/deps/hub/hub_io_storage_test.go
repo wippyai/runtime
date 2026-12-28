@@ -72,3 +72,35 @@ func TestPublishViaHubMapsStorageQuotaExceeded(t *testing.T) {
 		t.Fatalf("unexpected quota reason: %q", QuotaReason(err))
 	}
 }
+
+func TestPublishViaHubMapsNestedStorageQuotaExceeded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]string{
+				"code":    "storage_quota_exceeded",
+				"message": "private module storage limit exceeded: using 0 B of 0 B",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "test.wapp")
+	if err := os.WriteFile(tmp, []byte("wapp-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(Options{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.PublishViaHub(context.Background(), UploadInput{
+		Org: "acme", Module: "mod", Version: "1.0.0", FilePath: tmp,
+	})
+	if !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("expected ErrQuotaExceeded, got %v", err)
+	}
+	if !strings.Contains(QuotaReason(err), "0 B of 0 B") {
+		t.Fatalf("unexpected quota reason: %q", QuotaReason(err))
+	}
+}
