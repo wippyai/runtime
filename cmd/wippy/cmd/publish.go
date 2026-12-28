@@ -254,7 +254,7 @@ func runPublish(cmd *cobra.Command, _ []string) error {
 	// Windows users with winsock resets). Fall back to the legacy
 	// InitiatePublish/PUT/ConfirmPublish triplet only if the new endpoint
 	// is missing — i.e., publishing against an older hub.
-	publishID, err := publishViaHubOrLegacy(ctx, client, registryURL, cfg, outputFile, label, releaseNotes, protected)
+	publishID, warnings, err := publishViaHubOrLegacy(ctx, client, registryURL, cfg, outputFile, label, releaseNotes, protected)
 	if err != nil && !registeredThisRun && hub.IsModuleNotFound(err) {
 		// First publish of a module that was never registered: create it
 		// (private by default) and retry, so `wippy publish` just works.
@@ -264,7 +264,7 @@ func runPublish(cmd *cobra.Command, _ []string) error {
 		if regErr := ensureModuleRegistered(cmd.Context(), client, registryURL, cfg, moduleDisplayName, cfg.Type, moduleVisibility); regErr != nil {
 			return regErr
 		}
-		publishID, err = publishViaHubOrLegacy(ctx, client, registryURL, cfg, outputFile, label, releaseNotes, protected)
+		publishID, warnings, err = publishViaHubOrLegacy(ctx, client, registryURL, cfg, outputFile, label, releaseNotes, protected)
 	}
 	if err != nil {
 		if errors.Is(err, hub.ErrQuotaExceeded) {
@@ -292,6 +292,9 @@ func runPublish(cmd *cobra.Command, _ []string) error {
 		} else {
 			printSuccess(fmt.Sprintf("Published %s/%s@%s", cfg.Organization, cfg.ModuleName, cfg.Version))
 		}
+		for _, w := range warnings {
+			printWarning(w)
+		}
 	}
 
 	fmt.Println()
@@ -303,7 +306,7 @@ func runPublish(cmd *cobra.Command, _ []string) error {
 // hub-mediated upload endpoint (single HTTPS hop to the hub, hub retries
 // into S3) and falls back to the legacy presigned-URL triplet only if the
 // hub responds 404 to the new path. Returns the publish workflow id to
-// poll on.
+// poll on and any non-fatal warnings returned by the hub.
 func publishViaHubOrLegacy(
 	ctx context.Context,
 	client *hub.Client,
@@ -311,7 +314,7 @@ func publishViaHubOrLegacy(
 	cfg *config.ModuleConfig,
 	outputFile, label, releaseNotes string,
 	protected bool,
-) (string, error) {
+) (string, []string, error) {
 	printStatus("Uploading via hub...")
 
 	in := hub.UploadInput{
@@ -326,14 +329,17 @@ func publishViaHubOrLegacy(
 	}
 	out, err := client.PublishViaHub(ctx, in)
 	if err == nil {
-		return out.PublishID, nil
+		return out.PublishID, out.Warnings, nil
 	}
 	// Only fall back when the *server* tells us the hub-mediated endpoint
 	// doesn't exist. Any other failure (auth, validation, network, or a
 	// module-not-found that runPublish auto-registers + retries) is the
 	// real failure and shouldn't be papered over by the legacy path.
 	if !hub.IsHubEndpointMissing(err) {
-		return "", NewPublishUploadError(registryURL, err)
+		if errors.Is(err, hub.ErrQuotaExceeded) {
+			return "", nil, err
+		}
+		return "", nil, NewPublishUploadError(registryURL, err)
 	}
 
 	printStatus("Hub-mediated upload not available, using legacy flow...")
@@ -356,19 +362,22 @@ func publishViaHubOrLegacy(
 	// the presigned URL; the caller computed them while packing.
 	params.Digest, params.Size, err = digestAndSizeFromFile(outputFile)
 	if err != nil {
-		return "", NewPublishUploadError(registryURL, err)
+		return "", nil, NewPublishUploadError(registryURL, err)
 	}
 	result, err := client.InitiatePublish(ctx, params)
 	if err != nil {
-		return "", NewPublishInitiateError(registryURL, err)
+		if errors.Is(err, hub.ErrQuotaExceeded) {
+			return "", nil, err
+		}
+		return "", nil, NewPublishInitiateError(registryURL, err)
 	}
 	if err := client.Upload(ctx, result.UploadURL, outputFile); err != nil {
-		return "", NewPublishUploadError(registryURL, err)
+		return "", nil, NewPublishUploadError(registryURL, err)
 	}
 	if err := client.ConfirmPublish(ctx, result.PublishID); err != nil {
-		return "", NewPublishConfirmError(registryURL, err)
+		return "", nil, NewPublishConfirmError(registryURL, err)
 	}
-	return result.PublishID, nil
+	return result.PublishID, nil, nil
 }
 
 func digestAndSizeFromFile(path string) (string, int64, error) {
@@ -715,6 +724,11 @@ func printSuccess(msg string) {
 	fmt.Printf("  %s\n", successStyle.Render(msg))
 }
 
+func printWarning(msg string) {
+	warnStyle := style.New().Foreground(11).Bold(true)
+	fmt.Printf("  %s %s\n", warnStyle.Render("warning:"), msg)
+}
+
 // printPublishFailure surfaces the correlation id, server error code and
 // an actionable hint so a failed publish is self-explanatory instead of
 // an opaque message. The command still returns a non-zero error — this
@@ -751,6 +765,8 @@ func hintFor(code string) string {
 		return "antivirus temporarily unavailable — retry shortly, your upload is preserved"
 	case "malware_detected":
 		return "the package was flagged by antivirus and held for security review"
+	case "storage_quota_exceeded":
+		return "delete old versions, set a retention rule, or buy more storage in the portal"
 	default:
 		return ""
 	}
