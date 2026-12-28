@@ -9,15 +9,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	sqlitevec "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	"github.com/stretchr/testify/require"
 	sqlapi "github.com/wippyai/runtime/api/service/sql"
 )
 
-// Exercise the same automatic extension registration as cmd/wippy, through
-// the connector-owned physical driver, rather than only testing link success.
+// The engine alone registers the extensions: an application binary opens its
+// databases through this package and has no command of its own to do it.
 func TestDriverExtensions(t *testing.T) {
-	sqlitevec.Auto()
 	opened, err := (engine{}).Open(context.Background(), &sqlapi.SQLiteConfig{File: filepath.Join(t.TempDir(), "extensions.db")})
 	require.NoError(t, err)
 	defer opened.DB.Close()
