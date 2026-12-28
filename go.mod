@@ -37,7 +37,7 @@ require (
 	github.com/hashicorp/raft-boltdb/v2 v2.4.2
 	github.com/hashicorp/raft-wal v0.5.0
 	github.com/jackc/pglogrepl v0.0.0-20260401131349-e37c41485510
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/kaptinlin/jsonschema v0.9.14
 	github.com/klauspost/compress v1.21.0
 	github.com/lann/builder v0.0.0-20180802200727-47ae307949d0
