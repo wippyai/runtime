@@ -103,6 +103,13 @@ observation, not an audit trail of every statement.
 - Downstream custom runtimes use the same rqlite import and shared initializer
   to retain the tested value and connection contracts.
 
+## Extensions
+
+The `sqlite_vec` build tag gives every SQLite connection the `vec0` module.
+The engine registers it, so any binary built with the tag has it: the stock
+`wippy` command and an application binary that names the tag in its build
+manifest alike. A binary built without the tag has no vector module.
+
 ## Verification
 
 Run the SQL/CDC race suite and native SQLite integration suite:

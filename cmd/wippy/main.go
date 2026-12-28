@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	sqlitevec "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	"github.com/wippyai/runtime/cmd/wippy/cmd"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -15,8 +14,6 @@ import (
 )
 
 func main() {
-	sqlitevec.Auto()
-
 	if err := cmd.Execute(); err != nil {
 		errStr := err.Error()
 		if cmd.IsConsoleMode() {
