@@ -2,7 +2,7 @@ module github.com/wippyai/runtime
 
 // SPDX-License-Identifier: MPL-2.0
 
-go 1.27.4
+go 1.27.5
 
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
@@ -38,7 +38,7 @@ require (
 	github.com/hashicorp/raft-wal v0.5.0
 	github.com/jackc/pglogrepl v0.0.0-20260401131349-e37c41485510
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/kaptinlin/jsonschema v0.9.14
+	github.com/kaptinlin/jsonschema v0.9.15
 	github.com/klauspost/compress v1.21.0
 	github.com/lann/builder v0.0.0-20180802200727-47ae307949d0
 	github.com/lib/pq v1.12.3
