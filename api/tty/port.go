@@ -37,6 +37,10 @@ type Frame struct {
 	Images []PlacedImage
 	Cursor *Cursor
 	Rows   []string
+	// Width and Height are the size in cells the producer drew Rows for. Only
+	// the producer knows it; both are zero when it states none.
+	Width  int
+	Height int
 }
 
 type RawController interface {

@@ -52,6 +52,8 @@ type testSurface struct {
 	rows      []string
 	cursors   []ttyapi.Cursor
 	mu        sync.Mutex
+	width     int
+	height    int
 }
 
 type failingSurface struct{ err error }
@@ -65,6 +67,7 @@ func (*failingSurface) Close() error { return nil }
 func (s *testSurface) Present(frame ttyapi.Frame) (ttyapi.PresentStats, error) {
 	s.mu.Lock()
 	s.rows = append([]string(nil), frame.Rows...)
+	s.width, s.height = frame.Width, frame.Height
 	if frame.Cursor != nil {
 		copy := *frame.Cursor
 		s.cursor = &copy
@@ -470,6 +473,20 @@ func TestProxyRendersAndResizes(t *testing.T) {
 	width, height := proxy.screenSize()
 	require.Equal(t, 20, width)
 	require.Equal(t, 4, height)
+}
+
+func TestProxyFramesCarryEmulatorSize(t *testing.T) {
+	process := &testProcess{stdout: io.NopCloser(strings.NewReader("")), input: make(chan []byte, 1)}
+	surface := &testSurface{}
+	proxy, err := New(process, surface, 10, 2)
+	require.NoError(t, err)
+	require.NoError(t, proxy.present())
+	require.Equal(t, 10, surface.width)
+	require.Equal(t, 2, surface.height)
+
+	require.NoError(t, proxy.handle(ttyapi.Event{Type: "resize", Width: 20, Height: 4}))
+	require.Equal(t, 20, surface.width)
+	require.Equal(t, 4, surface.height)
 }
 
 func TestProxyEncodesTerminalKeys(t *testing.T) {

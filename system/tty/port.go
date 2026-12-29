@@ -74,6 +74,11 @@ type surface struct {
 }
 
 func (s *surface) Present(frame ttyapi.Frame) (ttyapi.PresentStats, error) {
+	if frame.Width != 0 || frame.Height != 0 {
+		if err := ttyapi.ValidateViewportSize(frame.Width, frame.Height); err != nil {
+			return ttyapi.PresentStats{}, err
+		}
+	}
 	ss := s.session
 	ss.mu.Lock()
 	if s.closed.Load() || ss.closed || !ss.producer {
@@ -95,7 +100,8 @@ func (s *surface) Present(frame ttyapi.Frame) (ttyapi.PresentStats, error) {
 	// A nil cursor means row-only presentation and preserves terminal state,
 	// matching the Frame contract and physical surface implementation.
 	cursorChanged := frame.Cursor != nil && !sameCursor(ss.cursor, frame.Cursor)
-	if forced || changed != 0 || cursorChanged || imagesChanged {
+	sizeChanged := ss.frameWidth != frame.Width || ss.frameHeight != frame.Height
+	if forced || changed != 0 || cursorChanged || imagesChanged || sizeChanged {
 		ttyapi.ClosePlacements(ss.images)
 		ss.images, ss.placements = images, placements
 		images = nil
@@ -105,6 +111,7 @@ func (s *surface) Present(frame ttyapi.Frame) (ttyapi.PresentStats, error) {
 			ss.resolvePageRows(previousSource, previousRows)
 		}
 		ss.invalid = false
+		ss.frameWidth, ss.frameHeight = frame.Width, frame.Height
 		if frame.Cursor != nil {
 			copy := *frame.Cursor
 			ss.cursor = &copy

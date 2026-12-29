@@ -155,7 +155,7 @@ func viewportCapture(l *lua.LState) int {
 	return -1
 }
 func snapshotTable(l *lua.LState, s ttyapi.Snapshot) *lua.LTable {
-	t := l.CreateTable(0, 8)
+	t := l.CreateTable(0, 10)
 	rows := l.CreateTable(len(s.Rows), 0)
 	for i, row := range s.Rows {
 		rows.RawSetInt(i+1, lua.LString(row))
@@ -164,6 +164,7 @@ func snapshotTable(l *lua.LState, s ttyapi.Snapshot) *lua.LTable {
 	t.RawSetString("revision", lua.LInteger(s.Revision))
 	t.RawSetString("width", lua.LInteger(s.Width))
 	t.RawSetString("height", lua.LInteger(s.Height))
+	setFrameSize(t, s)
 	if s.Cursor != nil {
 		c := l.CreateTable(0, 3)
 		c.RawSetString("x", lua.LInteger(s.Cursor.Column+1))
@@ -173,6 +174,15 @@ func snapshotTable(l *lua.LState, s ttyapi.Snapshot) *lua.LTable {
 	}
 	addSnapshotImages(l, t, s)
 	return t
+}
+
+// setFrameSize leaves both fields nil when the frame size is unknown.
+func setFrameSize(t *lua.LTable, s ttyapi.Snapshot) {
+	if s.FrameWidth == 0 || s.FrameHeight == 0 {
+		return
+	}
+	t.RawSetString("frame_width", lua.LInteger(s.FrameWidth))
+	t.RawSetString("frame_height", lua.LInteger(s.FrameHeight))
 }
 func addSnapshotImages(l *lua.LState, t *lua.LTable, s ttyapi.Snapshot) {
 	images := l.CreateTable(len(s.Images), 0)

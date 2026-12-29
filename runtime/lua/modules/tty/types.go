@@ -193,6 +193,8 @@ var surfaceType = typ.NewInterface("tty.Surface", []typ.Method{
 		Param("rows", typ.NewArray(typ.String)).
 		OptParam("options", typ.NewRecord().
 			OptField("images", typ.NewArray(placedImageType)).
+			OptField("width", typ.Integer).
+			OptField("height", typ.Integer).
 			OptField("cursor", typ.NewRecord().
 				Field("x", typ.Integer).
 				Field("y", typ.Integer).
@@ -236,6 +238,8 @@ var viewportSnapshotType = typ.NewRecord().
 	ReadonlyField("width", typ.Integer).
 	ReadonlyField("height", typ.Integer).
 	ReadonlyField("rows", typ.NewArray(typ.String)).
+	OptReadonlyField("frame_width", typ.Integer).
+	OptReadonlyField("frame_height", typ.Integer).
 	OptReadonlyField("cursor", typ.NewRecord().
 		ReadonlyField("x", typ.Integer).
 		ReadonlyField("y", typ.Integer).

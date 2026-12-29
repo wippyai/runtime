@@ -173,11 +173,11 @@ func (p *Proxy) present() error {
 	height := int(p.height.Load())
 	rows, scrolled := p.rowsLocked(height)
 	screen := p.screen.Screen()
-	width, _ := screen.Size()
+	width, lines := screen.Size()
 	cursor := screen.Cursor()
 	visible := cursor.Visible && !scrolled
 	p.screenMu.Unlock()
-	frame := ttyapi.Frame{Rows: rows, Cursor: &ttyapi.Cursor{
+	frame := ttyapi.Frame{Rows: rows, Width: width, Height: lines, Cursor: &ttyapi.Cursor{
 		Column:  min(max(cursor.X, 0), width-1),
 		Row:     min(max(cursor.Y, 0), height-1),
 		Visible: visible,

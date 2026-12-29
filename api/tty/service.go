@@ -44,8 +44,14 @@ type Snapshot struct {
 	// allocation or copy.
 	Rows     []string
 	Revision uint64
-	Width    int
-	Height   int
+	// Width and Height are the viewport's current size.
+	Width  int
+	Height int
+	// FrameWidth and FrameHeight are the Frame size of the last published
+	// frame and may differ from the current size, as after Resize. Both are
+	// zero when unknown.
+	FrameWidth  int `codec:",omitempty"`
+	FrameHeight int `codec:",omitempty"`
 	// ImagesOmitted reports an explicit text-only projection of graphical content.
 	ImagesOmitted bool `codec:",omitempty"`
 }

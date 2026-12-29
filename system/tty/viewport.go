@@ -69,7 +69,8 @@ func (v *viewport) Snapshot() ttyapi.Snapshot {
 		cursor = &copy
 	}
 	return ttyapi.Snapshot{Images: append([]ttyapi.Placement(nil), v.session.placements...), Revision: v.session.revision, Width: v.session.width,
-		Height: v.session.height, Rows: v.session.rows, Cursor: cursor}
+		Height: v.session.height, Rows: v.session.rows, Cursor: cursor,
+		FrameWidth: v.session.frameWidth, FrameHeight: v.session.frameHeight}
 }
 
 func (v *viewport) Send(event ttyapi.Event) error {
@@ -188,5 +189,5 @@ func (v *viewport) Capture(ctx context.Context) (*ttyapi.Capture, error) {
 	if _, ok := ss.watches[v.watchID]; !ok {
 		return nil, ttyapi.ErrViewportClosed
 	}
-	return ttyapi.NewCapture(ttyapi.Snapshot{Rows: ss.rows, Cursor: ss.cursor, Revision: ss.revision, Width: ss.width, Height: ss.height}, ss.images)
+	return ttyapi.NewCapture(ttyapi.Snapshot{Rows: ss.rows, Cursor: ss.cursor, Revision: ss.revision, Width: ss.width, Height: ss.height, FrameWidth: ss.frameWidth, FrameHeight: ss.frameHeight}, ss.images)
 }
