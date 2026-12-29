@@ -20,11 +20,11 @@ type MediaAsset struct {
 	Kind        string `json:"kind"`
 	ContentType string `json:"content_type"`
 	Extension   string `json:"extension"`
-	SizeBytes   int64  `json:"size_bytes"`
 	Visibility  string `json:"visibility"`
 	StorageKey  string `json:"storage_key"`
 	URL         string `json:"url"`
 	SignedURL   string `json:"signed_url,omitempty"`
+	SizeBytes   int64  `json:"size_bytes"`
 	Immutable   bool   `json:"immutable"`
 }
 
