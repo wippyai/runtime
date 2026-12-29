@@ -3,6 +3,7 @@
 package wsrelay
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	contextapi "github.com/wippyai/runtime/api/context"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/process"
@@ -37,7 +39,10 @@ type Connection struct {
 	transcoder          payload.Transcoder
 	logger              *zap.Logger
 	msgCh               chan *relay.Package
+	activityCh          chan struct{}
 	heartbeatTicker     *time.Ticker
+	idleTimer           *time.Timer
+	hardTimer           *time.Timer
 	conn                *websocket.Conn
 	cancelCtx           context.CancelFunc
 	readDone            chan struct{}
@@ -46,9 +51,17 @@ type Connection struct {
 	currentMessageTopic relay.Topic
 	msgCount            atomic.Int64
 	heartbeatInterval   time.Duration
+	idleTimeout         time.Duration
+	hardTimeout         time.Duration
 	mu                  sync.RWMutex
 	sendMu              sync.Mutex
 	closeOnce           sync.Once
+}
+
+type relayTimeouts struct {
+	heartbeatInterval time.Duration
+	idleTimeout       time.Duration
+	hardTimeout       time.Duration
 }
 
 // NewConnection creates a new WebSocket connection relay
@@ -67,35 +80,43 @@ func NewConnection(
 	pidGen process.PIDGenerator,
 	logger *zap.Logger,
 ) (*Connection, error) {
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(appCtx)
-
 	// Validate dependencies
 	if host == nil {
-		cancel()
 		return nil, ErrHostRequired
 	}
 
 	if node == nil {
-		cancel()
 		return nil, ErrNodeRequired
 	}
 
+	if topo == nil {
+		return nil, ErrTopologyRequired
+	}
+
 	if transcoder == nil {
-		cancel()
 		return nil, ErrTranscoderRequired
 	}
+
+	if pidGen == nil {
+		return nil, ErrPIDGeneratorRequired
+	}
+
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
+	timeouts, err := parseRelayTimeouts(config)
+	if err != nil {
+		return nil, err
+	}
+
+	// Create context with cancellation
+	ctx, cancel := context.WithCancel(appCtx)
 
 	// Create a unique PID for this WebSocket connection
 	wsPID := pidGen.Generate(serverID.String())
 
-	// Parse heartbeat interval
-	heartbeatInterval := DefaultHeartbeatInterval
-	if config.HeartbeatInterval != "" {
-		if interval, err := time.ParseDuration(config.HeartbeatInterval); err == nil {
-			heartbeatInterval = interval
-		}
-	}
+	config.Metadata = cloneMetadata(config.Metadata)
 
 	// Create the connection instance
 	conn := &Connection{
@@ -111,24 +132,35 @@ func NewConnection(
 		topo:                topo,
 		transcoder:          transcoder,
 		config:              config,
-		heartbeatInterval:   heartbeatInterval,
-		heartbeatTicker:     time.NewTicker(heartbeatInterval),
+		heartbeatInterval:   timeouts.heartbeatInterval,
+		idleTimeout:         timeouts.idleTimeout,
+		hardTimeout:         timeouts.hardTimeout,
 		connectedAt:         time.Now(),
 		msgCh:               make(chan *relay.Package, 10),
+		activityCh:          make(chan struct{}, 1),
 		readDone:            make(chan struct{}),
 		logger:              logger.With(zap.String("pid", wsPID.String())),
 	}
 
 	// Attach the WebSocket PID to the relay host
-	_, err := host.Attach(wsPID, conn.msgCh)
+	_, err = host.Attach(wsPID, conn.msgCh)
 	if err != nil {
 		logger.Error("Failed to attach to host", zap.Error(err))
-		conn.heartbeatTicker.Stop()
 		cancel()
 		return nil, NewAttachToRelayError(err)
 	}
 
 	return conn, nil
+}
+
+// CloseReason returns the last recorded close reason for this connection.
+func (c *Connection) CloseReason() string {
+	if val := c.closeReason.Load(); val != nil {
+		if reason, ok := val.(string); ok {
+			return reason
+		}
+	}
+	return ""
 }
 
 // Serve begins processing WebSocket communication
@@ -137,7 +169,7 @@ func (c *Connection) Serve() {
 	if err != nil {
 		c.logger.Error("failed to register WebSocket PID", zap.Error(err))
 		c.closeWith(websocket.StatusInternalError, "Failed to register WebSocket PID")
-		c.cleanupResources(false, false, false)
+		c.cleanupResources(false, false, false, false)
 		return
 	}
 
@@ -145,7 +177,7 @@ func (c *Connection) Serve() {
 	if err := c.topo.Monitor(c.wsPID, c.currentTargetPID); err != nil {
 		c.logger.Error("failed to monitor target PID", zap.Error(err))
 		c.closeWith(websocket.StatusServiceRestart, "Failed to monitor target PID")
-		c.cleanupResources(true, false, false)
+		c.cleanupResources(true, false, false, false)
 		return
 	}
 
@@ -153,7 +185,7 @@ func (c *Connection) Serve() {
 	if err := c.sendJoinNotification(c.currentTargetPID); err != nil {
 		c.logger.Error("failed to send join notification", zap.Error(err))
 		c.closeWith(websocket.StatusServiceRestart, "Failed to send join notification")
-		c.cleanupResources(true, true, false)
+		c.cleanupResources(true, true, false, false)
 		return
 	}
 
@@ -164,11 +196,20 @@ func (c *Connection) Serve() {
 	c.processMessages()
 }
 
-// processMessages handles incoming messages from relay and heartbeat events
+// processMessages handles incoming messages from relay and timer events.
+// It exclusively owns heartbeatTicker, idleTimer, and hardTimer.
 func (c *Connection) processMessages() {
 	defer c.cleanup()
 
+	c.setHeartbeatInterval(c.heartbeatInterval)
+	c.setIdleTimeout(c.idleTimeout)
+	c.setHardTimeout(c.hardTimeout)
+
 	for {
+		heartbeatC := tickerChan(c.heartbeatTicker)
+		idleC := timerChan(c.idleTimer)
+		hardC := timerChan(c.hardTimer)
+
 		select {
 		case <-c.ctx.Done():
 			return
@@ -177,17 +218,51 @@ func (c *Connection) processMessages() {
 			c.logger.Info("Read done, exiting message loop")
 			return
 
-		case <-c.heartbeatTicker.C:
+		case <-c.activityCh:
+			resetTimer(c.idleTimer, c.idleTimeout)
+
+		case <-heartbeatC:
 			c.sendHeartbeat()
+
+		case <-idleC:
+			c.logger.Debug("closing websocket connection due to idle timeout",
+				zap.Duration("idle_timeout", c.idleTimeout))
+			c.Close("idle timeout")
+			return
+
+		case <-hardC:
+			c.logger.Debug("closing websocket connection due to hard timeout",
+				zap.Duration("hard_timeout", c.hardTimeout))
+			c.Close("hard timeout")
+			return
 
 		case pkg, ok := <-c.msgCh:
 			if !ok {
 				c.logger.Info("Message channel closed, exiting message loop")
 				return
 			}
+			if pkg == nil {
+				continue
+			}
 
-			c.handleRelayPackage(pkg)
+			done, activity := c.handleRelayPackage(pkg)
+			if activity {
+				resetTimer(c.idleTimer, c.idleTimeout)
+			}
+			if done {
+				return
+			}
 		}
+	}
+}
+
+func (c *Connection) notifyActivity() {
+	if c.activityCh == nil {
+		return
+	}
+	select {
+	case c.activityCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -223,8 +298,9 @@ func (c *Connection) handleWebSocketRead() {
 				return
 			}
 
-			// Increment message counter
+			// Increment message counter and signal application traffic for idle timeout reset
 			c.msgCount.Add(1)
+			c.notifyActivity()
 
 			// Forward message to relay
 			if err := c.forwardMessageToRelay(msgType, data); err != nil {
@@ -270,29 +346,39 @@ func (c *Connection) forwardMessageToRelay(msgType websocket.MessageType, data [
 	return err
 }
 
-// handleRelayPackage processes a package received from relay
-func (c *Connection) handleRelayPackage(pkg *relay.Package) {
+// handleRelayPackage processes a package received from relay.
+// It returns done=true when the connection is closing, and activity=true when
+// application traffic was forwarded to the WebSocket client.
+func (c *Connection) handleRelayPackage(pkg *relay.Package) (done bool, activity bool) {
 	defer relay.ReleasePackage(pkg)
 
 	for _, msg := range pkg.Messages {
+		if msg == nil {
+			continue
+		}
+
 		// Handle exit events for the target PID
 		if msg.Topic == topology.TopicEvents && len(msg.Payloads) > 0 {
 			if c.handleExitEvent(msg.Payloads) {
 				// Exit event was for current target PID, we're closing
-				return
+				return true, false
 			}
+			continue
 		}
 
 		// Handle control messages
 		if msg.Topic == ControlTopic && len(msg.Payloads) > 0 {
 			c.handleControlMessage(msg.Payloads[0])
+			if c.ctx.Err() != nil {
+				return true, false
+			}
 			continue
 		}
 
 		// Handle close messages
 		if msg.Topic == CloseTopic {
 			c.handleCloseMessage(msg.Payloads)
-			return
+			return true, false
 		}
 
 		// Forward regular messages to WebSocket
@@ -300,10 +386,13 @@ func (c *Connection) handleRelayPackage(pkg *relay.Package) {
 			if err := c.forwardPayloadToWebSocket(msg.Topic, msg.Payloads...); err != nil {
 				c.logger.Error("error forwarding payload to WebSocket", zap.Error(err))
 				c.cancelCtx()
-				return
+				return true, false
 			}
+			activity = true
 		}
 	}
+
+	return false, activity
 }
 
 // handleExitEvent processes exit events from relay
@@ -313,66 +402,265 @@ func (c *Connection) handleExitEvent(payloads []payload.Payload) bool {
 	c.mu.RUnlock()
 
 	for _, p := range payloads {
-		// Check if the payload is an exit event
-		if exitEvent, ok := p.Data().(*topology.ExitEvent); ok {
-			// Check if the exit event is for our current target PID
-			if exitEvent.From.String() == targetPID.String() {
-				c.logger.Debug("target PID exited, closing connection",
-					zap.String("target_pid", targetPID.String()),
-					zap.Any("result", exitEvent.Result))
-
-				if exitEvent.Result != nil && exitEvent.Result.Error != nil {
-					c.logger.Warn("target PID exited with error, closing connection",
-						zap.String("target_pid", targetPID.String()),
-						zap.Error(exitEvent.Result.Error))
-				}
-
-				c.closeWith(websocket.StatusServiceRestart, "target process exited")
-				return true
+		var exitEvent topology.ExitEvent
+		switch data := p.Data().(type) {
+		case *topology.ExitEvent:
+			if data == nil {
+				continue
 			}
+			exitEvent = *data
+		case topology.ExitEvent:
+			exitEvent = data
+		default:
+			continue
+		}
+
+		// Check if the exit event is for our current target PID
+		if exitEvent.From.String() == targetPID.String() {
+			c.logger.Debug("target PID exited, closing connection",
+				zap.String("target_pid", targetPID.String()),
+				zap.Any("result", exitEvent.Result))
+
+			if exitEvent.Result != nil && exitEvent.Result.Error != nil {
+				c.logger.Warn("target PID exited with error, closing connection",
+					zap.String("target_pid", targetPID.String()),
+					zap.Error(exitEvent.Result.Error))
+			}
+
+			c.closeWith(websocket.StatusServiceRestart, "target process exited")
+			return true
 		}
 	}
 	return false
 }
 
-// handleControlMessage processes control messages from relay
+// handleControlMessage processes control messages from relay.
 func (c *Connection) handleControlMessage(p payload.Payload) {
-	var command RelayCommand
-	if err := c.transcoder.Unmarshal(p, &command); err != nil {
+	command, raw, err := c.decodeControl(p)
+	if err != nil {
 		c.logger.Error("failed to unmarshal control payload", zap.Error(err))
 		return
 	}
 
-	// Update target PID if provided
-	if command.TargetPID != "" {
-		c.handleTargetPIDChange(command)
+	_, hasTarget := raw["target_pid"]
+	_, hasMessageTopic := raw["message_topic"]
+	_, hasMetadata := raw["metadata"]
+
+	// Update target PID if provided. Full-duplex WebSocket relays always
+	// require a target PID, so an explicit empty target_pid is rejected.
+	// When target_pid is present, metadata and message_topic are applied
+	// atomically with the validated handoff so ws.join carries the new
+	// metadata and failed handoffs never leave partial routing updates.
+	if hasTarget {
+		if command.TargetPID == "" {
+			c.logger.Warn("ignoring empty target_pid in control message: websocket relay requires a target PID")
+		} else {
+			c.applyTargetPIDChange(command, hasMetadata, hasMessageTopic)
+			if c.ctx.Err() != nil {
+				return
+			}
+		}
+	} else if hasMessageTopic || hasMetadata {
+		c.mu.Lock()
+		if hasMessageTopic {
+			if command.MessageTopic == "" {
+				c.currentMessageTopic = MessageTopic
+			} else {
+				c.currentMessageTopic = command.MessageTopic
+			}
+		}
+		if hasMetadata {
+			c.config.Metadata = cloneMetadata(command.Metadata)
+		}
+		c.mu.Unlock()
 	}
 
-	c.mu.Lock()
-	// Update message topic if provided
-	if command.MessageTopic != "" {
-		c.currentMessageTopic = command.MessageTopic
+	if _, ok := raw["heartbeat_interval"]; ok {
+		if command.HeartbeatInterval == "" {
+			c.setHeartbeatInterval(DefaultHeartbeatInterval)
+		} else {
+			d, err := parseNonNegativeDuration(ErrInvalidHeartbeatInterval, command.HeartbeatInterval)
+			if err != nil {
+				c.logger.Warn("invalid heartbeat interval in control message",
+					zap.String("value", command.HeartbeatInterval),
+					zap.Error(err))
+			} else {
+				c.setHeartbeatInterval(d)
+			}
+		}
 	}
 
-	// Update metadata if provided
-	if len(command.Metadata) > 0 {
-		c.config.Metadata = command.Metadata
+	if _, ok := raw["idle_timeout"]; ok {
+		if command.IdleTimeout == "" {
+			c.setIdleTimeout(0)
+		} else {
+			d, err := parseNonNegativeDuration(ErrInvalidIdleTimeout, command.IdleTimeout)
+			if err != nil {
+				c.logger.Warn("invalid idle timeout in control message",
+					zap.String("value", command.IdleTimeout),
+					zap.Error(err))
+			} else {
+				c.setIdleTimeout(d)
+			}
+		}
 	}
-	c.mu.Unlock()
 
-	// Update heartbeat interval if provided (ticker is thread-safe)
-	if command.HeartbeatInterval != "" {
-		if interval, err := time.ParseDuration(command.HeartbeatInterval); err == nil {
-			c.mu.Lock()
-			c.heartbeatInterval = interval
-			c.mu.Unlock()
-			c.heartbeatTicker.Reset(interval)
+	if _, ok := raw["hard_timeout"]; ok {
+		if command.HardTimeout == "" {
+			c.setHardTimeout(0)
+		} else {
+			d, err := parseNonNegativeDuration(ErrInvalidHardTimeout, command.HardTimeout)
+			if err != nil {
+				c.logger.Warn("invalid hard timeout in control message",
+					zap.String("value", command.HardTimeout),
+					zap.Error(err))
+			} else {
+				c.setHardTimeout(d)
+			}
 		}
 	}
 }
 
-// handleTargetPIDChange processes a change in target PID
+func (c *Connection) decodeControl(p payload.Payload) (RelayCommand, map[string]json.RawMessage, error) {
+	var cmd RelayCommand
+	var raw map[string]json.RawMessage
+
+	if p == nil {
+		return cmd, nil, errors.New("nil control payload")
+	}
+
+	jsonBytes, err := c.controlPayloadToJSONBytes(p)
+	if err == nil {
+		jsonBytes = unwrapJSONString(jsonBytes)
+		if err := json.Unmarshal(jsonBytes, &cmd); err != nil {
+			return cmd, nil, err
+		}
+		if err := json.Unmarshal(jsonBytes, &raw); err != nil {
+			return cmd, nil, err
+		}
+		return cmd, raw, nil
+	}
+
+	// Fallback for custom transcoders that implement Unmarshal without JSON Transcode.
+	if c.transcoder == nil {
+		return cmd, nil, err
+	}
+	if uerr := c.transcoder.Unmarshal(p, &cmd); uerr != nil {
+		return cmd, nil, uerr
+	}
+	if uerr := c.transcoder.Unmarshal(p, &raw); uerr != nil {
+		return cmd, nil, uerr
+	}
+	return cmd, raw, nil
+}
+
+func (c *Connection) controlPayloadToJSONBytes(p payload.Payload) ([]byte, error) {
+	switch p.Format() {
+	case payload.JSON:
+		switch v := p.Data().(type) {
+		case []byte:
+			return v, nil
+		case string:
+			return []byte(v), nil
+		default:
+			return json.Marshal(v)
+		}
+	case payload.String:
+		switch v := p.Data().(type) {
+		case string:
+			return []byte(v), nil
+		case []byte:
+			return v, nil
+		default:
+			return nil, fmt.Errorf("unexpected string payload data type %T", p.Data())
+		}
+	default:
+		if c.transcoder == nil {
+			return nil, ErrTranscoderRequired
+		}
+		tp, err := c.transcoder.Transcode(p, payload.JSON)
+		if err != nil {
+			return nil, err
+		}
+		switch v := tp.Data().(type) {
+		case []byte:
+			return v, nil
+		case string:
+			return []byte(v), nil
+		default:
+			return json.Marshal(v)
+		}
+	}
+}
+
+func unwrapJSONString(data []byte) []byte {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return data
+	}
+	var embedded string
+	if err := json.Unmarshal(trimmed, &embedded); err != nil {
+		return data
+	}
+	return []byte(embedded)
+}
+
+func (c *Connection) setHeartbeatInterval(d time.Duration) {
+	c.heartbeatInterval = d
+	if c.heartbeatTicker != nil {
+		c.heartbeatTicker.Stop()
+		c.heartbeatTicker = nil
+	}
+	if d > 0 {
+		c.heartbeatTicker = time.NewTicker(d)
+	}
+}
+
+func (c *Connection) setIdleTimeout(d time.Duration) {
+	c.idleTimeout = d
+	if c.idleTimer != nil {
+		stopAndDrainTimer(c.idleTimer)
+		c.idleTimer = nil
+	}
+	if d > 0 {
+		c.idleTimer = time.NewTimer(d)
+	}
+}
+
+func (c *Connection) setHardTimeout(d time.Duration) {
+	c.hardTimeout = d
+	if c.hardTimer != nil {
+		stopAndDrainTimer(c.hardTimer)
+		c.hardTimer = nil
+	}
+	if d > 0 {
+		c.hardTimer = time.NewTimer(d)
+	}
+}
+
+func (c *Connection) stopTimers() {
+	if c.heartbeatTicker != nil {
+		c.heartbeatTicker.Stop()
+		c.heartbeatTicker = nil
+	}
+	if c.idleTimer != nil {
+		stopAndDrainTimer(c.idleTimer)
+		c.idleTimer = nil
+	}
+	if c.hardTimer != nil {
+		stopAndDrainTimer(c.hardTimer)
+		c.hardTimer = nil
+	}
+}
+
+// handleTargetPIDChange processes a change in target PID.
 func (c *Connection) handleTargetPIDChange(command RelayCommand) {
+	c.applyTargetPIDChange(command, len(command.Metadata) > 0, command.MessageTopic != "")
+}
+
+// applyTargetPIDChange performs target handoff and applies optional metadata
+// and message_topic updates atomically with the validated target switch.
+func (c *Connection) applyTargetPIDChange(command RelayCommand, hasMetadata, hasMessageTopic bool) {
 	newTarget, err := pid.ParsePID(command.TargetPID)
 	if err != nil {
 		c.logger.Error("invalid target PID in control command", zap.Error(err))
@@ -384,8 +672,8 @@ func (c *Connection) handleTargetPIDChange(command RelayCommand) {
 	changed := oldTarget.String() != newTarget.String()
 	metadata := c.config.Metadata
 	c.mu.RUnlock()
-	if len(command.Metadata) > 0 {
-		metadata = command.Metadata
+	if hasMetadata {
+		metadata = cloneMetadata(command.Metadata)
 	}
 
 	if changed {
@@ -429,9 +717,15 @@ func (c *Connection) handleTargetPIDChange(command RelayCommand) {
 
 	c.mu.Lock()
 	c.currentTargetPID = newTarget
-	c.config.Metadata = metadata
-	if command.MessageTopic != "" {
-		c.currentMessageTopic = command.MessageTopic
+	if hasMetadata {
+		c.config.Metadata = metadata
+	}
+	if hasMessageTopic {
+		if command.MessageTopic == "" {
+			c.currentMessageTopic = MessageTopic
+		} else {
+			c.currentMessageTopic = command.MessageTopic
+		}
 	}
 	c.mu.Unlock()
 	if changed {
@@ -639,8 +933,10 @@ func (c *Connection) closeWith(status websocket.StatusCode, reason string) {
 	c.closeOnce.Do(func() {
 		c.closeReason.Store(reason)
 
-		if err := c.conn.Close(status, reason); err != nil {
-			c.logger.Error("error closing WebSocket connection", zap.Error(err))
+		if c.conn != nil {
+			if err := c.conn.Close(status, reason); err != nil {
+				c.logger.Error("error closing WebSocket connection", zap.Error(err))
+			}
 		}
 		c.cancelCtx()
 	})
@@ -648,12 +944,12 @@ func (c *Connection) closeWith(status websocket.StatusCode, reason string) {
 
 // cleanup performs cleanup operations when the connection is closed
 func (c *Connection) cleanup() {
-	c.cleanupResources(true, true, true)
+	c.cleanupResources(true, true, true, true)
 }
 
-func (c *Connection) cleanupResources(registered, monitored, joined bool) {
-	// Stop the heartbeat ticker
-	c.heartbeatTicker.Stop()
+func (c *Connection) cleanupResources(registered, monitored, joined, waitRead bool) {
+	c.stopTimers()
+	c.cancelCtx()
 
 	// Get target PID under lock
 	c.mu.RLock()
@@ -674,7 +970,13 @@ func (c *Connection) cleanupResources(registered, monitored, joined bool) {
 		}
 	}
 
-	_ = c.conn.CloseNow()
+	if c.conn != nil {
+		_ = c.conn.CloseNow()
+	}
+
+	if waitRead {
+		<-c.readDone
+	}
 
 	if registered {
 		// Notify topology about our exit
@@ -698,4 +1000,92 @@ func (c *Connection) cleanupResources(registered, monitored, joined bool) {
 	}
 
 	c.logger.Debug("websocket connection closed")
+}
+
+func parseRelayTimeouts(config RelayCommand) (relayTimeouts, error) {
+	timeouts := relayTimeouts{
+		heartbeatInterval: DefaultHeartbeatInterval,
+	}
+
+	if config.HeartbeatInterval != "" {
+		d, err := parseNonNegativeDuration(ErrInvalidHeartbeatInterval, config.HeartbeatInterval)
+		if err != nil {
+			return relayTimeouts{}, err
+		}
+		timeouts.heartbeatInterval = d
+	}
+
+	if config.IdleTimeout != "" {
+		d, err := parseNonNegativeDuration(ErrInvalidIdleTimeout, config.IdleTimeout)
+		if err != nil {
+			return relayTimeouts{}, err
+		}
+		timeouts.idleTimeout = d
+	}
+
+	if config.HardTimeout != "" {
+		d, err := parseNonNegativeDuration(ErrInvalidHardTimeout, config.HardTimeout)
+		if err != nil {
+			return relayTimeouts{}, err
+		}
+		timeouts.hardTimeout = d
+	}
+
+	return timeouts, nil
+}
+
+func parseNonNegativeDuration(sentinel apierror.Builder, raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, newParseDurationError(sentinel, raw, err)
+	}
+	if d < 0 {
+		return 0, newNegativeDurationError(sentinel, raw)
+	}
+	return d, nil
+}
+
+func tickerChan(t *time.Ticker) <-chan time.Time {
+	if t == nil {
+		return nil
+	}
+	return t.C
+}
+
+func timerChan(t *time.Timer) <-chan time.Time {
+	if t == nil {
+		return nil
+	}
+	return t.C
+}
+
+func stopAndDrainTimer(t *time.Timer) {
+	if t == nil {
+		return
+	}
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+}
+
+func resetTimer(t *time.Timer, d time.Duration) {
+	if t == nil || d <= 0 {
+		return
+	}
+	stopAndDrainTimer(t)
+	t.Reset(d)
+}
+
+func cloneMetadata(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }

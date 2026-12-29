@@ -9,6 +9,9 @@ import (
 )
 
 const (
+	// MiddlewareName registers this middleware in the HTTP middleware registry.
+	MiddlewareName = "websocket_relay"
+
 	// RelayHeader is the header that indicates a WebSocket connection request
 	RelayHeader = "X-WS-Relay"
 
@@ -26,12 +29,18 @@ const (
 	DefaultReadLimit int64 = 32768
 )
 
-// RelayCommand holds the configuration for a WebSocket relay request
+// RelayCommand holds the configuration for a WebSocket relay request.
+//
+// Unlike one-way X-SSE-Relay, target_pid is required on full-duplex X-WS-Relay
+// so inbound client frames always have a bound actor mailbox from upgrade.
+// Omitting idle_timeout or hard_timeout (or setting "0s") disables that timer.
 type RelayCommand struct {
 	Metadata          map[string]any `json:"metadata,omitempty"`
 	TargetPID         string         `json:"target_pid"`
 	MessageTopic      string         `json:"message_topic,omitempty"`
 	HeartbeatInterval string         `json:"heartbeat_interval,omitempty"`
+	IdleTimeout       string         `json:"idle_timeout,omitempty"`
+	HardTimeout       string         `json:"hard_timeout,omitempty"`
 }
 
 // JoinInfo represents the information sent in a join message

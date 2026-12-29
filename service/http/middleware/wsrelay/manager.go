@@ -5,6 +5,7 @@ package wsrelay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	contextapi "github.com/wippyai/runtime/api/context"
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/process"
@@ -78,6 +80,12 @@ func (rw *responseWrapper) rejectMalformedRelay() bool {
 		http.Error(rw.ResponseWriter, "Invalid relay configuration", http.StatusBadRequest)
 		return true
 	}
+	if _, err := parseRelayTimeouts(command); err != nil {
+		rw.relayErr = err
+		rw.headers.Del(RelayHeader)
+		http.Error(rw.ResponseWriter, err.Error(), httpStatusFromError(err))
+		return true
+	}
 	return false
 }
 
@@ -120,6 +128,9 @@ type RelayManager struct {
 
 // NewWebSocketRelay creates a new WebSocket relay manager
 func NewWebSocketRelay(ctx context.Context, logger *zap.Logger, pidGen process.PIDGenerator) *RelayManager {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	sender := relay.GetRouter(ctx)
 	if sender == nil {
 		sender = relay.GetNode(ctx)
@@ -218,6 +229,12 @@ func (m *RelayManager) middlewareHandler(h http.Handler, originPatterns []string
 			return
 		}
 
+		if _, err := parseRelayTimeouts(config); err != nil {
+			logger.Error("Invalid relay timeout configuration", zap.Error(err))
+			http.Error(w, err.Error(), httpStatusFromError(err))
+			return
+		}
+
 		messageTopic := MessageTopic
 		if config.MessageTopic != "" {
 			messageTopic = config.MessageTopic
@@ -306,4 +323,30 @@ func (m *RelayManager) middlewareHandler(h http.Handler, originPatterns []string
 
 		wsConn.Serve()
 	})
+}
+
+func httpStatusFromError(err error) int {
+	var apiErr apierror.Error
+	if !errors.As(err, &apiErr) {
+		return http.StatusInternalServerError
+	}
+
+	switch apiErr.Kind() {
+	case apierror.Invalid:
+		return http.StatusBadRequest
+	case apierror.PermissionDenied:
+		return http.StatusForbidden
+	case apierror.NotFound:
+		return http.StatusNotFound
+	case apierror.AlreadyExists, apierror.Conflict:
+		return http.StatusConflict
+	case apierror.Timeout, apierror.Canceled:
+		return http.StatusRequestTimeout
+	case apierror.RateLimited:
+		return http.StatusTooManyRequests
+	case apierror.Unavailable:
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError
+	}
 }

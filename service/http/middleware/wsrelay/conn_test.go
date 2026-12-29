@@ -17,6 +17,8 @@ func TestRelayCommand(t *testing.T) {
 			TargetPID:         "test:target:123",
 			MessageTopic:      "custom.topic",
 			HeartbeatInterval: "15s",
+			IdleTimeout:       "45s",
+			HardTimeout:       "10m",
 			Metadata: map[string]any{
 				"user_id": "user123",
 				"room":    "lobby",
@@ -33,6 +35,8 @@ func TestRelayCommand(t *testing.T) {
 		assert.Equal(t, cmd.TargetPID, parsed.TargetPID)
 		assert.Equal(t, cmd.MessageTopic, parsed.MessageTopic)
 		assert.Equal(t, cmd.HeartbeatInterval, parsed.HeartbeatInterval)
+		assert.Equal(t, cmd.IdleTimeout, parsed.IdleTimeout)
+		assert.Equal(t, cmd.HardTimeout, parsed.HardTimeout)
 		assert.Equal(t, cmd.Metadata["user_id"], parsed.Metadata["user_id"])
 	})
 
@@ -51,6 +55,8 @@ func TestRelayCommand(t *testing.T) {
 		assert.Equal(t, cmd.TargetPID, parsed.TargetPID)
 		assert.Empty(t, parsed.MessageTopic)
 		assert.Empty(t, parsed.HeartbeatInterval)
+		assert.Empty(t, parsed.IdleTimeout)
+		assert.Empty(t, parsed.HardTimeout)
 		assert.Nil(t, parsed.Metadata)
 	})
 
@@ -64,6 +70,8 @@ func TestRelayCommand(t *testing.T) {
 
 		assert.NotContains(t, string(data), "message_topic")
 		assert.NotContains(t, string(data), "heartbeat_interval")
+		assert.NotContains(t, string(data), "idle_timeout")
+		assert.NotContains(t, string(data), "hard_timeout")
 		assert.NotContains(t, string(data), "metadata")
 	})
 }
@@ -193,4 +201,5 @@ func TestDefaultHeartbeatInterval(t *testing.T) {
 
 func TestWSRelayHeader(t *testing.T) {
 	assert.Equal(t, "X-WS-Relay", RelayHeader)
+	assert.Equal(t, "websocket_relay", MiddlewareName)
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	lua "github.com/wippyai/go-lua"
 	"github.com/wippyai/runtime/api/payload"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/registry"
@@ -23,6 +24,9 @@ import (
 	"github.com/wippyai/runtime/api/runtime"
 	httpapi "github.com/wippyai/runtime/api/service/http"
 	"github.com/wippyai/runtime/api/topology"
+	luapayload "github.com/wippyai/runtime/runtime/lua/engine/payload"
+	syspayload "github.com/wippyai/runtime/system/payload"
+	jsonpayload "github.com/wippyai/runtime/system/payload/json"
 	"go.uber.org/zap"
 )
 
@@ -322,6 +326,69 @@ func TestSessionControlInvalidDurationsDoNotOverride(t *testing.T) {
 	assert.Equal(t, oldHeartbeat, s.heartbeatInterval)
 	assert.Equal(t, oldIdle, s.idleTimeout)
 	assert.Equal(t, oldHard, s.hardTimeout)
+}
+
+func TestSessionControlPayloadFormats(t *testing.T) {
+	tr := syspayload.NewTranscoder()
+	jsonpayload.Register(tr)
+	luapayload.Register(tr)
+
+	s, err := NewSession(
+		context.Background(),
+		RelayCommand{},
+		registry.NewID("app", "server"),
+		newMockHost(),
+		newMockNode(),
+		newMockTopology(),
+		tr,
+		&testPIDGen{},
+		zap.NewNop(),
+	)
+	require.NoError(t, err)
+
+	l := lua.NewState()
+	defer l.Close()
+	tbl := l.NewTable()
+	tbl.RawSetString("idle_timeout", lua.LString("5s"))
+	tbl.RawSetString("hard_timeout", lua.LString("1m"))
+
+	cases := []struct {
+		p    payload.Payload
+		name string
+	}{
+		{
+			name: "String JSON",
+			p:    payload.NewString(`{"idle_timeout":"5s","hard_timeout":"1m"}`),
+		},
+		{
+			name: "Golang map",
+			p:    payload.NewPayload(map[string]any{"idle_timeout": "5s", "hard_timeout": "1m"}, payload.Golang),
+		},
+		{
+			name: "Lua table",
+			p:    payload.NewPayload(tbl, payload.Lua),
+		},
+		{
+			name: "Lua json.encode string",
+			p:    payload.NewPayload(lua.LString(`{"idle_timeout":"5s","hard_timeout":"1m"}`), payload.Lua),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, raw, err := s.decodeControl(tc.p)
+			require.NoError(t, err)
+			assert.Equal(t, "5s", cmd.IdleTimeout)
+			assert.Equal(t, "1m", cmd.HardTimeout)
+			assert.Contains(t, raw, "idle_timeout")
+			assert.Contains(t, raw, "hard_timeout")
+		})
+	}
+
+	t.Run("nil payload", func(t *testing.T) {
+		_, _, err := s.decodeControl(nil)
+		require.Error(t, err)
+	})
 }
 
 func TestSessionMonitorFailureDoesNotSendLeave(t *testing.T) {
