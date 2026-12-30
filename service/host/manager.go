@@ -12,12 +12,12 @@ import (
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/registry"
-	"github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/runtime"
 	hostapi "github.com/wippyai/runtime/api/service/host"
 	"github.com/wippyai/runtime/api/supervisor"
 	"github.com/wippyai/runtime/api/topology"
 	entryutil "github.com/wippyai/runtime/system/entry"
+	"github.com/wippyai/runtime/system/relay"
 	"github.com/wippyai/runtime/system/scheduler/actor"
 	"github.com/wippyai/runtime/system/scheduler/affinity"
 	"go.uber.org/zap"
@@ -113,16 +113,13 @@ func (m *Manager) Add(ctx context.Context, entry registry.Entry) error {
 	scheduler := actor.NewScheduler(m.commandRegistry, opts...)
 	h.scheduler = scheduler
 
+	if err := relay.RegisterHost(ctx, m.bus, entry.ID.String(), h); err != nil {
+		return err
+	}
+
 	m.mu.Lock()
 	m.hosts[entry.ID] = h
 	m.mu.Unlock()
-
-	m.bus.Send(ctx, event.Event{
-		System: relay.System,
-		Kind:   relay.HostRegister,
-		Path:   entry.ID.String(),
-		Data:   relay.Receiver(h),
-	})
 
 	m.bus.Send(ctx, event.Event{
 		System: supervisor.System,
@@ -196,11 +193,9 @@ func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
 		Path:   entry.ID.String(),
 	})
 
-	m.bus.Send(ctx, event.Event{
-		System: relay.System,
-		Kind:   relay.HostDelete,
-		Path:   entry.ID.String(),
-	})
+	if err := relay.UnregisterHost(ctx, m.bus, entry.ID.String()); err != nil {
+		return err
+	}
 
 	// The supervisor owns the host lifecycle: ServiceRemove above stops it on
 	// commit (after the registry transaction releases its lock and dependent

@@ -135,7 +135,7 @@ func TestManager_Add(t *testing.T) {
 	mgr := newTestManager(t)
 	entry := makeHostEntry(registry.NewID("test", "host1"))
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	mgr.mu.RLock()
@@ -154,7 +154,7 @@ func TestManager_Add_DecodeError(t *testing.T) {
 		Data: payload.New([]byte("invalid json {")),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.Error(t, err)
 
 	var hostErr apierror.Error
@@ -173,7 +173,7 @@ func TestManager_Add_InvalidKind(t *testing.T) {
 		Data: payload.New(map[string]any{}),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.Error(t, err)
 
 	var hostErr apierror.Error
@@ -188,8 +188,8 @@ func TestManager_Add_MultipleHosts(t *testing.T) {
 	entry1 := makeHostEntry(registry.NewID("test", "host1"))
 	entry2 := makeHostEntry(registry.NewID("test", "host2"))
 
-	require.NoError(t, mgr.Add(context.Background(), entry1))
-	require.NoError(t, mgr.Add(context.Background(), entry2))
+	require.NoError(t, mgr.Add(managerCtx(), entry1))
+	require.NoError(t, mgr.Add(managerCtx(), entry2))
 
 	mgr.mu.RLock()
 	assert.Len(t, mgr.hosts, 2)
@@ -202,10 +202,10 @@ func TestManager_Delete(t *testing.T) {
 	mgr := newTestManager(t)
 	entry := makeHostEntry(registry.NewID("test", "host1"))
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
-	err = mgr.Delete(context.Background(), entry)
+	err = mgr.Delete(managerCtx(), entry)
 	require.NoError(t, err)
 
 	mgr.mu.RLock()
@@ -222,7 +222,7 @@ func TestManager_Delete_NotFound(t *testing.T) {
 		Kind: host.Host,
 	}
 
-	err := mgr.Delete(context.Background(), entry)
+	err := mgr.Delete(managerCtx(), entry)
 	require.NoError(t, err)
 }
 
@@ -234,7 +234,7 @@ func TestManager_Delete_InvalidKind(t *testing.T) {
 		Kind: "invalid.kind",
 	}
 
-	err := mgr.Delete(context.Background(), entry)
+	err := mgr.Delete(managerCtx(), entry)
 	require.Error(t, err)
 
 	var hostErr apierror.Error
@@ -247,7 +247,7 @@ func TestManager_DeleteDelegatesStopToSupervisor(t *testing.T) {
 	mgr, bus := newTestManagerWithBus(t)
 	entry := makeHostEntry(registry.NewID("test", "host1"))
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	// Start the host
@@ -262,7 +262,7 @@ func TestManager_DeleteDelegatesStopToSupervisor(t *testing.T) {
 
 	// Delete removes the host from discovery and emits ServiceRemove + HostDelete;
 	// the supervisor owns stopping the host on transaction commit.
-	err = mgr.Delete(context.Background(), entry)
+	err = mgr.Delete(managerCtx(), entry)
 	require.NoError(t, err)
 
 	assert.True(t, h.running.Load(), "supervisor owns host shutdown on commit")
@@ -289,7 +289,7 @@ func TestManager_DeleteDoesNotBlockWhileProcessStepIsActive(t *testing.T) {
 	}}}
 
 	deletingID := registry.NewID("test", "deleting")
-	processCtx := process.WithLifecycleRegistry(ctxWithAppContext(), processSystem.NewLifecycleRegistry())
+	processCtx := process.WithLifecycleRegistry(managerCtx(), processSystem.NewLifecycleRegistry())
 	require.NoError(t, mgr.Add(processCtx, makeHostEntry(deletingID)))
 	deleting := mgr.hosts[deletingID]
 	_, err := deleting.Start(processCtx)
@@ -308,13 +308,13 @@ func TestManager_DeleteDoesNotBlockWhileProcessStepIsActive(t *testing.T) {
 
 	// Delete must return immediately without waiting for the in-flight step;
 	// the supervisor retires and drains the host on transaction commit.
-	require.NoError(t, mgr.Delete(context.Background(), makeHostEntry(deletingID)))
+	require.NoError(t, mgr.Delete(managerCtx(), makeHostEntry(deletingID)))
 	_, ok := mgr.GetHost(deletingID.String())
 	assert.False(t, ok)
 
 	newID := registry.NewID("test", "new")
-	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(newID)))
-	t.Cleanup(func() { require.NoError(t, mgr.Delete(context.Background(), makeHostEntry(newID))) })
+	require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(newID)))
+	t.Cleanup(func() { require.NoError(t, mgr.Delete(managerCtx(), makeHostEntry(newID))) })
 }
 
 // --- Manager Update Tests ---
@@ -325,7 +325,7 @@ func TestManager_UpdateEquivalentEffectiveConfigIsNoOp(t *testing.T) {
 	entry := makeConfiguredHostEntry(id, 2, 1024, 256, map[string]any{
 		"requires": []any{"test:db", "test:cache"},
 	})
-	require.NoError(t, mgr.Add(context.Background(), entry))
+	require.NoError(t, mgr.Add(managerCtx(), entry))
 
 	h := mgr.hosts[id]
 	scheduler := h.scheduler
@@ -341,7 +341,7 @@ func TestManager_UpdateEquivalentEffectiveConfigIsNoOp(t *testing.T) {
 		"depends_on": []any{"test:cache", "test:db", "test:db"},
 	})
 	updated.Meta = attrs.NewBagFrom(map[string]any{"title": "renamed host"})
-	require.NoError(t, mgr.Update(context.Background(), updated))
+	require.NoError(t, mgr.Update(managerCtx(), updated))
 
 	assert.Same(t, h, mgr.hosts[id])
 	assert.Same(t, scheduler, h.scheduler)
@@ -361,7 +361,7 @@ func TestManager_Update_InvalidKind(t *testing.T) {
 		Data: payload.New(map[string]any{}),
 	}
 
-	err := mgr.Update(context.Background(), entry)
+	err := mgr.Update(managerCtx(), entry)
 	require.Error(t, err)
 
 	var hostErr apierror.Error
@@ -374,7 +374,7 @@ func TestManager_Update_NonExistent(t *testing.T) {
 	mgr, bus := newTestManagerWithBus(t)
 	entry := makeHostEntry(registry.NewID("test", "host1"))
 
-	err := mgr.Update(context.Background(), entry)
+	err := mgr.Update(managerCtx(), entry)
 	require.Error(t, err)
 	var hostErr apierror.Error
 	require.ErrorAs(t, err, &hostErr)
@@ -392,7 +392,7 @@ func TestManager_Update_DecodeError(t *testing.T) {
 
 	// First add a valid host
 	validEntry := makeHostEntry(registry.NewID("test", "host1"))
-	require.NoError(t, mgr.Add(context.Background(), validEntry))
+	require.NoError(t, mgr.Add(managerCtx(), validEntry))
 	h := mgr.hosts[validEntry.ID]
 	config := h.cfg
 	scheduler := h.scheduler
@@ -406,7 +406,7 @@ func TestManager_Update_DecodeError(t *testing.T) {
 		Data: payload.New([]byte("invalid json {")),
 	}
 
-	err := mgr.Update(context.Background(), invalidEntry)
+	err := mgr.Update(managerCtx(), invalidEntry)
 	require.Error(t, err)
 	assert.Same(t, h, mgr.hosts[validEntry.ID])
 	assert.Same(t, scheduler, h.scheduler)
@@ -417,7 +417,7 @@ func TestManager_Update_DecodeError(t *testing.T) {
 func TestManager_UpdateResizesWorkersWithoutLifecycleEvents(t *testing.T) {
 	mgr, bus := newTestManagerWithBus(t)
 	id := registry.NewID("test", "host1")
-	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(id)))
+	require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(id)))
 	h := mgr.hosts[id]
 	scheduler := h.scheduler
 	_, err := h.Start(ctxWithAppContext())
@@ -426,7 +426,7 @@ func TestManager_UpdateResizesWorkersWithoutLifecycleEvents(t *testing.T) {
 	bus.reset()
 
 	for _, workers := range []int{4, 1} {
-		require.NoError(t, mgr.Update(context.Background(), makeConfiguredHostEntry(id, workers, 1024, 256, nil)))
+		require.NoError(t, mgr.Update(managerCtx(), makeConfiguredHostEntry(id, workers, 1024, 256, nil)))
 		assert.Same(t, h, mgr.hosts[id])
 		assert.Same(t, scheduler, h.scheduler)
 		assert.True(t, h.running.Load())
@@ -476,13 +476,13 @@ func TestManager_UpdateRejectsUnsupportedChangesAtomically(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mgr, bus := newTestManagerWithBus(t)
 			id := registry.NewID("test", "host1")
-			require.NoError(t, mgr.Add(context.Background(), makeHostEntry(id)))
+			require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(id)))
 			h := mgr.hosts[id]
 			config := h.cfg
 			scheduler := h.scheduler
 			bus.reset()
 
-			err := mgr.Update(context.Background(), tt.entry(id))
+			err := mgr.Update(managerCtx(), tt.entry(id))
 			require.Error(t, err)
 			var hostErr apierror.Error
 			require.ErrorAs(t, err, &hostErr)
@@ -501,12 +501,12 @@ func TestManager_UpdateRejectsWorkerChangeManagedByAffinity(t *testing.T) {
 	mgr, bus := newTestManagerWithBus(t)
 	mgr.SetActorAffinity(affinity.Set{0, 1, 2})
 	id := registry.NewID("test", "host1")
-	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(id)))
+	require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(id)))
 	h := mgr.hosts[id]
 	config := h.cfg
 	bus.reset()
 
-	err := mgr.Update(context.Background(), makeConfiguredHostEntry(id, 4, 1024, 256, nil))
+	err := mgr.Update(managerCtx(), makeConfiguredHostEntry(id, 4, 1024, 256, nil))
 	require.Error(t, err)
 	var hostErr apierror.Error
 	require.ErrorAs(t, err, &hostErr)
@@ -519,19 +519,19 @@ func TestManager_UpdateRejectsWorkerChangeManagedByAffinity(t *testing.T) {
 func TestManager_AffinityChangeAppliesOnlyToNewHosts(t *testing.T) {
 	mgr, bus := newTestManagerWithBus(t)
 	existingID := registry.NewID("test", "existing")
-	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(existingID)))
+	require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(existingID)))
 	existing := mgr.hosts[existingID]
 
 	mgr.SetActorAffinity(affinity.Set{0, 1, 2})
 	newID := registry.NewID("test", "new")
-	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(newID)))
+	require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(newID)))
 	newHost := mgr.hosts[newID]
 	bus.reset()
 
-	require.NoError(t, mgr.Update(context.Background(), makeConfiguredHostEntry(existingID, 4, 1024, 256, nil)))
+	require.NoError(t, mgr.Update(managerCtx(), makeConfiguredHostEntry(existingID, 4, 1024, 256, nil)))
 	assert.EqualValues(t, 4, existing.scheduler.Stats()["workers"])
 
-	err := mgr.Update(context.Background(), makeConfiguredHostEntry(newID, 4, 1024, 256, nil))
+	err := mgr.Update(managerCtx(), makeConfiguredHostEntry(newID, 4, 1024, 256, nil))
 	require.Error(t, err)
 	var hostErr apierror.Error
 	require.ErrorAs(t, err, &hostErr)
@@ -543,7 +543,7 @@ func TestManager_AffinityChangeAppliesOnlyToNewHosts(t *testing.T) {
 func TestManager_UpdateAfterStopDoesNotPublishConfig(t *testing.T) {
 	mgr, bus := newTestManagerWithBus(t)
 	id := registry.NewID("test", "host1")
-	require.NoError(t, mgr.Add(context.Background(), makeHostEntry(id)))
+	require.NoError(t, mgr.Add(managerCtx(), makeHostEntry(id)))
 	h := mgr.hosts[id]
 	config := h.cfg
 	_, err := h.Start(ctxWithAppContext())
@@ -551,7 +551,7 @@ func TestManager_UpdateAfterStopDoesNotPublishConfig(t *testing.T) {
 	require.NoError(t, h.Stop(context.Background()))
 	bus.reset()
 
-	err = mgr.Update(context.Background(), makeConfiguredHostEntry(id, 4, 1024, 256, nil))
+	err = mgr.Update(managerCtx(), makeConfiguredHostEntry(id, 4, 1024, 256, nil))
 	require.ErrorIs(t, err, ErrHostShuttingDown)
 	assert.Same(t, config, h.cfg)
 	assert.Empty(t, bus.snapshot())
@@ -570,7 +570,7 @@ func TestManager_UpdateDuringStopRejectsPromptly(t *testing.T) {
 	}}}
 
 	id := registry.NewID("test", "host1")
-	processCtx := process.WithLifecycleRegistry(ctxWithAppContext(), processSystem.NewLifecycleRegistry())
+	processCtx := process.WithLifecycleRegistry(managerCtx(), processSystem.NewLifecycleRegistry())
 	require.NoError(t, mgr.Add(processCtx, makeHostEntry(id)))
 	h := mgr.hosts[id]
 	config := h.cfg
@@ -608,7 +608,7 @@ func TestManager_UpdateDuringStopRejectsPromptly(t *testing.T) {
 
 	updateDone := make(chan error, 1)
 	go func() {
-		updateDone <- mgr.Update(context.Background(), makeConfiguredHostEntry(id, 4, 1024, 256, nil))
+		updateDone <- mgr.Update(managerCtx(), makeConfiguredHostEntry(id, 4, 1024, 256, nil))
 	}()
 	select {
 	case err := <-updateDone:
@@ -639,7 +639,7 @@ func TestManager_WorkerShrinkPublishesWithoutBlockingHostLookup(t *testing.T) {
 		return nil
 	}}}
 	id := registry.NewID("test", "host1")
-	processCtx := process.WithLifecycleRegistry(ctxWithAppContext(), processSystem.NewLifecycleRegistry())
+	processCtx := process.WithLifecycleRegistry(managerCtx(), processSystem.NewLifecycleRegistry())
 	require.NoError(t, mgr.Add(processCtx, makeHostEntry(id)))
 	h := mgr.hosts[id]
 	_, err := h.Start(processCtx)
@@ -662,7 +662,7 @@ func TestManager_WorkerShrinkPublishesWithoutBlockingHostLookup(t *testing.T) {
 
 	resizeDone := make(chan error, 1)
 	go func() {
-		resizeDone <- mgr.Update(context.Background(), makeConfiguredHostEntry(id, 1, 1024, 256, nil))
+		resizeDone <- mgr.Update(managerCtx(), makeConfiguredHostEntry(id, 1, 1024, 256, nil))
 	}()
 	select {
 	case err := <-resizeDone:
@@ -694,7 +694,7 @@ func TestManager_GetHost(t *testing.T) {
 	mgr := newTestManager(t)
 	entry := makeHostEntry(registry.NewID("test", "host1"))
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	h, ok := mgr.GetHost("test:host1")
@@ -823,7 +823,7 @@ func makeHostEntryWithClass(id registry.ID, workers int, workerClass string) reg
 
 func TestManager_Update_WorkerClassChangeRejectedWithoutMutation(t *testing.T) {
 	mgr := newTestManager(t)
-	ctx := context.Background()
+	ctx := managerCtx()
 	hostID := registry.NewID("test", "host")
 
 	// 1. Host started with default worker class
@@ -880,7 +880,7 @@ func TestManager_AffinityPartitioning(t *testing.T) {
 	mgr.SetActorAffinity(affinity.Set{0, 1})
 	mgr.SetWASMAffinity(affinity.Set{2, 3, 4})
 
-	ctx := context.Background()
+	ctx := managerCtx()
 
 	// Ordinary host should use ActorCPUs
 	actorHostID := registry.NewID("test", "actor-host")
@@ -906,7 +906,7 @@ func TestManager_AffinityPartitioning(t *testing.T) {
 func TestManager_WASMHost_DedicatedThreadsWithoutAffinity(t *testing.T) {
 	mgr := newTestManager(t)
 	// Global affinity disabled
-	ctx := context.Background()
+	ctx := managerCtx()
 
 	wasmHostID := registry.NewID("test", "wasm-host-no-affinity")
 	require.NoError(t, mgr.Add(ctx, makeHostEntryWithClass(wasmHostID, 5, "wasm")))
@@ -920,7 +920,7 @@ func TestManager_WASMHost_DedicatedThreadsWithoutAffinity(t *testing.T) {
 
 func TestManager_Add_MalformedWorkerClass_Rejected(t *testing.T) {
 	mgr := newTestManager(t)
-	ctx := context.Background()
+	ctx := managerCtx()
 
 	invalidHostID := registry.NewID("test", "invalid-host")
 	err := mgr.Add(ctx, makeHostEntryWithClass(invalidHostID, 4, "bad_class"))
