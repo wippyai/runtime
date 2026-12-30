@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -701,4 +702,44 @@ func TestTimeout_ConcurrentTeardownHasNoLeaks(t *testing.T) {
 			assert.Equal(t, 1, h.node.topicCount(LeaveTopic))
 		})
 	}
+}
+
+func TestHardTimeoutBoundsBlockedWrite(t *testing.T) {
+	h, _, inbox := startTimeoutRelayHarness(t, RelayCommand{
+		TargetPID: "{target|1}", HeartbeatInterval: "0s", HardTimeout: "1s",
+	}, nil)
+
+	// Keep the client connected without reading. Reuse the same string to
+	// exceed the socket buffer without allocating a large test message.
+	data := strings.Repeat("x", 64<<10)
+	msgs := make([]payload.Payload, 256)
+	for i := range msgs {
+		msgs[i] = payload.NewString(data)
+	}
+	inbox <- relay.NewPackage(targetPID(t), pid.PID{}, "server.update", msgs...)
+	select {
+	case <-h.done:
+		require.Equal(t, 1, h.node.topicCount(LeaveTopic))
+	case <-time.After(4 * time.Second):
+		t.Fatal("blocked write outlived the hard timeout")
+	}
+}
+
+func TestHardTimeoutControlUsesOriginalConnectionTime(t *testing.T) {
+	c, _, _ := newHandoffConnection(t)
+	c.transcoder = newRealTestTranscoder()
+	c.connectedAt = time.Now().Add(-time.Minute)
+	t.Cleanup(c.stopTimers)
+	c.setHardTimeout(2 * time.Minute)
+	first := c.hardCtx
+	c.handleControlMessage(payload.NewString(`{"hard_timeout":"2m"}`))
+	deadline, ok := c.hardCtx.Deadline()
+	require.True(t, ok)
+	require.Equal(t, c.connectedAt.Add(2*time.Minute), deadline)
+	require.ErrorIs(t, first.Err(), context.Canceled)
+	c.handleControlMessage(payload.NewString(`{"hard_timeout":"30s"}`))
+	require.ErrorIs(t, c.hardCtx.Err(), context.DeadlineExceeded)
+	c.handleControlMessage(payload.NewString(`{"hard_timeout":"0s"}`))
+	require.Nil(t, c.hardCtx)
+	require.NoError(t, c.ctx.Err())
 }

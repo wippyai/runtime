@@ -31,6 +31,7 @@ type Connection struct {
 	config              RelayCommand
 	connectedAt         time.Time
 	ctx                 context.Context
+	hardCtx             context.Context
 	closeReason         atomic.Value
 	frameCtx            contextapi.FrameContext
 	host                relay.AttachableReceiver
@@ -42,7 +43,7 @@ type Connection struct {
 	activityCh          chan struct{}
 	heartbeatTicker     *time.Ticker
 	idleTimer           *time.Timer
-	hardTimer           *time.Timer
+	cancelHard          context.CancelFunc
 	conn                *websocket.Conn
 	cancelCtx           context.CancelFunc
 	readDone            chan struct{}
@@ -197,7 +198,7 @@ func (c *Connection) Serve() {
 }
 
 // processMessages handles incoming messages from relay and timer events.
-// It exclusively owns heartbeatTicker, idleTimer, and hardTimer.
+// It exclusively owns heartbeatTicker, idleTimer, and the hard deadline.
 func (c *Connection) processMessages() {
 	defer c.cleanup()
 
@@ -208,7 +209,10 @@ func (c *Connection) processMessages() {
 	for {
 		heartbeatC := tickerChan(c.heartbeatTicker)
 		idleC := timerChan(c.idleTimer)
-		hardC := timerChan(c.hardTimer)
+		var hardC <-chan struct{}
+		if c.hardCtx != nil {
+			hardC = c.hardCtx.Done()
+		}
 
 		select {
 		case <-c.ctx.Done():
@@ -231,6 +235,9 @@ func (c *Connection) processMessages() {
 			return
 
 		case <-hardC:
+			if c.ctx.Err() != nil {
+				return
+			}
 			c.logger.Debug("closing websocket connection due to hard timeout",
 				zap.Duration("hard_timeout", c.hardTimeout))
 			c.Close("hard timeout")
@@ -627,14 +634,18 @@ func (c *Connection) setIdleTimeout(d time.Duration) {
 	}
 }
 
+// Anchor the cap to connection creation, even after a control update.
+// The loop and socket writes share the deadline so a slow reader cannot
+// prevent the loop from enforcing it.
 func (c *Connection) setHardTimeout(d time.Duration) {
-	c.hardTimeout = d
-	if c.hardTimer != nil {
-		stopAndDrainTimer(c.hardTimer)
-		c.hardTimer = nil
+	if c.cancelHard != nil {
+		c.cancelHard()
+		c.cancelHard = nil
+		c.hardCtx = nil
 	}
+	c.hardTimeout = d
 	if d > 0 {
-		c.hardTimer = time.NewTimer(d)
+		c.hardCtx, c.cancelHard = context.WithDeadline(c.ctx, c.connectedAt.Add(d))
 	}
 }
 
@@ -647,10 +658,7 @@ func (c *Connection) stopTimers() {
 		stopAndDrainTimer(c.idleTimer)
 		c.idleTimer = nil
 	}
-	if c.hardTimer != nil {
-		stopAndDrainTimer(c.hardTimer)
-		c.hardTimer = nil
-	}
+	c.setHardTimeout(0)
 }
 
 // handleTargetPIDChange processes a change in target PID.
@@ -825,7 +833,14 @@ func (c *Connection) forwardPayloadToWebSocket(topic relay.Topic, payloads ...pa
 		}
 
 		// Write to WebSocket as text message
-		if err := c.conn.Write(c.ctx, websocket.MessageText, jsonData); err != nil {
+		writeCtx := c.ctx
+		if c.hardCtx != nil {
+			writeCtx = c.hardCtx
+		}
+		if err := c.conn.Write(writeCtx, websocket.MessageText, jsonData); err != nil {
+			if c.hardCtx != nil && errors.Is(c.hardCtx.Err(), context.DeadlineExceeded) && c.ctx.Err() == nil {
+				c.closeReason.Store("hard timeout")
+			}
 			return NewWebSocketWriteError(err)
 		}
 	}
