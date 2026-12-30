@@ -200,11 +200,12 @@ func viewportSnapshot(l *lua.LState) int {
 		}
 		rows.RawSetInt(i+1, v.rows[i])
 	}
-	result := l.CreateTable(0, 4)
+	result := l.CreateTable(0, 6)
 	result.RawSetString("revision", lua.LInteger(s.Revision))
 	result.RawSetString("width", lua.LInteger(s.Width))
 	result.RawSetString("height", lua.LInteger(s.Height))
 	result.RawSetString("rows", rows)
+	setFrameSize(result, s)
 	if s.Cursor != nil {
 		cursor := l.CreateTable(0, 3)
 		cursor.RawSetString("x", lua.LInteger(s.Cursor.Column+1))

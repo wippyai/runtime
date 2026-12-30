@@ -86,6 +86,23 @@ and `y` plus `visible`. Omitting the cursor preserves the last explicit cursor
 state. The returned immutable stats record contains `rows`, `changed_rows`, and
 `bytes_written`. An unchanged physical frame performs no write.
 
+`options.width` and `options.height` state the size in cells the rows were drawn
+for. Row strings carry no size, and the runtime does not derive one from them or
+from the terminal, so pass the dimensions the frame was laid out with:
+
+```lua
+local width, height = event.width, event.height -- from "start" or "resize"
+local canvas = tty.canvas(width, height)
+-- ... draw ...
+surface:present(canvas:rows(), {width = width, height = height})
+```
+
+Provide both or neither, within the viewport size limits. The size belongs to
+that one frame: a later present without it has an unknown size. A virtual
+viewport publishes an update when the size changes, even if rows, cursor, and
+images are identical. A physical surface paints the rows regardless of it.
+`executor:terminal()` states the PTY emulator's size itself.
+
 ### `surface:invalidate() -> boolean`
 
 Forgets backend presentation state without erasing the logical frame. The next
@@ -157,7 +174,7 @@ do not cross nodes; use recipient-bound mounts for delegation.
 |---|---|
 | `grant()` | Return the creator's producer grant; a fresh one after each producer retires |
 | `handle()` | Return the local viewer handle |
-| `snapshot(after_revision?)` | Read current dimensions, rows, cursor, and revision; return `nil` when unchanged |
+| `snapshot(after_revision?)` | Read current dimensions, rows, frame size, cursor, and revision; return `nil` when unchanged |
 | `updates()` | Return a channel of coalesced revision watermarks |
 | `send(event)` | Forward validated input to a started producer |
 | `resize(width, height)` | Update geometry and notify producer/viewers when changed |
@@ -168,6 +185,19 @@ Updates are bounded hints, not an event log. A slow viewer receives the newest
 available watermark and must call `snapshot()`. Presentation and resize never
 block on slow viewers. Closing the last viewer does not kill a live producer;
 closing the producer port does not destroy state while viewers remain.
+
+`snapshot().width` and `height` are the viewport's current size.
+`frame_width` and `frame_height` are the size the producer stated for the frame
+in `rows`. They differ from the current size after a resize, until the producer
+presents a frame for the new size. Both are `nil` when the producer stated no
+size; treat that as unknown, not as matching the viewport. Captures and mounted
+views, local or remote, report the same values.
+
+```lua
+local snapshot = view:snapshot()
+local current = snapshot.frame_width == snapshot.width
+    and snapshot.frame_height == snapshot.height
+```
 
 ## Opaque viewport pages
 

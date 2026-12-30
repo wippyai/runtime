@@ -50,6 +50,8 @@ type session struct {
 	revision     uint64
 	width        int
 	height       int
+	frameWidth   int
+	frameHeight  int
 	bindings     int
 	mu           sync.RWMutex
 	inputOpen    bool

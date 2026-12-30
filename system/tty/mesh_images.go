@@ -51,7 +51,7 @@ func (m *meshService) handleImage(peer string, f wireFrame, record *mountRecord)
 				// Reconstruct no identity from wire data: authorization above selects this view.
 				ss := record.view.session
 				ss.mu.RLock()
-				record.capture, err = ttyapi.NewCapture(ttyapi.Snapshot{Rows: ss.rows, Cursor: ss.cursor, Revision: ss.revision, Width: ss.width, Height: ss.height}, ss.images)
+				record.capture, err = ttyapi.NewCapture(ttyapi.Snapshot{Rows: ss.rows, Cursor: ss.cursor, Revision: ss.revision, Width: ss.width, Height: ss.height, FrameWidth: ss.frameWidth, FrameHeight: ss.frameHeight}, ss.images)
 				ss.mu.RUnlock()
 				if err != nil {
 					break

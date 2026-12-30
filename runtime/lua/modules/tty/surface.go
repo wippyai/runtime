@@ -121,6 +121,10 @@ func surfacePresent(l *lua.LState) int {
 	frame := ttyapi.Frame{Rows: rows}
 	if options := l.OptTable(3, nil); options != nil {
 		var err error
+		frame.Width, frame.Height, err = frameSize(options)
+		if err != nil {
+			return invalidArgument(l, err.Error())
+		}
 		frame.Images, err = placedImagesFromLua(options.RawGetString("images"))
 		if err != nil {
 			return imageError(l, err)
@@ -166,6 +170,21 @@ func surfacePresent(l *lua.LState) int {
 	l.Push(stats)
 	l.Push(lua.LNil)
 	return 2
+}
+
+// frameSize reads the size the producer drew its rows for. Both values are
+// zero when the producer states none.
+func frameSize(options *lua.LTable) (int, int, error) {
+	w, h := options.RawGetString("width"), options.RawGetString("height")
+	if w == lua.LNil && h == lua.LNil {
+		return 0, 0, nil
+	}
+	width, widthOK := integerValue(w)
+	height, heightOK := integerValue(h)
+	if !widthOK || !heightOK || ttyapi.ValidateViewportSize(width, height) != nil {
+		return 0, 0, fmt.Errorf("surface width and height must both be positive bounded integers")
+	}
+	return width, height, nil
 }
 
 func optionBool(options *lua.LTable, field string) (bool, error) {

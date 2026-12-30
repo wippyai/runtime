@@ -43,8 +43,8 @@ type wireFrame struct {
 	Caller    pid.PID
 	Ref       string
 	Error     string
-	Snapshot  ttyapi.Snapshot
 	Event     ttyapi.Event
+	Snapshot  ttyapi.Snapshot
 	CaptureID uint64 `codec:",omitempty"`
 	Offset    int    `codec:",omitempty"`
 	ID        uint64
