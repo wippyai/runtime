@@ -203,11 +203,6 @@ func (c *Controller) dependencySatisfied() bool {
 
 // Stop gracefully stops the service and transitions it to the stopped state.
 func (c *Controller) Stop() error {
-	if c.setupErr != nil {
-		c.state.setDesiredStatus(supervisor.StatusStopped)
-		c.cancel()
-		return nil
-	}
 	return c.StopContext(context.Background())
 }
 
@@ -218,6 +213,7 @@ func (c *Controller) StopContext(ctx context.Context) error {
 	}
 	if c.setupErr != nil {
 		c.state.setDesiredStatus(supervisor.StatusStopped)
+		c.publishDesired()
 		c.cancel()
 		return nil
 	}
@@ -498,6 +494,7 @@ func (c *Controller) supervise() {
 						}
 					default:
 						go c.queueAfterStartup(op, pending)
+						c.publishDesired()
 						continue
 					}
 					if err != nil {
@@ -570,6 +567,9 @@ func (c *Controller) supervise() {
 				go c.monitor(ctx, exitCh, detailsCh)
 				respondStart(nil)
 			}
+
+			// A command can change the desired status without a transition.
+			c.publishDesired()
 
 			if op.result != nil {
 				select {
@@ -845,7 +845,17 @@ func (c *Controller) Service() supervisor.Service {
 }
 
 func (c *Controller) updateState(status supervisor.Status, details any) {
-	state := c.state.updateState(status, details)
+	c.publish(c.state.updateState(status, details))
+}
+
+// publishDesired publishes a desired status that no transition carries.
+func (c *Controller) publishDesired() {
+	if state, ok := c.state.unpublishedDesired(); ok {
+		c.publish(state)
+	}
+}
+
+func (c *Controller) publish(state State) {
 	if c.onStateChange != nil {
 		c.onStateChange(state)
 	}

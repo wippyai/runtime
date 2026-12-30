@@ -29,8 +29,11 @@ type internalState struct {
 	details    any
 	status     supervisor.Status
 	desired    supervisor.Status
-	mu         sync.Mutex
-	retryCount int32
+	// publishedDesired is the desired status of the last snapshot taken for
+	// publication.
+	publishedDesired supervisor.Status
+	mu               sync.Mutex
+	retryCount       int32
 }
 
 // isTerminalError determines if the error represents a terminal state
@@ -61,10 +64,11 @@ func isTerminalError(err error) bool {
 // newInternalState creates a new internalState instance
 func newInternalState() *internalState {
 	return &internalState{
-		status:     supervisor.StatusUnknown,
-		desired:    supervisor.StatusUnknown,
-		lastUpdate: time.Now(),
-		startedAt:  time.Time{},
+		status:           supervisor.StatusUnknown,
+		desired:          supervisor.StatusUnknown,
+		publishedDesired: supervisor.StatusUnknown,
+		lastUpdate:       time.Now(),
+		startedAt:        time.Time{},
 	}
 }
 
@@ -111,7 +115,7 @@ func (s *internalState) updateState(status supervisor.Status, details any) State
 	}
 	s.details = details
 	s.lastUpdate = time.Now()
-	return s.publicStateLocked()
+	return s.publicationLocked()
 }
 
 // updateDetails updates only the details and returns current status
@@ -127,7 +131,26 @@ func (s *internalState) updateDetailsState(details any) State {
 	s.details = details
 	s.lastUpdate = time.Now()
 
+	return s.publicationLocked()
+}
+
+// publicationLocked captures a snapshot that the caller publishes.
+func (s *internalState) publicationLocked() State {
+	s.publishedDesired = s.desired
 	return s.publicStateLocked()
+}
+
+// unpublishedDesired captures a snapshot to publish when no earlier one carries
+// the current desired status.
+func (s *internalState) unpublishedDesired() (State, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.desired == s.publishedDesired {
+		return State{}, false
+	}
+	s.lastUpdate = time.Now()
+	return s.publicationLocked(), true
 }
 
 // incRetryCount increases the retry count and returns the new value
@@ -155,7 +178,7 @@ func (s *internalState) resetRetryCount() {
 	s.retryCount = 0
 }
 
-// setDesiredStatus updates the desired state and returns if it changed
+// setDesiredStatus updates the desired state
 func (s *internalState) setDesiredStatus(desired supervisor.Status) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
