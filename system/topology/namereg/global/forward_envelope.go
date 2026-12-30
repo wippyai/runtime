@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
 
+	apierror "github.com/wippyai/runtime/api/error"
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/topology/namereg/global"
 )
@@ -52,23 +53,59 @@ func commandLabel(t CommandType) string {
 
 // forwardBody is the msgpack-encoded body of a forward-response envelope. It
 // is intentionally simple: a single command-kind discriminator, an optional
-// error string, and an opaque result blob whose shape is determined by CmdKind.
+// error, and an opaque result blob whose shape is determined by CmdKind.
 type forwardBody struct {
-	Err     string      `codec:"e,omitempty"`
-	Result  []byte      `codec:"r,omitempty"`
-	CmdKind CommandType `codec:"k"`
+	ErrRetryable *bool       `codec:"er,omitempty"`
+	Err          string      `codec:"e,omitempty"`
+	ErrKind      string      `codec:"ek,omitempty"`
+	Result       []byte      `codec:"r,omitempty"`
+	CmdKind      CommandType `codec:"k"`
 }
 
-// wireRegisterResult mirrors RegisterResult but uses a string for the error
-// field so the result is round-trippable through msgpack. The boundary code
+// errorToWire splits err into its text, kind and retryable flag. Kind and
+// retryable stay empty for an error that does not declare them.
+func errorToWire(err error) (msg, kind string, retryable *bool) {
+	root := apierror.BuildChain(err).Root()
+	if root == nil {
+		return "", "", nil
+	}
+	return err.Error(), root.Kind, root.Retryable
+}
+
+// errorFromWire is the inverse of errorToWire. An envelope that carries only
+// text yields a plain error.
+func errorFromWire(msg, kind string, retryable *bool) error {
+	if msg == "" {
+		return nil
+	}
+	if kind == "" && retryable == nil {
+		return errors.New(msg)
+	}
+	if kind == "" {
+		kind = apierror.Unknown.String()
+	}
+	err := apierror.New(apierror.Kind(kind), msg)
+	if retryable == nil {
+		return err
+	}
+	if *retryable {
+		return err.WithRetryable(apierror.True)
+	}
+	return err.WithRetryable(apierror.False)
+}
+
+// wireRegisterResult mirrors RegisterResult but uses plain fields for the
+// error so the result is round-trippable through msgpack. The boundary code
 // is responsible for converting between the wire form and the public form.
 type wireRegisterResult struct {
-	Err         string  `codec:"e,omitempty"`
-	PID         pid.PID `codec:"p,omitempty"`
-	ExistingPID pid.PID `codec:"x,omitempty"`
-	ResolvedPID pid.PID `codec:"r,omitempty"`
-	FenceToken  uint64  `codec:"f,omitempty"`
-	State       uint8   `codec:"s,omitempty"`
+	ErrRetryable *bool   `codec:"er,omitempty"`
+	Err          string  `codec:"e,omitempty"`
+	ErrKind      string  `codec:"ek,omitempty"`
+	PID          pid.PID `codec:"p,omitempty"`
+	ExistingPID  pid.PID `codec:"x,omitempty"`
+	ResolvedPID  pid.PID `codec:"r,omitempty"`
+	FenceToken   uint64  `codec:"f,omitempty"`
+	State        uint8   `codec:"s,omitempty"`
 }
 
 type wireUnregisterResult struct {
@@ -115,9 +152,7 @@ func encodeFSMResult(cmd CommandType, result any) ([]byte, error) {
 			FenceToken:  v.FenceToken,
 			State:       uint8(v.State),
 		}
-		if v.Err != nil {
-			wr.Err = v.Err.Error()
-		}
+		wr.Err, wr.ErrKind, wr.ErrRetryable = errorToWire(v.Err)
 		return marshalMsgpack(wr)
 	case *UnregisterResult:
 		return marshalMsgpack(wireUnregisterResult{Removed: v.Removed})
@@ -148,17 +183,14 @@ func decodeFSMResult(cmd CommandType, data []byte) (any, error) {
 		if err := unmarshalMsgpack(data, &wr); err != nil {
 			return nil, fmt.Errorf("decode register result: %w", err)
 		}
-		out := &RegisterResult{
+		return &RegisterResult{
+			Err:         errorFromWire(wr.Err, wr.ErrKind, wr.ErrRetryable),
 			PID:         wr.PID,
 			ExistingPID: wr.ExistingPID,
 			ResolvedPID: wr.ResolvedPID,
 			FenceToken:  wr.FenceToken,
 			State:       global.RegisterState(wr.State),
-		}
-		if wr.Err != "" {
-			out.Err = errors.New(wr.Err)
-		}
-		return out, nil
+		}, nil
 	case CmdUnregister, CmdRegisterUnreserve:
 		var wr wireUnregisterResult
 		if err := unmarshalMsgpack(data, &wr); err != nil {
@@ -201,12 +233,12 @@ func decodeFSMResult(cmd CommandType, data []byte) (any, error) {
 // A response carrying only an error (no typed result) is still encoded as v1
 // so the receiver can reliably tell the two cases apart and observe the
 // command kind on the receiving side.
-func encodeForwardResponse(corrID uint64, cmd CommandType, errMsg string, result []byte) ([]byte, error) {
+func encodeForwardResponse(corrID uint64, cmd CommandType, cmdErr error, result []byte) ([]byte, error) {
 	body := forwardBody{
 		CmdKind: cmd,
-		Err:     errMsg,
 		Result:  result,
 	}
+	body.Err, body.ErrKind, body.ErrRetryable = errorToWire(cmdErr)
 	encoded, err := marshalMsgpack(body)
 	if err != nil {
 		return nil, fmt.Errorf("encode forward response body: %w", err)
@@ -220,10 +252,10 @@ func encodeForwardResponse(corrID uint64, cmd CommandType, errMsg string, result
 }
 
 // decodedForwardResponse is the parsed representation of an envelope coming
-// back from the leader. ErrMsg is mutually exclusive with a valid Result.
+// back from the leader. Err is mutually exclusive with a valid Result.
 type decodedForwardResponse struct {
 	Result  any
-	ErrMsg  string
+	Err     error
 	CorrID  uint64
 	CmdKind CommandType
 }
@@ -233,7 +265,7 @@ type decodedForwardResponse struct {
 //	[8B corrID][0x00 magic][0x01 version][msgpack(forwardBody)]
 //
 // The Result field carries the typed pointer (e.g. *RegisterResult) when the
-// command applied successfully; ErrMsg carries the failure otherwise.
+// command applied successfully; Err carries the failure otherwise.
 func decodeForwardResponse(envelope []byte) (decodedForwardResponse, error) {
 	if len(envelope) < 10 {
 		return decodedForwardResponse{}, fmt.Errorf("forward response too short: %d bytes", len(envelope))
@@ -252,7 +284,7 @@ func decodeForwardResponse(envelope []byte) (decodedForwardResponse, error) {
 		return out, fmt.Errorf("decode forward body: %w", err)
 	}
 	out.CmdKind = body.CmdKind
-	out.ErrMsg = body.Err
+	out.Err = errorFromWire(body.Err, body.ErrKind, body.ErrRetryable)
 	if len(body.Result) > 0 {
 		decoded, err := decodeFSMResult(body.CmdKind, body.Result)
 		if err != nil {

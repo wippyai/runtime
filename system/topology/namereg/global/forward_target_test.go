@@ -453,7 +453,7 @@ func TestHopCap_SecondNonLeaderRecipientErrors(t *testing.T) {
 
 	select {
 	case resp := <-respCh:
-		assert.NotEmpty(t, resp.ErrMsg, "hop>=cap non-leader returns an error envelope")
+		assert.ErrorIs(t, resp.Err, raftapi.ErrNotLeader, "hop>=cap non-leader returns an error envelope")
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected an error reply from hop-capped non-leader recipient")
 	}

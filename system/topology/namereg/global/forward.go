@@ -22,11 +22,11 @@ import (
 // originating correlation id. Split out of service.go; same package.
 
 // forwardResponse wraps the result of a forwarded command. Result carries the
-// typed FSM response on success; ErrMsg carries the failure otherwise. The two
+// typed FSM response on success; Err carries the failure otherwise. The two
 // are mutually exclusive.
 type forwardResponse struct {
 	Result any
-	ErrMsg string
+	Err    error
 }
 
 // correlationIDCounter generates unique correlation IDs for forwarded requests.
@@ -155,9 +155,9 @@ func (s *Service) forwardToLeader(cmd *Command) (any, error) {
 
 		select {
 		case resp := <-respCh:
-			if resp.ErrMsg != "" {
+			if resp.Err != nil {
 				s.tel.recordForwardedApply(cmd.Type, forwardResultError, time.Since(start))
-				return nil, errors.New(resp.ErrMsg)
+				return nil, resp.Err
 			}
 			s.tel.recordForwardedApply(cmd.Type, forwardResultOK, time.Since(start))
 			return resp.Result, nil
@@ -241,7 +241,7 @@ func (s *Service) handleForwardRequest(source pid.PID, msg *relay.Message) {
 			// Cap hit or no leader known on this member: surface a typed
 			// error instead of dropping. The original requester sees the
 			// failure on its corrID and falls back to the next candidate.
-			s.replyForward(source.Node, corrID, 0, raftapi.ErrNotLeader.Error(), nil)
+			s.replyForward(source.Node, corrID, 0, raftapi.ErrNotLeader, nil)
 			return
 		}
 		s.proxyForwardRequest(source.Node, corrID, hop+1, data, next)
@@ -256,7 +256,7 @@ func (s *Service) handleForwardRequest(source pid.PID, msg *relay.Message) {
 	cmd, decodeErr := DecodeCommand(data)
 	if decodeErr != nil {
 		s.logger.Error("invalid forward request command", zap.Error(decodeErr))
-		s.replyForward(source.Node, corrID, 0, decodeErr.Error(), nil)
+		s.replyForward(source.Node, corrID, 0, decodeErr, nil)
 		return
 	}
 
@@ -273,31 +273,31 @@ func (s *Service) handleForwardRequest(source pid.PID, msg *relay.Message) {
 	}
 
 	var (
-		errMsg     string
+		cmdErr     error
 		resultBlob []byte
 	)
 	resp, err := s.raftSvc.Apply(data, defaultApplyTimeout)
 	switch {
 	case err != nil:
-		errMsg = err.Error()
+		cmdErr = err
 	case resp == nil || resp.Response == nil:
 		// No-op: nothing to encode.
 	default:
 		if fsmErr, ok := resp.Response.(error); ok {
-			errMsg = fsmErr.Error()
+			cmdErr = fsmErr
 			break
 		}
 		encoded, encErr := encodeFSMResult(cmd.Type, resp.Response)
 		if encErr != nil {
 			s.logger.Error("encode forward response result",
 				zap.Error(encErr), zap.String("cmd", commandLabel(cmd.Type)))
-			errMsg = encErr.Error()
+			cmdErr = encErr
 			break
 		}
 		resultBlob = encoded
 	}
 
-	s.replyForward(source.Node, corrID, cmd.Type, errMsg, resultBlob)
+	s.replyForward(source.Node, corrID, cmd.Type, cmdErr, resultBlob)
 }
 
 // proxyForwardRequest re-sends a forwarded command to the authoritative leader
@@ -320,13 +320,13 @@ func (s *Service) proxyForwardRequest(originNode pid.NodeID, corrID uint64, hop 
 	if err := s.router.Send(pkg); err != nil {
 		relay.ReleasePackage(pkg)
 		s.removeForwardProxy(corrID)
-		s.replyForward(originNode, corrID, 0, err.Error(), nil)
+		s.replyForward(originNode, corrID, 0, err, nil)
 	}
 }
 
 // replyForward sends the v1 typed envelope back to the requesting follower.
-func (s *Service) replyForward(sourceNode pid.NodeID, corrID uint64, cmd CommandType, errMsg string, result []byte) {
-	respEnvelope, err := encodeForwardResponse(corrID, cmd, errMsg, result)
+func (s *Service) replyForward(sourceNode pid.NodeID, corrID uint64, cmd CommandType, cmdErr error, result []byte) {
+	respEnvelope, err := encodeForwardResponse(corrID, cmd, cmdErr, result)
 	if err != nil {
 		s.logger.Error("encode forward response envelope",
 			zap.Error(err), zap.String("to", sourceNode))
@@ -375,13 +375,13 @@ func (s *Service) handleForwardResponse(msg *relay.Message) {
 		s.logger.Error("failed to decode forward response envelope",
 			zap.Error(err), zap.Uint64("corr_id", decoded.CorrID))
 		s.deliverForward(decoded.CorrID, &forwardResponse{
-			ErrMsg: fmt.Sprintf("decode forward response: %v", err),
+			Err: fmt.Errorf("decode forward response: %w", err),
 		})
 		return
 	}
 
 	resp := &forwardResponse{
-		ErrMsg: decoded.ErrMsg,
+		Err:    decoded.Err,
 		Result: decoded.Result,
 	}
 	s.deliverForward(decoded.CorrID, resp)
