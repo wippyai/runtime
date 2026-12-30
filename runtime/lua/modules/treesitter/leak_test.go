@@ -6,6 +6,7 @@ package treesitter
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	tslua "github.com/tree-sitter-grammars/tree-sitter-lua/bindings/go"
 	tsc "github.com/tree-sitter/go-tree-sitter"
+	lua "github.com/wippyai/go-lua"
 	ctxapi "github.com/wippyai/runtime/api/context"
 	rtresource "github.com/wippyai/runtime/api/runtime/resource"
 )
@@ -211,4 +213,92 @@ func readVMRSSKb(t *testing.T) int64 {
 		}
 	}
 	return 0
+}
+
+func TestLanguageLookupValues(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(context.Background())
+	module, _ := Module.Build()
+	l.SetGlobal(Module.Name, module)
+	require.NoError(t, l.DoString(`
+		local lang = assert(treesitter.language("go"))
+		local id = lang:id_for_node_kind("identifier", true)
+		local field = lang:field_id_for_name("name")
+		assert(id > 0 and field > 0)
+		local empty_kind = lang:id_for_node_kind("", true)
+		local empty_field = lang:field_id_for_name("")
+		assert(lang:id_for_node_kind("", true) == empty_kind)
+		assert(lang:field_id_for_name("") == empty_field)
+		for i = 1, 1000 do
+			assert(lang:id_for_node_kind("identifier", true) == id)
+			assert(lang:field_id_for_name("name") == field)
+		end
+	`))
+}
+
+func TestQueryCapturesPreservesSourceOrder(t *testing.T) {
+	l := lua.NewState()
+	defer l.Close()
+	l.SetContext(context.Background())
+	module, _ := Module.Build()
+	l.SetGlobal(Module.Name, module)
+	require.NoError(t, l.DoString(`
+		local code = [[
+function alpha()
+  return beta
+end
+function gamma()
+  return delta
+end
+]]
+		local tree = assert(treesitter.parse("lua", code))
+		local root = tree:root_node()
+		local query = assert(treesitter.query("lua", [[
+(function_declaration name: (identifier) @name body: (block) @body)
+((identifier) @id)
+]]))
+		local got = {}
+		for _, capture in ipairs(query:captures(root, code)) do
+			got[#got + 1] = capture.name .. ":" .. capture.text
+		end
+		assert(table.concat(got, ",") == "name:alpha,id:alpha,body:return beta,id:beta,name:gamma,id:gamma,body:return delta,id:delta", table.concat(got, ","))
+		query:close()
+		tree:close()
+	`))
+}
+
+func TestParseDoesNotRetainOptions(t *testing.T) {
+	ctx, cleanup := setupLeakCtx(t)
+	defer cleanup()
+
+	l := lua.NewState()
+	l.SetContext(ctx)
+	module, _ := Module.Build()
+	l.SetGlobal(Module.Name, module)
+
+	runtime.GC()
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	const parses = 20000
+	require.NoError(t, l.DoString(fmt.Sprintf(`
+		local code = "package main\nfunc hello() {}\n"
+		for i = 1, %d do
+			local tree = assert(treesitter.parse("go", code))
+			tree:close()
+		end
+	`, parses)))
+
+	l.Close()
+	runtime.GC()
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+
+	const ceiling = 1 << 20
+	if after.HeapAlloc > before.HeapAlloc+ceiling {
+		t.Fatalf("parse retained options: heap grew from %d to %d bytes after %d parses", before.HeapAlloc, after.HeapAlloc, parses)
+	}
 }

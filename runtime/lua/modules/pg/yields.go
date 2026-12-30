@@ -553,11 +553,13 @@ const pgSubscriptionTypeName = "pg.Subscription"
 
 // Subscription wraps a channel and unsubscribe function for pg events.
 type Subscription struct {
-	channelUD   *lua.LUserData
-	channel     *engine.Channel
-	unsubscribe func()
-	closed      bool
-	mu          sync.Mutex
+	channelUD     *lua.LUserData
+	channel       *engine.Channel
+	unsubscribe   func()
+	cancelCleanup func()
+	proc          *engine.Process
+	closed        bool
+	mu            sync.Mutex
 }
 
 func init() {
@@ -623,12 +625,20 @@ func pgSubscriptionClose(l *lua.LState) int {
 		sub.unsubscribe()
 		sub.unsubscribe = nil
 	}
-	// Then drain any in-flight messages that arrived before removal.
+	if sub.cancelCleanup != nil {
+		sub.cancelCleanup()
+		sub.cancelCleanup = nil
+	}
 	if sub.channel != nil {
 		if flush {
 			sub.channel.Drain()
 		}
-		sub.channel.Close(nil)
+		if sub.proc != nil {
+			sub.proc.UnsubscribeChannel(sub.channel)
+		}
+		if !sub.channel.IsClosed() {
+			sub.channel.Close(nil)
+		}
 	}
 
 	l.Push(lua.LTrue)
@@ -705,6 +715,7 @@ func (y *EventsYield) HandleResult(l *lua.LState, data any, err error) []lua.LVa
 	sub := &Subscription{
 		channelUD: channelUD,
 		channel:   y.Channel,
+		proc:      proc,
 	}
 
 	if result.Unsubscribe != nil {
@@ -714,7 +725,7 @@ func (y *EventsYield) HandleResult(l *lua.LState, data any, err error) []lua.LVa
 		ctx := l.Context()
 		if ctx != nil {
 			if store := resource.GetStore(ctx); store != nil {
-				store.AddCleanup(func() error {
+				sub.cancelCleanup = store.AddCleanup(func() error {
 					sub.mu.Lock()
 					defer sub.mu.Unlock()
 					if !sub.closed {
@@ -825,6 +836,7 @@ func (y *MonitorYield) HandleResult(l *lua.LState, data any, err error) []lua.LV
 	sub := &Subscription{
 		channelUD: channelUD,
 		channel:   y.Channel,
+		proc:      proc,
 	}
 
 	if result.Unsubscribe != nil {
@@ -833,7 +845,7 @@ func (y *MonitorYield) HandleResult(l *lua.LState, data any, err error) []lua.LV
 		ctx := l.Context()
 		if ctx != nil {
 			if store := resource.GetStore(ctx); store != nil {
-				store.AddCleanup(func() error {
+				sub.cancelCleanup = store.AddCleanup(func() error {
 					sub.mu.Lock()
 					defer sub.mu.Unlock()
 					if !sub.closed {

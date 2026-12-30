@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"sync"
 
 	treesitter "github.com/tree-sitter/go-tree-sitter"
@@ -216,28 +217,55 @@ func queryCaptures(l *lua.LState) int {
 	}
 
 	node.source.checkTree(l, 2)
-	captures := query.cursor.Captures(query.query, node.node, []byte(source))
+
+	type capture struct {
+		node    treesitter.Node
+		index   uint32
+		pattern uint
+		order   int
+	}
+	var ordered []capture
+	matches := query.cursor.Matches(query.query, node.node, []byte(source))
+	for match := matches.Next(); match != nil; match = matches.Next() {
+		for _, item := range match.Captures {
+			ordered = append(ordered, capture{
+				node:    item.Node,
+				index:   item.Index,
+				pattern: match.PatternIndex,
+				order:   len(ordered),
+			})
+		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		if left.node.StartByte() != right.node.StartByte() {
+			return left.node.StartByte() < right.node.StartByte()
+		}
+		if left.pattern != right.pattern {
+			return left.pattern < right.pattern
+		}
+		return left.order < right.order
+	})
 
 	resultSource := &nodeSource{tree: node.source.tree, text: &source}
 	capturesTable := l.NewTable()
-	for match, index := captures.Next(); match != nil; match, index = captures.Next() {
-		capture := match.Captures[index]
+	for _, item := range ordered {
 		captureTable := l.CreateTable(0, 4)
 
-		pushNode(l, &capture.Node, resultSource)
+		pushNode(l, &item.node, resultSource)
 		capturedNodeUD := l.Get(-1)
 		l.Pop(1)
 
 		captureTable.RawSetString("node", capturedNodeUD)
-		captureTable.RawSetString("index", lua.LNumber(capture.Index))
+		captureTable.RawSetString("index", lua.LNumber(item.index))
 
-		name := query.query.CaptureNames()[capture.Index]
+		name := query.query.CaptureNames()[item.index]
 		if name != "" {
 			captureTable.RawSetString("name", lua.LString(name))
 		}
 
-		start := capture.Node.StartByte()
-		end := capture.Node.EndByte()
+		start := item.node.StartByte()
+		end := item.node.EndByte()
 		if end <= uint(len(source)) {
 			captureTable.RawSetString("text", lua.LString(source[start:end]))
 		}

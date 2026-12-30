@@ -34,6 +34,7 @@ func NewStatement(ctx context.Context, stmt *sql.Stmt, db *DB) *Statement {
 			defer s.mu.Unlock()
 			if !s.closed {
 				s.closed = true
+				s.cancelCleanup = nil
 				return s.stmt.Close()
 			}
 			return nil
@@ -45,14 +46,21 @@ func NewStatement(ctx context.Context, stmt *sql.Stmt, db *DB) *Statement {
 
 func (s *Statement) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.closed {
+		s.mu.Unlock()
 		return nil
 	}
 
 	s.closed = true
-	return s.stmt.Close()
+	stmt := s.stmt
+	cancel := s.cancelCleanup
+	s.cancelCleanup = nil
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	return stmt.Close()
 }
 
 func NewStatementUserData(l *lua.LState, stmt *Statement) *lua.LUserData {
