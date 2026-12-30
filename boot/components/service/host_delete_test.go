@@ -30,6 +30,7 @@ import (
 	historymem "github.com/wippyai/runtime/system/registry/history/memory"
 	"github.com/wippyai/runtime/system/registry/runner"
 	regtop "github.com/wippyai/runtime/system/registry/topology"
+	relaysys "github.com/wippyai/runtime/system/relay"
 	"github.com/wippyai/runtime/system/supervisor"
 	"go.uber.org/zap"
 )
@@ -119,6 +120,10 @@ func setupHostDeleteHarness(
 
 	dtt := payloadsys.GlobalTranscoder()
 	payloadjson.Register(dtt)
+
+	nodeManager := relaysys.NewNodeManager(relaysys.NewNode("test-node"), bus, logger)
+	require.NoError(t, nodeManager.Start(ctx))
+	t.Cleanup(func() { _ = nodeManager.Stop() })
 
 	handlers := bootpkg.NewHandlerRegistry()
 	pidGen := uniqid.NewPIDGenerator(uniqid.NewGenerator(), "test-node")

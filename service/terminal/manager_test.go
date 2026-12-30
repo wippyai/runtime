@@ -121,7 +121,7 @@ func TestManager_Add(t *testing.T) {
 		Data: payload.New(nil),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	require.Len(t, bus.events, 2)
@@ -145,7 +145,7 @@ func TestManager_Add_DecodeError(t *testing.T) {
 		Data: payload.New(nil),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.Error(t, err)
 
 	var termErr apierror.Error
@@ -169,19 +169,19 @@ func TestRedirectedInputSurvivesHostUpdate(t *testing.T) {
 
 	manager := NewManager(&mockBus{}, &mockTranscoder{}, &mockCommandRegistry{}, &mockFactory{}, zap.NewNop())
 	entry := registry.Entry{ID: registry.NewID("test", "cli"), Kind: terminal.Host, Data: payload.New(nil)}
-	require.NoError(t, manager.Add(t.Context(), entry))
+	require.NoError(t, manager.Add(managerCtx(), entry))
 	first := manager.hosts[entry.ID].stdin.(interface{ ReadString(byte) (string, error) })
 	line, err := first.ReadString('\n')
 	require.NoError(t, err)
 	require.Equal(t, "first\n", line)
 	other := entry
 	other.ID = registry.NewID("test", "another-cli")
-	require.NoError(t, manager.Add(t.Context(), other))
+	require.NoError(t, manager.Add(managerCtx(), other))
 	second := manager.hosts[other.ID].stdin.(interface{ ReadString(byte) (string, error) })
 	line, err = second.ReadString('\n')
 	require.NoError(t, err)
 	require.Equal(t, "second\n", line)
-	require.NoError(t, manager.Update(t.Context(), entry))
+	require.NoError(t, manager.Update(managerCtx(), entry))
 	rest, err := io.ReadAll(manager.hosts[entry.ID].stdin)
 	require.NoError(t, err)
 	require.Equal(t, "last", string(rest))
@@ -193,7 +193,7 @@ func TestRedirectedInputSurvivesHostUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
 	os.Stdin = replacement
-	require.NoError(t, manager.Update(t.Context(), entry))
+	require.NoError(t, manager.Update(managerCtx(), entry))
 	rest, err = io.ReadAll(manager.hosts[entry.ID].stdin)
 	require.NoError(t, err)
 	require.Equal(t, "replacement", string(rest))
@@ -219,18 +219,18 @@ func TestReattachRedirectedInput(t *testing.T) {
 			other := first
 			other.ID = registry.NewID("test", "other")
 			os.Stdin = a
-			require.NoError(t, manager.Add(t.Context(), first))
+			require.NoError(t, manager.Add(managerCtx(), first))
 			line, err := manager.hosts[first.ID].stdin.(*streamInput).ReadString('\n')
 			require.NoError(t, err)
 			require.Equal(t, "one\n", line)
 			os.Stdin = b
-			require.NoError(t, manager.Add(t.Context(), other))
+			require.NoError(t, manager.Add(managerCtx(), other))
 			os.Stdin = a
 			if mode == "update" {
-				require.NoError(t, manager.Update(t.Context(), first))
+				require.NoError(t, manager.Update(managerCtx(), first))
 			} else {
 				first.ID = registry.NewID("test", "third")
-				require.NoError(t, manager.Add(t.Context(), first))
+				require.NoError(t, manager.Add(managerCtx(), first))
 			}
 			rest, err := io.ReadAll(manager.hosts[first.ID].stdin)
 			require.NoError(t, err)
@@ -258,12 +258,12 @@ func TestManager_Delete(t *testing.T) {
 		Data: payload.New(nil),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	bus.events = nil
 
-	err = mgr.Delete(context.Background(), entry)
+	err = mgr.Delete(managerCtx(), entry)
 	require.NoError(t, err)
 
 	_, ok := mgr.hosts[entry.ID]
@@ -284,7 +284,7 @@ func TestManager_Delete_NotFound(t *testing.T) {
 		Kind: terminal.Host,
 	}
 
-	err := mgr.Delete(context.Background(), entry)
+	err := mgr.Delete(managerCtx(), entry)
 	require.NoError(t, err)
 }
 
@@ -304,12 +304,12 @@ func TestManager_Update(t *testing.T) {
 		Data: payload.New(nil),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	bus.events = nil
 
-	err = mgr.Update(context.Background(), entry)
+	err = mgr.Update(managerCtx(), entry)
 	require.NoError(t, err)
 }
 
@@ -329,7 +329,7 @@ func TestManager_GetHost(t *testing.T) {
 		Data: payload.New(nil),
 	}
 
-	err := mgr.Add(context.Background(), entry)
+	err := mgr.Add(managerCtx(), entry)
 	require.NoError(t, err)
 
 	host, ok := mgr.GetHost("test:terminal1")

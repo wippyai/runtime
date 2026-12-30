@@ -12,13 +12,13 @@ import (
 	"github.com/wippyai/runtime/api/pid"
 	"github.com/wippyai/runtime/api/process"
 	"github.com/wippyai/runtime/api/registry"
-	"github.com/wippyai/runtime/api/relay"
 	"github.com/wippyai/runtime/api/runtime"
 	terminalapi "github.com/wippyai/runtime/api/service/terminal"
 	"github.com/wippyai/runtime/api/supervisor"
 	"github.com/wippyai/runtime/api/topology"
 	entryutil "github.com/wippyai/runtime/system/entry"
 	"github.com/wippyai/runtime/system/logs"
+	"github.com/wippyai/runtime/system/relay"
 	"github.com/wippyai/runtime/system/scheduler/actor"
 	"go.uber.org/zap"
 )
@@ -84,6 +84,10 @@ func (m *Manager) add(ctx context.Context, entry registry.Entry, previous *strea
 	)
 	h.scheduler = scheduler
 
+	if err := relay.RegisterHost(ctx, m.bus, entry.ID.String(), h); err != nil {
+		return err
+	}
+
 	m.mu.Lock()
 	if stream, ok := h.stdin.(*streamInput); ok {
 		if previous != nil && previous.source == stream.source {
@@ -95,14 +99,6 @@ func (m *Manager) add(ctx context.Context, entry registry.Entry, previous *strea
 	}
 	m.hosts[entry.ID] = h
 	m.mu.Unlock()
-
-	// Register with relay system
-	m.bus.Send(ctx, event.Event{
-		System: relay.System,
-		Kind:   relay.HostRegister,
-		Path:   entry.ID.String(),
-		Data:   relay.Receiver(h),
-	})
 
 	// Register with supervisor
 	m.bus.Send(ctx, event.Event{
@@ -137,24 +133,27 @@ func (m *Manager) shareInput(input *streamInput) *streamInput {
 
 // Update implements registry.EntryListener.
 func (m *Manager) Update(ctx context.Context, entry registry.Entry) error {
-	previous := m.remove(ctx, entry)
+	previous, err := m.remove(ctx, entry)
+	if err != nil {
+		return err
+	}
 	return m.add(ctx, entry, previous)
 }
 
 // Delete implements registry.EntryListener.
 func (m *Manager) Delete(ctx context.Context, entry registry.Entry) error {
-	m.remove(ctx, entry)
-	return nil
+	_, err := m.remove(ctx, entry)
+	return err
 }
 
 // remove returns the retired input cursor so an update can carry unread input
 // across the remove/add event sequence.
-func (m *Manager) remove(ctx context.Context, entry registry.Entry) *streamInput {
+func (m *Manager) remove(ctx context.Context, entry registry.Entry) (*streamInput, error) {
 	m.mu.Lock()
 	host, ok := m.hosts[entry.ID]
 	if !ok {
 		m.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	delete(m.hosts, entry.ID)
 	m.mu.Unlock()
@@ -166,12 +165,9 @@ func (m *Manager) remove(ctx context.Context, entry registry.Entry) *streamInput
 		Path:   entry.ID.String(),
 	})
 
-	// Unregister from relay
-	m.bus.Send(ctx, event.Event{
-		System: relay.System,
-		Kind:   relay.HostDelete,
-		Path:   entry.ID.String(),
-	})
+	if err := relay.UnregisterHost(ctx, m.bus, entry.ID.String()); err != nil {
+		return nil, err
+	}
 
 	// The supervisor owns the host lifecycle: ServiceRemove above stops it on
 	// commit, and an update that re-registers a replacement in the same
@@ -179,7 +175,7 @@ func (m *Manager) remove(ctx context.Context, entry registry.Entry) *streamInput
 
 	m.log.Info("terminal host deleted", zap.String("id", entry.ID.String()))
 	stream, _ := host.stdin.(*streamInput)
-	return stream
+	return stream, nil
 }
 
 // GetHost returns a host by ID.
