@@ -3,11 +3,14 @@
 package wsrelay
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	apierror "github.com/wippyai/runtime/api/error"
 )
 
 func TestGetOrigins(t *testing.T) {
@@ -197,4 +200,57 @@ func TestSentinelErrors(t *testing.T) {
 		assert.Error(t, ErrExpectedBytesPayload)
 		assert.Contains(t, ErrExpectedBytesPayload.Error(), "bytes")
 	})
+
+	t.Run("ErrTopologyRequired", func(t *testing.T) {
+		assert.Error(t, ErrTopologyRequired)
+		assert.Contains(t, ErrTopologyRequired.Error(), "topology")
+	})
+
+	t.Run("ErrPIDGeneratorRequired", func(t *testing.T) {
+		assert.Error(t, ErrPIDGeneratorRequired)
+		assert.Contains(t, ErrPIDGeneratorRequired.Error(), "pid generator")
+	})
+
+	t.Run("ErrInvalidHeartbeatInterval", func(t *testing.T) {
+		assert.Error(t, ErrInvalidHeartbeatInterval)
+		assert.Contains(t, ErrInvalidHeartbeatInterval.Error(), "heartbeat_interval")
+	})
+
+	t.Run("ErrInvalidIdleTimeout", func(t *testing.T) {
+		assert.Error(t, ErrInvalidIdleTimeout)
+		assert.Contains(t, ErrInvalidIdleTimeout.Error(), "idle_timeout")
+	})
+
+	t.Run("ErrInvalidHardTimeout", func(t *testing.T) {
+		assert.Error(t, ErrInvalidHardTimeout)
+		assert.Contains(t, ErrInvalidHardTimeout.Error(), "hard_timeout")
+	})
+}
+
+func TestHTTPStatusFromError(t *testing.T) {
+	tests := []struct {
+		err  error
+		name string
+		want int
+	}{
+		{name: "invalid", err: apierror.New(apierror.Invalid, "bad"), want: http.StatusBadRequest},
+		{name: "permission denied", err: apierror.New(apierror.PermissionDenied, "forbidden"), want: http.StatusForbidden},
+		{name: "not found", err: apierror.New(apierror.NotFound, "missing"), want: http.StatusNotFound},
+		{name: "conflict", err: apierror.New(apierror.Conflict, "conflict"), want: http.StatusConflict},
+		{name: "timeout", err: apierror.New(apierror.Timeout, "timeout"), want: http.StatusRequestTimeout},
+		{name: "rate limited", err: apierror.New(apierror.RateLimited, "slow down"), want: http.StatusTooManyRequests},
+		{name: "unavailable", err: apierror.New(apierror.Unavailable, "down"), want: http.StatusServiceUnavailable},
+		{name: "non api error", err: errors.New("boom"), want: http.StatusInternalServerError},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, httpStatusFromError(tc.err))
+		})
+	}
+}
+
+func TestNewWebSocketRelayNilLogger(t *testing.T) {
+	mgr := NewWebSocketRelay(context.Background(), nil, nil)
+	assert.NotNil(t, mgr.logger)
 }

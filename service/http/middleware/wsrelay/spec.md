@@ -28,6 +28,9 @@ function handler()
     local relay_config = {
         target_pid = hub_pid,
         message_topic = "ws.message",
+        heartbeat_interval = "30s", -- Optional; "0s" disables heartbeats
+        idle_timeout = "5m",        -- Optional; omitted or "0s" disables idle timeout
+        hard_timeout = "1h",        -- Optional; omitted or "0s" disables hard lifetime cap
         metadata = {
             client_type = "web",
             version = "1.0"
@@ -47,6 +50,24 @@ end
 
 return { handler = handler }
 ```
+
+### `X-WS-Relay` Configuration Fields
+
+| Field | Required | Default | Meaning |
+|-------|----------|---------|---------|
+| `target_pid` | **Yes** | — | PID of the actor that owns this connection and receives `ws.join`, `ws.message`, `ws.heartbeat`, and `ws.leave`. |
+| `message_topic` | No | `"ws.message"` | Relay topic used for inbound client→server frames. |
+| `heartbeat_interval` | No | `"30s"` | Go duration string for periodic `ws.heartbeat` notifications to `target_pid`. Set `"0s"` to disable heartbeats. Invalid or negative durations are rejected with HTTP `400 Bad Request` before upgrade. |
+| `idle_timeout` | No | disabled (`"0s"`) | Go duration string for inactivity timeout. Resets on application traffic in either direction (inbound client frames or outbound payloads forwarded to the client). Periodic `ws.heartbeat` ticks and `ws.control` commands do **not** reset `idle_timeout`. On expiry, closes the socket with status `1000` (`idle timeout`) and emits `ws.leave` to `target_pid`. Invalid or negative durations are rejected with HTTP `400 Bad Request` before upgrade. |
+| `hard_timeout` | No | disabled (`"0s"`) | Go duration measured from connection creation, including after a control update. Traffic does not extend it. Expiry emits `ws.leave` and normally closes the socket with status `1000` (`hard timeout`). If a write is blocked, the deadline interrupts it and the peer may see a disconnect without a close frame. Invalid or negative durations are rejected with HTTP `400 Bad Request` before upgrade. |
+| `metadata` | No | `nil` | Arbitrary JSON object forwarded in `ws.join`, `ws.heartbeat`, and `ws.leave` payloads. |
+
+### Why `target_pid` Is Required on `X-WS-Relay` (vs Optional on `X-SSE-Relay`)
+
+`X-WS-Relay` and `X-SSE-Relay` share the same lifecycle and timeout configuration surface (`message_topic`, `heartbeat_interval`, `idle_timeout`, `hard_timeout`, `metadata`, origin allow-listing, and runtime `*.control` updates), while intentionally keeping `target_pid` semantics aligned with each transport's protocol physics:
+
+- **`X-WS-Relay` (full-duplex):** Clients can immediately transmit inbound WebSocket frames as soon as the upgrade completes. Requiring `target_pid` on `X-WS-Relay` guarantees every inbound `ws.message` frame has a bound actor mailbox from the moment of upgrade. Connections can still be handed off to another actor later via `ws.control` with a new `target_pid` (with ordered `ws.leave` → `ws.join` handoff).
+- **`X-SSE-Relay` (one-way server→client):** Clients cannot send frames over an SSE stream, so `X-SSE-Relay` allows omitting `target_pid` (detached mode) and emitting a `ready` event carrying `stream_pid` for late producer attachment via `sse.control`.
 
 ## 3. Hub Process Implementation
 
@@ -92,9 +113,9 @@ function run()
                         goto continue
                     end
                     
-                    local client_pid = client_info.ClientPID
+                    local client_pid = client_info.client_pid
                     if not client_pid then
-                        print("Missing ClientPID in join payload")
+                        print("Missing client_pid in join payload")
                         goto continue
                     end
                     
@@ -103,7 +124,7 @@ function run()
                     -- Store client with metadata
                     clients[client_pid] = {
                         connected_at = os.time(),
-                        metadata = client_info.Metadata or {}
+                        metadata = client_info.metadata or {}
                     }
                     client_count = client_count + 1
                     
@@ -123,9 +144,9 @@ function run()
                         goto continue
                     end
                     
-                    local client_pid = client_info.ClientPID
-                    if not client_pid then 
-                        print("Missing ClientPID in leave payload")
+                    local client_pid = client_info.client_pid
+                    if not client_pid then
+                        print("Missing client_pid in leave payload")
                         goto continue
                     end
                     
@@ -162,10 +183,10 @@ function run()
                         goto continue
                     end
                     
-                    local client_pid = heartbeat_info.ClientPID
+                    local client_pid = heartbeat_info.client_pid
                     if client_pid and clients[client_pid] then
                         clients[client_pid].last_heartbeat = os.time()
-                        clients[client_pid].uptime = heartbeat_info.Uptime
+                        clients[client_pid].uptime = heartbeat_info.uptime
                     end
                 end
             end
@@ -329,36 +350,21 @@ function disconnect() {
 
 ## 6. Reconfiguring WebSocket Connections
 
-To change WebSocket target PID or other options:
+To hand off a WebSocket connection to a new `target_pid` or adjust routing/lifecycle timers at runtime, send a `ws.control` message to `client_pid`. Both structured Lua tables and JSON-encoded strings are accepted; omitted fields preserve their current values, while setting `idle_timeout` or `hard_timeout` to `""` or `"0s"` disables that timer and setting `heartbeat_interval` to `""` restores the 30s default (`"0s"` disables heartbeats). Note that `target_pid` cannot be cleared to `""` because full-duplex WebSocket relays always require an active target actor.
 
 ```lua
--- Send a control message to the WebSocket connection
+-- Send a control message to the WebSocket connection (Lua table or JSON string)
 function reconfigureConnection(client_pid, new_target_pid)
-    -- Create control command
-    local control_cmd = {
+    return process.send(client_pid, "ws.control", {
         target_pid = new_target_pid,
         message_topic = "ws.new_topic", -- Optional
+        idle_timeout = "2m",            -- Optional; "" or "0s" disables
+        hard_timeout = "30m",           -- Optional; "" or "0s" disables
+        heartbeat_interval = "15s",     -- Optional; "0s" disables, "" restores 30s default
         metadata = {
             new_property = "value"
         }
-    }
-    
-    -- Encode command to JSON
-    local cmd_json, err = json.encode(control_cmd)
-    if err then
-        print("Error encoding control command:", err)
-        return false
-    end
-    
-    -- Send control message
-    local controlMsg = pubsub.message.new(
-        process.pid(),
-        client_pid,
-        "ws.control",
-        cmd_json
-    )
-    
-    return pubsub.send(controlMsg)
+    })
 end
 ```
 

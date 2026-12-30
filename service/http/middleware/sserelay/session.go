@@ -3,6 +3,7 @@
 package sserelay
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -499,10 +500,15 @@ func (s *Session) decodeControl(p payload.Payload) (RelayCommand, map[string]jso
 	var cmd RelayCommand
 	var raw map[string]json.RawMessage
 
+	if p == nil {
+		return cmd, nil, errors.New("nil control payload")
+	}
+
 	jsonPayload, err := s.payloadToJSONBytes(p)
 	if err != nil {
 		return cmd, nil, err
 	}
+	jsonPayload = unwrapJSONString(jsonPayload)
 
 	if err := json.Unmarshal(jsonPayload, &cmd); err != nil {
 		return cmd, nil, err
@@ -748,6 +754,15 @@ func (s *Session) payloadToJSONBytes(p payload.Payload) ([]byte, error) {
 		default:
 			return json.Marshal(v)
 		}
+	case payload.String:
+		switch v := p.Data().(type) {
+		case string:
+			return []byte(v), nil
+		case []byte:
+			return v, nil
+		default:
+			return nil, fmt.Errorf("unexpected string payload data type %T", p.Data())
+		}
 	default:
 		tp, err := s.transcoder.Transcode(p, payload.JSON)
 		if err != nil {
@@ -762,6 +777,18 @@ func (s *Session) payloadToJSONBytes(p payload.Payload) ([]byte, error) {
 			return json.Marshal(v)
 		}
 	}
+}
+
+func unwrapJSONString(data []byte) []byte {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return data
+	}
+	var embedded string
+	if err := json.Unmarshal(trimmed, &embedded); err != nil {
+		return data
+	}
+	return []byte(embedded)
 }
 
 func (s *Session) cleanup() {
