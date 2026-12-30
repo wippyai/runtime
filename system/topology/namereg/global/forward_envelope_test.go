@@ -45,14 +45,14 @@ func TestEncodeForwardResponse_RoundTripRegister(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			blob, err := encodeFSMResult(CmdRegister, tc.result)
 			require.NoError(t, err)
-			envelope, err := encodeForwardResponse(42, CmdRegister, "", blob)
+			envelope, err := encodeForwardResponse(42, CmdRegister, nil, blob)
 			require.NoError(t, err)
 
 			decoded, err := decodeForwardResponse(envelope)
 			require.NoError(t, err)
 			assert.Equal(t, uint64(42), decoded.CorrID)
 			assert.Equal(t, CmdRegister, decoded.CmdKind)
-			assert.Empty(t, decoded.ErrMsg)
+			assert.NoError(t, decoded.Err)
 
 			rr, ok := decoded.Result.(*RegisterResult)
 			require.True(t, ok)
@@ -73,7 +73,7 @@ func TestEncodeForwardResponse_RoundTripUnregister(t *testing.T) {
 	for _, removed := range []bool{true, false} {
 		blob, err := encodeFSMResult(CmdUnregister, &UnregisterResult{Removed: removed})
 		require.NoError(t, err)
-		envelope, err := encodeForwardResponse(99, CmdUnregister, "", blob)
+		envelope, err := encodeForwardResponse(99, CmdUnregister, nil, blob)
 		require.NoError(t, err)
 
 		decoded, err := decodeForwardResponse(envelope)
@@ -89,7 +89,7 @@ func TestEncodeForwardResponse_RoundTripRemove(t *testing.T) {
 	for _, cmd := range []CommandType{CmdRemovePID, CmdRemoveNode} {
 		blob, err := encodeFSMResult(cmd, &RemoveResult{Count: 7, HasMore: true})
 		require.NoError(t, err)
-		envelope, err := encodeForwardResponse(7, cmd, "", blob)
+		envelope, err := encodeForwardResponse(7, cmd, nil, blob)
 		require.NoError(t, err)
 
 		decoded, err := decodeForwardResponse(envelope)
@@ -103,12 +103,12 @@ func TestEncodeForwardResponse_RoundTripRemove(t *testing.T) {
 }
 
 func TestEncodeForwardResponse_ErrorOnly(t *testing.T) {
-	envelope, err := encodeForwardResponse(13, CmdRegister, "leader unavailable", nil)
+	envelope, err := encodeForwardResponse(13, CmdRegister, errors.New("leader unavailable"), nil)
 	require.NoError(t, err)
 
 	decoded, err := decodeForwardResponse(envelope)
 	require.NoError(t, err)
-	assert.Equal(t, "leader unavailable", decoded.ErrMsg)
+	assert.EqualError(t, decoded.Err, "leader unavailable")
 	assert.Equal(t, CmdRegister, decoded.CmdKind)
 	assert.Nil(t, decoded.Result)
 }
@@ -150,7 +150,7 @@ func TestDecodeForwardResponse_UnknownCmdKindInV1(t *testing.T) {
 		PID: pid.PID{Node: "x", Host: "y", UniqID: "z"},
 	})
 	require.NoError(t, err)
-	envelope, err := encodeForwardResponse(5, CommandType(99), "", blob)
+	envelope, err := encodeForwardResponse(5, CommandType(99), nil, blob)
 	require.NoError(t, err)
 	_, err = decodeForwardResponse(envelope)
 	require.Error(t, err)
