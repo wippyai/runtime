@@ -46,7 +46,7 @@ func TestPublishViaHubOrLegacy_LabelUploadKeepsVersionHeader(t *testing.T) {
 		ModuleName:   "app",
 		Version:      "1.2.3",
 	}
-	publishID, err := publishViaHubOrLegacy(
+	publishID, _, err := publishViaHubOrLegacy(
 		context.Background(),
 		client,
 		server.URL,

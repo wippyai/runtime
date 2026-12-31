@@ -35,9 +35,54 @@ type UploadInput struct {
 	Protected  bool
 }
 
-// UploadOutput is the publish workflow id the caller polls on.
+// UploadOutput is the publish workflow id the caller polls on and any
+// non-fatal notices returned by the hub (such as remaining storage warnings).
 type UploadOutput struct {
-	PublishID string `json:"publish_id"`
+	PublishID string   `json:"publish_id"`
+	Warnings  []string `json:"warnings,omitempty"`
+}
+
+type hubErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func parseHubQuotaError(body []byte) (string, bool) {
+	var raw struct {
+		Error   json.RawMessage `json:"error"`
+		Code    string          `json:"code"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal(body, &raw) != nil {
+		return "", false
+	}
+	code := raw.Code
+	msg := raw.Message
+	if len(raw.Error) > 0 {
+		var strErr string
+		if json.Unmarshal(raw.Error, &strErr) == nil {
+			if code == "" {
+				code = strErr
+			}
+		} else {
+			var detail hubErrorDetail
+			if json.Unmarshal(raw.Error, &detail) == nil {
+				if detail.Code != "" {
+					code = detail.Code
+				}
+				if detail.Message != "" {
+					msg = detail.Message
+				}
+			}
+		}
+	}
+	if code != "storage_quota_exceeded" && code != "quota_exceeded" {
+		return "", false
+	}
+	if msg == "" {
+		msg = code
+	}
+	return msg, true
 }
 
 // PublishViaHub uploads a .wapp file to the hub-mediated upload endpoint and
@@ -108,6 +153,11 @@ func (c *Client) PublishViaHub(ctx context.Context, in UploadInput) (*UploadOutp
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+			if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusPaymentRequired {
+				if reason, ok := parseHubQuotaError(b); ok {
+					return &QuotaExceededError{Reason: reason}
+				}
+			}
 			return &hubStatusError{statusCode: resp.StatusCode, body: string(b)}
 		}
 
