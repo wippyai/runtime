@@ -275,20 +275,7 @@ func parse(l *lua.LState) int {
 	}
 
 	codeBytes := []byte(code)
-	readCallback := func(offset int, _ treesitter.Point) []byte {
-		if offset >= len(codeBytes) {
-			return nil
-		}
-		return codeBytes[offset:]
-	}
-
-	opts := &treesitter.ParseOptions{
-		ProgressCallback: func(_ treesitter.ParseState) bool {
-			return ctx.Err() != nil
-		},
-	}
-
-	tree := parser.ParseWithOptions(readCallback, nil, opts)
+	tree := parseTree(ctx, parser, codeBytes, nil, 0)
 	if tree == nil {
 		err := lua.NewLuaError(l, "failed to parse code").
 			WithKind(lua.Internal).

@@ -90,7 +90,7 @@ func languageIDForNodeKind(l *lua.LState) int {
 	}
 	kind := l.CheckString(2)
 	named := l.CheckBool(3)
-	l.Push(lua.LNumber(lang.lang.IdForNodeKind(kind, named)))
+	l.Push(lua.LNumber(languageSymbolForName(lang.lang, kind, named)))
 	return 1
 }
 
@@ -145,6 +145,6 @@ func languageFieldIDForName(l *lua.LState) int {
 		return 1
 	}
 	name := l.CheckString(2)
-	l.Push(lua.LNumber(lang.lang.FieldIdForName(name)))
+	l.Push(lua.LNumber(lookupLanguageFieldID(lang.lang, name)))
 	return 1
 }

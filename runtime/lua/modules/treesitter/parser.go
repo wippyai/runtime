@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 	"time"
 
 	treesitter "github.com/tree-sitter/go-tree-sitter"
@@ -99,37 +100,53 @@ func newParser(l *lua.LState) int {
 	return 1
 }
 
+func parseTree(ctx context.Context, parser *treesitter.Parser, code []byte, oldTree *treesitter.Tree, timeout time.Duration) *treesitter.Tree {
+	if timeout > 0 {
+		micros := timeout.Microseconds()
+		if micros == 0 {
+			micros = 1
+		}
+		parser.SetTimeoutMicros(uint64(micros))
+	} else {
+		parser.SetTimeoutMicros(0)
+	}
+
+	cancelled := new(uintptr)
+	if ctx.Err() != nil {
+		*cancelled = 1
+	}
+	parser.SetCancellationFlag(cancelled)
+	defer parser.SetCancellationFlag(nil)
+
+	stop := make(chan struct{})
+	var done chan struct{}
+	if *cancelled == 0 && ctx.Done() != nil {
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			select {
+			case <-ctx.Done():
+				atomic.StoreUintptr(cancelled, 1)
+			case <-stop:
+			}
+		}()
+	}
+
+	tree := parser.Parse(code, oldTree)
+	if done != nil {
+		close(stop)
+		<-done
+	}
+	return tree
+}
+
 func (p *ParserWrapper) parseWithContext(ctx context.Context, code []byte, oldTree *TreeWrapper) (*treesitter.Tree, error) {
 	var oldTreePtr *treesitter.Tree
 	if oldTree != nil {
 		oldTreePtr = oldTree.tree
 	}
 
-	readCallback := func(offset int, _ treesitter.Point) []byte {
-		if offset >= len(code) {
-			return nil
-		}
-		return code[offset:]
-	}
-
-	var deadline time.Time
-	if p.timeout > 0 {
-		deadline = time.Now().Add(p.timeout)
-	}
-
-	opts := &treesitter.ParseOptions{
-		ProgressCallback: func(_ treesitter.ParseState) bool {
-			if ctx.Err() != nil {
-				return true
-			}
-			if !deadline.IsZero() && time.Now().After(deadline) {
-				return true
-			}
-			return false
-		},
-	}
-
-	tree := p.parser.ParseWithOptions(readCallback, oldTreePtr, opts)
+	tree := parseTree(ctx, p.parser, code, oldTreePtr, p.timeout)
 	if tree == nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
