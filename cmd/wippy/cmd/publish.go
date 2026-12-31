@@ -287,6 +287,11 @@ func runPublish(cmd *cobra.Command, _ []string) error {
 	fmt.Println()
 
 	if status.IsCompleted() {
+		if wappPath == "" && label == "" {
+			if mediaErr := syncPublishSidecarMedia(ctx, client, cfg, configDir, cfg.Version); mediaErr != nil {
+				return mediaErr
+			}
+		}
 		if label != "" {
 			printSuccess(fmt.Sprintf("Published %s/%s@%s", cfg.Organization, cfg.ModuleName, label))
 		} else {
