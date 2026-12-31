@@ -67,6 +67,11 @@ fs**, **create/write archives**; memory-bounded throughout.
 For a source that can seek (a file in an fs, or bytes). Zip's central directory
 (at the end of the file) is read up front; entries decompress on demand.
 
+`r:entries()` returns an iterator function and its opaque state. A generic
+`for` loop passes the state to the function, which yields one metadata record
+per entry and returns `nil` at the end. If you store the iterator first, keep
+both results with `local step, state = r:entries()`.
+
 ```lua
 -- Open by fs handle + path (the module opens the file, owns its lifecycle):
 local r = archive.open(fs.get("app:uploads"), "incoming.zip")   -- reader, err
@@ -118,11 +123,15 @@ reading the member before advancing. A scanner may still hold bytes it already
 buffered from that member. Further reads from the retired member fail.
 No random `open(name)`.
 
+`s:walk()` also returns a function and its opaque state. Each iteration yields
+the entry metadata and a stream for a file, or `nil` in the stream position for
+a directory. The iterator returns `nil` in the first position at the end.
+
 ```lua
 local up = form.files.upload[1]:stream()        -- stream.Stream from multipart
 local s  = archive.scan(up, { format = "zip" }) -- forward-only walker
 
-for e, entry in s:walk() do                     -- entry is a stream.Stream
+for e, entry in s:walk() do                     -- entry is a stream.Stream or nil
   if not e.is_dir then
     fs.get("app:uploads"):writefile("job123/"..e.name, entry)  -- streaming copy
   end
