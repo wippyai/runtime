@@ -143,6 +143,42 @@ func TestLuaScanIdleTarZstdClosesStore(t *testing.T) {
 	}
 }
 
+func TestLuaArchiveIteratorProtocol(t *testing.T) {
+	l, dir, _ := setupEngine(t)
+	run(t, l, `
+		local writer = assert(archive.create(appfs, "iterator.zip"))
+		assert(writer:add_dir("docs"))
+		assert(writer:add("docs/a.txt", "abc"))
+		assert(writer:close())
+	`)
+	data, err := os.ReadFile(filepath.Join(dir, "iterator.zip"))
+	require.NoError(t, err)
+	l.SetGlobal("zipbytes", lua.LString(data))
+	run(t, l, `
+		local reader = assert(archive.open(zipbytes, {format = "zip"}))
+		assert(select("#", reader:entries()) == 2)
+		local nextEntry, state = reader:entries()
+		assert(type(nextEntry) == "function" and type(state) == "userdata")
+		local first = nextEntry(state)
+		assert(first.is_dir)
+		local second = nextEntry(state, first)
+		assert(second.name == "docs/a.txt")
+		assert(nextEntry(state, second) == nil)
+		assert(reader:close())
+
+		local walker = assert(archive.scan(zipbytes, {format = "zip"}))
+		assert(select("#", walker:walk()) == 2)
+		local step, cursor = walker:walk()
+		assert(type(step) == "function" and type(cursor) == "userdata")
+		local directory, empty = step(cursor)
+		assert(directory.is_dir and empty == nil)
+		local entry, member = step(cursor, directory)
+		assert(entry.name == "docs/a.txt" and type(member.read) == "function")
+		assert(step(cursor, entry) == nil)
+		assert(walker:close())
+	`)
+}
+
 func TestLuaScanSequential(t *testing.T) {
 	l, dir, _ := setupEngine(t)
 

@@ -5,6 +5,7 @@ package archive
 import (
 	"github.com/wippyai/go-lua/types/io"
 	"github.com/wippyai/go-lua/types/typ"
+	"github.com/wippyai/runtime/runtime/lua/modules/stream"
 )
 
 var entryType = typ.NewRecord().
@@ -40,8 +41,26 @@ var addOptionsType = typ.NewRecord().
 	OptField("mode", typ.Number).
 	Build()
 
+// Both methods return a generator and its opaque state. Generic for passes
+// the previous entry as a second argument. Both generators ignore it.
+var entriesState = typ.NewInterface("archive.EntriesState", nil)
+var walkState = typ.NewInterface("archive.WalkState", nil)
+
+var entriesIterator = typ.Func().
+	Param("state", entriesState).
+	OptParam("control", typ.Any).
+	Returns(typ.NewOptional(entryType)).
+	Build()
+
+// A directory has no member stream. A nil entry ends the iteration.
+var walkIterator = typ.Func().
+	Param("state", walkState).
+	OptParam("control", typ.Any).
+	Returns(typ.NewOptional(entryType), typ.NewOptional(stream.StreamType)).
+	Build()
+
 var readerType = typ.NewInterface("archive.Reader", []typ.Method{
-	{Name: "entries", Type: typ.Func().Returns(typ.Any).Build()},
+	{Name: "entries", Type: typ.Func().Returns(entriesIterator, entriesState).Build()},
 	{Name: "stat", Type: typ.Func().Param("name", typ.String).Returns(entryType, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "read", Type: typ.Func().Param("name", typ.String).Returns(typ.String, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "stream", Type: typ.Func().Param("name", typ.String).Returns(typ.Any, typ.NewOptional(typ.LuaError)).Build()},
@@ -51,7 +70,7 @@ var readerType = typ.NewInterface("archive.Reader", []typ.Method{
 })
 
 var walkerType = typ.NewInterface("archive.Walker", []typ.Method{
-	{Name: "walk", Type: typ.Func().Returns(typ.Any).Build()},
+	{Name: "walk", Type: typ.Func().Returns(walkIterator, walkState).Build()},
 	{Name: "extract_all", Type: typ.Func().Param("dest", typ.Any).OptParam("opts", extractOptionsType).Returns(typ.Number, typ.NewOptional(typ.LuaError)).Build()},
 	{Name: "close", Type: typ.Func().Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 })
