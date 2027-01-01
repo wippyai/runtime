@@ -73,7 +73,7 @@ Creates a new sheet or returns existing sheet index.
 | name | string | yes | - | Sheet name |
 
 **Returns:**
-- Success: `integer, nil` - sheet index (1-based)
+- Success: `integer, nil` - zero-based sheet index
 - Error: `nil, error` - structured error
 
 **Errors (structured):**
@@ -86,6 +86,16 @@ Creates a new sheet or returns existing sheet index.
 **Notes:**
 - If sheet with same name exists, returns existing sheet index
 - No error on duplicate name
+- A new workbook starts with the default `Sheet1` at index `0`.
+- The first new sheet has index `1`. In the Lua array from `get_sheet_list()`, use `names[index + 1]` to look up a sheet by its index.
+
+```lua
+local wb = excel.new()
+local default_index, default_err = wb:new_sheet("Sheet1") -- 0, nil (existing default)
+local sales_index, sales_err = wb:new_sheet("Sales") -- 1, nil
+local duplicate_index, duplicate_err = wb:new_sheet("Sales") -- 1, nil (existing sheet)
+local names, names_err = wb:get_sheet_list() -- {"Sheet1", "Sales"}, nil
+```
 
 #### workbook:get_sheet_list() → string[], error
 
