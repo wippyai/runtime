@@ -21,7 +21,7 @@ require (
 	github.com/aws/smithy-go v1.33.0
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/coder/websocket v1.8.17
-	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
+	github.com/creack/pty v1.1.25
 	github.com/expr-lang/expr v1.18.2
 	github.com/fatih/color v1.19.0
 	github.com/felixge/httpsnoop v1.1.0
