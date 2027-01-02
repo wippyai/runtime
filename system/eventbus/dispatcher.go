@@ -163,7 +163,8 @@ func (d *Dispatcher) handleSend(ctx context.Context, cmd dispatcher.Command, tag
 
 	evt := event.Event(sendCmd)
 
-	d.bus.Send(ctx, evt)
+	// An accepted publication outlives the publishing call.
+	d.bus.Send(context.WithoutCancel(ctx), evt)
 	receiver.CompleteYield(tag, true, nil)
 
 	return nil
