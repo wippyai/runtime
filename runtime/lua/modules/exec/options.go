@@ -8,6 +8,7 @@ import (
 
 	lua "github.com/wippyai/go-lua"
 	apiexec "github.com/wippyai/runtime/api/service/exec"
+	"github.com/wippyai/runtime/service/terminal/proxy"
 )
 
 func parseProcessOptions(value lua.LValue) (apiexec.ProcessOptions, error) {
@@ -184,6 +185,31 @@ func parsePTYDimension(value lua.LValue, name string) (int, error) {
 	}
 	if math.Trunc(number) != number || number < 0 || number > apiexec.MaxPTYDimension {
 		return 0, fmt.Errorf("%s must be 0 or an integer between 1 and %d", name, apiexec.MaxPTYDimension)
+	}
+	return int(number), nil
+}
+
+// parseScrollback reads the terminal-only scrollback option. Zero selects the
+// default history. An options value that is not a table is reported by
+// parseProcessOptions.
+func parseScrollback(options lua.LValue) (int, error) {
+	table, ok := options.(*lua.LTable)
+	if !ok {
+		return 0, nil
+	}
+	var number float64
+	switch value := table.RawGetString("scrollback").(type) {
+	case *lua.LNilType:
+		return 0, nil
+	case lua.LInteger:
+		number = float64(value)
+	case lua.LNumber:
+		number = float64(value)
+	default:
+		return 0, fmt.Errorf("scrollback must be an integer")
+	}
+	if math.Trunc(number) != number || number < 0 || number > proxy.MaxScrollback {
+		return 0, fmt.Errorf("scrollback must be 0 or an integer between 1 and %d", proxy.MaxScrollback)
 	}
 	return int(number), nil
 }

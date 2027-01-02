@@ -63,10 +63,10 @@ Returned by `exec.get()`. Creates and manages processes.
 | Method | Signature | Returns | Notes |
 |--------|-----------|---------|-------|
 | exec | (cmd: string, options?: ProcessOptions) | Process, error | Creates a new process |
-| terminal | (cmd: string, options?: ProcessOptions) | TerminalProcess, error | Starts a PTY process in the caller's terminal |
+| terminal | (cmd: string, options?: TerminalOptions) | TerminalProcess, error | Starts a PTY process in the caller's terminal |
 | release | () | boolean, error | Releases the executor resource |
 
-#### executor:terminal(cmd: string, options?: ProcessOptions) → TerminalProcess, error
+#### executor:terminal(cmd: string, options?: TerminalOptions) → TerminalProcess, error
 
 Creates and starts a host process whose PTY is rendered in the caller's current
 terminal port. The call yields until the child has started, its initial size is
@@ -105,6 +105,30 @@ jobs, then `SIGKILL` if it is still running after a grace period, and is
 reaped; await `done()` to observe completion. Neither the PID
 nor an exit result is an authorization grant or proof that a process group
 exited.
+
+**TerminalOptions** are the `ProcessOptions` fields of `executor:exec` and:
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| scrollback | integer | 0 | Lines of primary-screen history the terminal keeps for wheel scrolling, 0 to 10000 |
+
+With `scrollback` unset or 0 the history is sized from the terminal width:
+`min(256, 20480 / width)` lines, about 136 at 150 columns and 102 at 200. A
+positive value keeps that many lines, including after a resize. A value that is
+not an integer from 0 to 10000 returns an `errors.INVALID` error and starts
+nothing.
+
+A requested history is also bounded to 2,097,152 cells (lines times columns).
+The full 10000 lines fit up to 209 columns; a wider terminal keeps
+`2097152 / width` lines. Lines dropped by widening do not return on narrowing.
+A history cell takes 64 bytes, so a full history holds 128 MiB per terminal,
+plus the text of non-ASCII cells and hyperlinks. A resize that changes the width
+rewraps the history: a full one takes up to about 384 MiB while it is rewrapped,
+and up to about 256 MiB stays allocated until a later resize.
+
+```lua
+local terminal = assert(executor:terminal("bash", {scrollback = 5000}))
+```
 
 #### executor:exec(cmd: string, options?: ProcessOptions) → Process, error
 
