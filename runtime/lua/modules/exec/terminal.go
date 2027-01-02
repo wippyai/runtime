@@ -106,6 +106,11 @@ func executorTerminal(l *lua.LState) int {
 	// Validate Lua arguments before taking the exclusive surface lease; a Lua
 	// argument error unwinds the call without running ordinary error cleanup.
 	l.CheckString(2)
+	scrollback, err := parseScrollback(l.Get(3))
+	if err != nil {
+		pushInvalidOption(l, err.Error())
+		return 2
+	}
 	a, ok := openTerminalAttachment(l)
 	if !ok {
 		return 2
@@ -124,7 +129,7 @@ func executorTerminal(l *lua.LState) int {
 		pushTerminalError(l, execapi.ErrPTYUnavailable, "acquire PTY process")
 		return 2
 	}
-	bridge, err := proxy.New(ptyProcess, a.surface, a.width, a.height)
+	bridge, err := proxy.New(ptyProcess, a.surface, a.width, a.height, proxy.WithScrollback(scrollback))
 	if err != nil {
 		a.close()
 		if stopper, canStop := process.(interface{ Stop() }); canStop {

@@ -24,6 +24,7 @@ var confinementLimitsPatchType typ.Type
 var confinementTreePatchType typ.Type
 var confinementPatchType typ.Type
 var processOptionsType typ.Type
+var terminalOptionsType typ.Type
 
 func init() {
 	ptyOptionsType = typ.NewRecord().
@@ -59,14 +60,17 @@ func init() {
 		OptField("limits", confinementLimitsPatchType).
 		OptField("tree", confinementTreePatchType).
 		Build()
-	processOptionsType = typ.NewRecord().
-		OptField("work_dir", typ.String).
-		OptField("env", typ.NewMap(typ.String, typ.String)).
-		OptField("pty", ptyOptionsType).
-		OptField("process_group", typ.Boolean).
-		OptField("mounts", typ.NewArray(mountType)).
-		OptField("confine", confinementPatchType).
-		Build()
+	processOptions := func() *typ.RecordBuilder {
+		return typ.NewRecord().
+			OptField("work_dir", typ.String).
+			OptField("env", typ.NewMap(typ.String, typ.String)).
+			OptField("pty", ptyOptionsType).
+			OptField("process_group", typ.Boolean).
+			OptField("mounts", typ.NewArray(mountType)).
+			OptField("confine", confinementPatchType)
+	}
+	processOptionsType = processOptions().Build()
+	terminalOptionsType = processOptions().OptField("scrollback", typ.Integer).Build()
 	processExitType = typ.NewRecord().
 		Field("code", typ.Integer).
 		OptField("signal", typ.Integer).
@@ -122,7 +126,7 @@ func init() {
 			Returns(processType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "terminal", Type: typ.Func().Param("self", typ.Self).
 			Param("cmd", typ.String).
-			OptParam("opts", processOptionsType).
+			OptParam("opts", terminalOptionsType).
 			Returns(terminalProcessType, typ.NewOptional(typ.LuaError)).Build()},
 		{Name: "release", Type: typ.Func().Param("self", typ.Self).Returns(typ.Boolean, typ.NewOptional(typ.LuaError)).Build()},
 	})
@@ -146,6 +150,7 @@ func ModuleTypes() *io.Manifest {
 	m.DefineType("ConfinementTreePatch", confinementTreePatchType)
 	m.DefineType("ConfinementPatch", confinementPatchType)
 	m.DefineType("ProcessOptions", processOptionsType)
+	m.DefineType("TerminalOptions", terminalOptionsType)
 
 	moduleType := typ.NewInterface("exec", []typ.Method{
 		{Name: "get", Type: typ.Func().Param("id", typ.String).Returns(executorType, typ.NewOptional(typ.LuaError)).Build()},

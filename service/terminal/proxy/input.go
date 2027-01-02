@@ -18,7 +18,7 @@ func (p *Proxy) handle(event ttyapi.Event) error {
 		}
 		p.screenMu.Lock()
 		p.height.Store(int64(event.Height))
-		p.screen.SetScrollbackLimit(scrollbackSize(event.Width))
+		p.screen.SetScrollbackLimit(p.scrollbackLimit(event.Width))
 		p.screen.Resize(event.Width, event.Height)
 		p.viewOffset = min(p.viewOffset, p.historyLenLocked())
 		p.screenMu.Unlock()

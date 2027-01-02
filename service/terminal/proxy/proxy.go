@@ -6,6 +6,7 @@ package proxy
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,12 +21,20 @@ import (
 var (
 	ErrInvalidProxy    = errors.New("terminal proxy requires a process, surface, and bounded positive size")
 	ErrShutdownTimeout = errors.New("PTY process did not exit after forced shutdown")
+	// ErrInvalidScrollback reports a requested history outside 0..MaxScrollback.
+	ErrInvalidScrollback = fmt.Errorf("terminal proxy scrollback must be between 0 and %d lines", MaxScrollback)
 )
+
+// MaxScrollback is the largest history, in lines, that WithScrollback accepts.
+const MaxScrollback = 10_000
 
 const (
 	// scrollbackCellBudget keeps history bounded even for a very wide PTY.
 	scrollbackCellBudget = 20_480
 	maxScrollbackLines   = 256
+	// requestedScrollbackCellBudget is the same bound for a requested history.
+	// At the emulator's 64 bytes per cell it is 128 MiB of cells.
+	requestedScrollbackCellBudget = 1 << 21
 
 	// scrollLinesPerWheel matches the usual terminal wheel notch behavior.
 	scrollLinesPerWheel = 3 // also the cursor key presses sent per wheel notch under alternate scroll
@@ -45,6 +54,7 @@ type Proxy struct {
 	shutdownGrace   time.Duration
 	height          atomic.Int64
 	viewOffset      int
+	scrollback      int
 	closeNotifyOnce sync.Once
 	closeSignalOnce sync.Once
 	screenMu        sync.Mutex
@@ -130,7 +140,17 @@ func (p *Proxy) closeSignalError() error {
 	return p.signalCloseLocked()
 }
 
-func New(process execapi.PTYProcess, surface ttyapi.Surface, width, height int) (*Proxy, error) {
+// Option configures a Proxy at construction.
+type Option func(*Proxy)
+
+// WithScrollback retains lines of primary-screen history across resizes. Zero
+// selects the default, which is sized from the width. A PTY too wide to hold
+// the request within 2,097,152 cells retains as many lines as fit.
+func WithScrollback(lines int) Option {
+	return func(p *Proxy) { p.scrollback = lines }
+}
+
+func New(process execapi.PTYProcess, surface ttyapi.Surface, width, height int, options ...Option) (*Proxy, error) {
 	if process == nil || surface == nil || execapi.ValidatePTYSize(width, height) != nil {
 		return nil, ErrInvalidProxy
 	}
@@ -138,12 +158,18 @@ func New(process execapi.PTYProcess, surface ttyapi.Surface, width, height int) 
 		process: process, surface: surface,
 		shutdownGrace: defaultShutdownGrace, closeNotify: make(chan struct{}),
 	}
+	for _, option := range options {
+		option(p)
+	}
+	if p.scrollback < 0 || p.scrollback > MaxScrollback {
+		return nil, ErrInvalidScrollback
+	}
 	p.responses.init()
 	// A bounded primary-screen history serves nested surfaces. Physical
 	// terminals normally provide their own scrollback, but a virtual surface
 	// cannot.
 	p.screen = vt.New(vt.Options{
-		Cols: width, Rows: height, ScrollbackLines: scrollbackSize(width),
+		Cols: width, Rows: height, ScrollbackLines: p.scrollbackLimit(width),
 		Reply: p.reply, Colors: p.pageColors,
 	})
 	// Alternate scroll is on at power-on, as in the terminals this proxy
@@ -215,6 +241,15 @@ func (p *Proxy) historyLenLocked() int {
 	return p.screen.Screen().ScrollbackLen()
 }
 
+// scrollbackLimit is the history retained at width.
+func (p *Proxy) scrollbackLimit(width int) int {
+	if p.scrollback == 0 {
+		return scrollbackSize(width)
+	}
+	return min(p.scrollback, max(requestedScrollbackCellBudget/max(width, 1), 1))
+}
+
+// scrollbackSize is the default history retained at width.
 func scrollbackSize(width int) int {
 	return min(maxScrollbackLines, max(scrollbackCellBudget/max(width, 1), 1))
 }
